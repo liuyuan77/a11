@@ -144,9 +144,32 @@ impl AppState {
         }
         // 惰性清理：仅在新会话创建时扫描，避免每次请求都加锁遍历。
         let ttl = self.config.session_ttl;
-        {
+        let expired_uids: Vec<String> = {
             let mut sessions = self.sessions.lock().unwrap();
-            sessions.retain(|_, s| s.idle_duration() < ttl);
+            let mut expired = Vec::new();
+            sessions.retain(|_, s| {
+                if s.idle_duration() < ttl {
+                    true
+                } else {
+                    // 会话空闲过期：记录其登录用户，稍后从在线索引摘除
+                    if let Some(uid) = s.uid.lock().unwrap().take() {
+                        expired.push(uid);
+                    }
+                    false
+                }
+            });
+            expired
+        };
+        if !expired_uids.is_empty() {
+            {
+                let sessions = self.sessions.lock().unwrap();
+                let mut online = self.online.lock().unwrap();
+                // 仅摘除在线索引仍指向已过期会话的 uid：
+                // 若用户已在别处重新登录（token 是新会话），保留其在线状态
+                online.retain(|uid, tok| !expired_uids.contains(uid) || sessions.contains_key(tok));
+            }
+            // 广播最新用户列表，让其他人看到他下线
+            broadcast_users(self);
         }
         let token = Self::new_token();
         let session = Arc::new(Session::default());
