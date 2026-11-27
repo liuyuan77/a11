@@ -1,0 +1,17 @@
+//! a11 共享库：客户端与服务端共用的领域模型与线路协议。
+//!
+//! 领域内核按 `D:\source\a11\src-tauri\bridge` 的既有设计移植到 `model/`。
+//! 内核内部沿用 `crate::time` / `crate::id` / `crate::principal` / `crate::sync`
+//! 这类根级引用，这里把 model 的子模块再导出为根级别名，使内核零改动即可编译。
+
+pub mod model;
+
+// 根级重导出：兼容内核里的 crate::xxx 引用
+pub use model::id;
+pub use model::principal;
+pub use model::resource;
+pub use model::sync;
+pub use model::time;
+
+// 兼容旧协议路径：既有 a11::protocol::X 引用继续可用
+pub use model as protocol;

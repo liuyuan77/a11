@@ -1,0 +1,52 @@
+//! a11 领域模型（移植自 bridge 内核）。
+//!
+//! 分层：
+//! - `primitives`：自有基元 Rgba8 / SignalStatus / Marked
+//! - `id`       ：IdKind + i64 位编码 Id + TimeId 生成器（带时区泛型）
+//! - `time`     ：DateTime / Duration / Period / TimeRange / Timezone
+//! - `principal`：User / Group / Device(Terminal) / Relation / RelationSet
+//! - `resource` ：ResourceId / Resource / ResourceKind（资源类型是数据）
+//! - `sync`     ：Block / Changes / RawChange（区间块增量同步）
+//! - `delta`    ：通讯包 ClientMsg / ServerMsg
+//! - `identity` ：登录标识（IdCard 62 位压缩 / 手机号压缩 / 四类判别）
+//! - `entities` ：Message + 实体聚合别名
+
+pub mod primitives;
+pub mod id;
+pub mod time;
+pub mod principal;
+pub mod resource;
+pub mod sync;
+pub mod delta;
+pub mod identity;
+pub mod entities;
+
+pub use primitives::{Marked, MarkedStr, Rgba8, SignalStatus};
+
+pub use id::{BeijingId, BeijingTimeId, Id, IdKind, TimeId};
+
+pub use time::{
+    BeijingDateTime, BeijingTimeRange, DateTime, Duration, Period, TimeRange, Timezone,
+    UtcDateTime,
+};
+
+pub use principal::{
+    BeijingGroup, BeijingRelation, BeijingRelationSet, BeijingUser, Device, Group, Relation,
+    RelationKind, RelationSet, User,
+};
+
+pub use resource::{Resource, ResourceId, ResourceKind};
+
+pub use sync::{AdvanceError, BeijingBlock, Block, Changes, MergeError, RawChange};
+
+pub use delta::{ClientMsg, ImportSkipped, ImportUser, ServerMsg, UserView};
+// 登录标识内核：四类判别 + 身份证 i64 压缩 + 企业邮箱完整地址规范化
+pub use identity::{
+    classify_login, normalize_enterprise_email, valid_card, IdCard, LoginKind,
+    HUMAN_THRESHOLD,
+};
+// 兼容别名：既有 server/client 仍以 UserInfo 指代线上用户视图
+pub use delta::UserView as UserInfo;
+pub use entities::{
+    id_string, parse_id, Message, ServerConversation, WireBlock, WireChange,
+};

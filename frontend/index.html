@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>A11 · 综合通讯平台</title>
+<!-- 一次性迁移：清理历史残留的自定义服务器地址，避免指向已关闭的临时实例。
+     内联在 HTML 中，不受 js 文件缓存影响，刷新页面即生效；只执行一次。 -->
+<script>
+(function () {
+  try {
+    var K = 'a11_base_migrated_v3';
+    if (!localStorage.getItem(K)) {
+      localStorage.removeItem('a11_server_base');
+      localStorage.setItem(K, '1');
+    }
+  } catch (e) {}
+})();
+</script>
+
+<!-- 样式：主题令牌与通用组件 → 各视图模块 -->
+<link rel="stylesheet" href="css/theme.css?v=11">
+<link rel="stylesheet" href="css/auth.css?v=11">
+<link rel="stylesheet" href="css/app.css?v=11">
+<link rel="stylesheet" href="css/import.css?v=11">
+</head>
+<body>
+
+<!-- ========== 内嵌 SVG：品牌图标 + 工具图标（一次定义、多处 <use> 复用） ==========
+     品牌图标把「A11」直接画进 40x40 渐变方块里，图标与文字合为一体；
+     工具图标统一 24x24、stroke=currentColor，颜色由 .rail-btn 的 CSS 控制。 -->
+<svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="a11-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4a7bf7"/>
+      <stop offset="1" stop-color="#2d56cc"/>
+    </linearGradient>
+  </defs>
+
+  <symbol id="brand-a11" viewBox="0 0 40 40">
+    <rect width="40" height="40" rx="11" fill="url(#a11-grad)"/>
+    <text x="20" y="25.3" text-anchor="middle"
+          font-family="Arial, 'Segoe UI', 'Microsoft YaHei', sans-serif"
+          font-size="15" font-weight="700" letter-spacing="-0.8"
+          fill="#ffffff">A11</text>
+  </symbol>
+
+  <symbol id="ico-chat" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 6.5a2.5 2.5 0 0 1 2.5-2.5h11a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5H9l-5 3.5z"/>
+      <path d="M8.5 9h7M8.5 12.2h4.5"/>
+    </g>
+  </symbol>
+  <symbol id="ico-contacts" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="9.5" cy="8.5" r="3.2"/>
+      <path d="M3.5 19c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/>
+      <path d="M17.5 8.5h3M17.5 12.5h3M17.5 16.5h3"/>
+    </g>
+  </symbol>
+  <symbol id="ico-flow" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2.8" y="3.5" width="6.4" height="5" rx="1.2"/>
+      <rect x="14.8" y="3.5" width="6.4" height="5" rx="1.2"/>
+      <rect x="8.8" y="15.5" width="6.4" height="5" rx="1.2"/>
+      <path d="M6 8.5v3.2h12V8.5M12 11.7v3.8"/>
+    </g>
+  </symbol>
+  <symbol id="ico-plan" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3.5" y="5" width="17" height="15.5" rx="2"/>
+      <path d="M3.5 9.8h17M8 3v4M16 3v4"/>
+      <path d="M7.5 13.8h3M7.5 17.2h6"/>
+    </g>
+  </symbol>
+  <symbol id="ico-logout" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10 4.5H6.5A2.5 2.5 0 0 0 4 7v10a2.5 2.5 0 0 0 2.5 2.5H10"/>
+      <path d="M14 8l4 4-4 4M18 12H9.5"/>
+    </g>
+  </symbol>
+</svg>
+
+<!-- ========== 登录视图 ========== -->
+<div id="auth">
+  <div class="auth-card">
+    <div class="auth-brand">
+      <div class="logo"><svg class="logo-mark" viewBox="0 0 40 40" role="img" aria-label="A11"><use href="#brand-a11"/></svg></div>
+      <div class="auth-sub">综合通讯平台 · 登录</div>
+    </div>
+    <div class="field"><label>用户</label><input id="user" placeholder="请输入姓名、企业邮箱、手机号或身份证号" autocomplete="username"></div>
+    <div class="field"><label>密码</label><input id="pass" type="password" placeholder="请输入密码" autocomplete="current-password"></div>
+    <div class="btn-row">
+      <button class="btn btn-primary" id="btn-login">登录</button>
+    </div>
+    <div class="forgot-row">
+      <button class="btn-link" id="btn-forgot">忘记密码</button>
+    </div>
+
+    <!-- 服务器地址：可折叠的高级设置，能力保留、默认收起，不占登录主流程 -->
+    <details class="server-fold" id="server-fold">
+      <summary><span class="fold-caret">▸</span>服务器设置<span class="fold-note" id="fold-note">· 直连当前服务器</span></summary>
+      <div class="server-fold-body">
+        <div class="field">
+          <label>服务器地址</label>
+          <input id="server" placeholder="留空 = 当前服务器（同源）" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="server-status" id="server-status" style="display:none"></div>
+        <div class="server-actions">
+          <button class="btn-link" id="btn-reset-server" type="button">恢复直连当前服务器</button>
+        </div>
+        <div class="server-hint">填写如 http://127.0.0.1:42024 可连接指定实例；留空则直连当前页面所在的服务器。设置保存在本机浏览器；若该地址已失效，页面加载时会自动恢复直连。</div>
+      </div>
+    </details>
+
+    <div class="hint">首次启动服务端会自动创建创世账号 PANGU（id=0）<br>普通用户可私聊；创世期 PANGU 可创建群聊、管理角色</div>
+
+  </div>
+</div>
+
+<!-- ========== PANGU 用户导入视图（非常规界面） ========== -->
+<div id="import-view">
+  <div class="import-card">
+    <div class="import-head">
+      <div class="logo"><svg class="logo-mark" viewBox="0 0 40 40" role="img" aria-label="A11"><use href="#brand-a11"/></svg></div>
+      <div class="import-title">用户导入</div>
+      <div class="import-sub">创世引导 · 服务端目前仅有 PANGU，请上传「花名册」Excel 建立第一批真实用户</div>
+    </div>
+
+    <div class="import-step">
+      <span class="step-no">1</span>
+      <span>选择花名册文件（.xlsx，sheet 名「花名册」；B/C/D 为部门，E 姓名、G 身份证、J 电话、K 企业邮箱完整地址）</span>
+    </div>
+    <div class="import-upload">
+      <input type="file" id="import-file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+      <button class="btn btn-primary" id="import-parse">解析预览</button>
+      <span class="import-file-name" id="import-file-name"></span>
+    </div>
+
+    <div class="import-step">
+      <span class="step-no">2</span>
+      <span>核对用户清单，确认后写入服务器用户库</span>
+      <span class="import-count" id="import-count"></span>
+    </div>
+    <div class="import-note">
+      <b>导入只执行一次</b>（确认后入口永久关闭），因此宁少勿错：姓名异常、手机号非 11 位、企业邮箱为空 / <b>/</b> 占位 / 含大写 / 格式不合规、身份证校验码不通过，以及企业邮箱 · 手机号 · 身份证在表内重复的行，<b>一律整行不导入</b>，列在下方「未导入人员」表中待补录。
+    </div>
+    <div class="import-table-wrap">
+      <table class="import-table">
+        <thead><tr><th>姓名</th><th>部门</th><th>手机号</th><th>企业邮箱</th><th>登录名</th><th>初始密码</th><th>提示</th></tr></thead>
+        <tbody id="import-rows"></tbody>
+      </table>
+      <div class="import-empty" id="import-empty">尚未解析文件</div>
+    </div>
+
+    <div class="import-step">
+      <span class="step-no">3</span>
+      <span>未导入人员（核对后凭此清单用「人员录入」逐个补录）</span>
+      <span class="import-count" id="import-skip-count"></span>
+      <button class="btn btn-sm" id="import-copy-skip" style="display:none">复制清单</button>
+    </div>
+    <div class="import-table-wrap" id="import-skip-wrap" style="display:none">
+      <table class="import-table">
+        <thead><tr><th>姓名</th><th>部门</th><th>手机号</th><th>未导入原因</th></tr></thead>
+        <tbody id="import-skip-rows"></tbody>
+      </table>
+    </div>
+    <div class="import-empty" id="import-skip-empty">暂无未导入人员</div>
+
+    <div class="import-actions">
+      <button class="btn btn-ghost" id="import-logout">退出登录</button>
+      <button class="btn btn-primary" id="import-confirm" disabled>确认导入</button>
+    </div>
+  </div>
+</div>
+
+<!-- ========== 主界面：类微信三列（工具列 / 面板列 / 对话列） ==========
+     聊天、通讯录、流程、计划共用右侧对话列：点工具切换，或被新消息指引回聊天。 -->
+<div id="app">
+  <div class="layout">
+
+    <!-- ① 工具列 -->
+    <div class="rail">
+      <div class="rail-brand" title="A11 综合通讯平台">
+        <svg class="logo-mark" viewBox="0 0 40 40" role="img" aria-label="A11"><use href="#brand-a11"/></svg>
+      </div>
+      <nav class="rail-tools">
+        <button class="rail-btn active" data-tool="chat" title="聊天" aria-label="聊天">
+          <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-chat"/></svg>
+          <span class="rail-txt">聊天</span>
+          <span class="rail-badge" id="rail-unread" style="display:none"></span>
+        </button>
+        <button class="rail-btn" data-tool="contacts" title="通讯录" aria-label="通讯录">
+          <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-contacts"/></svg>
+          <span class="rail-txt">通讯录</span>
+        </button>
+        <button class="rail-btn" data-tool="flow" title="流程" aria-label="流程">
+          <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-flow"/></svg>
+          <span class="rail-txt">流程</span>
+        </button>
+        <button class="rail-btn" data-tool="plan" title="计划" aria-label="计划">
+          <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-plan"/></svg>
+          <span class="rail-txt">计划</span>
+        </button>
+      </nav>
+      <div class="rail-foot">
+        <div class="rail-me">
+          <span class="me-name" id="me-name"></span>
+          <span class="badge" id="me-role"></span>
+        </div>
+        <button class="rail-btn rail-logout" id="btn-logout" title="退出登录" aria-label="退出登录">
+          <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-logout"/></svg>
+          <span class="rail-txt">退出</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- ② 面板列：随工具切换 -->
+    <div class="panel">
+      <section class="panel-view" id="panel-chat">
+        <div class="panel-head">
+          <span class="panel-title">会话</span>
+          <button class="btn-sm btn-add" id="btn-new">+ 新建</button>
+        </div>
+        <div class="list" id="conv-list"></div>
+      </section>
+
+      <section class="panel-view" id="panel-contacts" style="display:none">
+        <div class="panel-head">
+          <span class="panel-title">通讯录</span>
+          <span class="panel-count" id="contacts-count"></span>
+          <button class="btn-link btn-toggle-contacts" id="btn-toggle-contacts" type="button">隐藏通讯录</button>
+        </div>
+        <div class="list" id="user-list"></div>
+      </section>
+
+      <section class="panel-view" id="panel-flow" style="display:none">
+        <div class="panel-head"><span class="panel-title">流程</span></div>
+        <div class="panel-placeholder">
+          <div class="ph-item"><div class="ph-avatar"></div><div class="ph-lines"><div class="ph-line"></div><div class="ph-line short"></div></div></div>
+          <div class="ph-item"><div class="ph-avatar"></div><div class="ph-lines"><div class="ph-line"></div><div class="ph-line short"></div></div></div>
+          <div class="ph-item"><div class="ph-avatar"></div><div class="ph-lines"><div class="ph-line"></div><div class="ph-line short"></div></div></div>
+          <p class="ph-note">流程列表预留位<br>待接入审批 / 流转业务后填充</p>
+        </div>
+      </section>
+
+      <section class="panel-view" id="panel-plan" style="display:none">
+        <div class="panel-head"><span class="panel-title">计划</span></div>
+        <div class="panel-placeholder">
+          <div class="ph-item"><div class="ph-avatar"></div><div class="ph-lines"><div class="ph-line"></div><div class="ph-line short"></div></div></div>
+          <div class="ph-item"><div class="ph-avatar"></div><div class="ph-lines"><div class="ph-line"></div><div class="ph-line short"></div></div></div>
+          <div class="ph-item"><div class="ph-avatar"></div><div class="ph-lines"><div class="ph-line"></div><div class="ph-line short"></div></div></div>
+          <p class="ph-note">计划列表预留位<br>待接入任务 / 日程业务后填充</p>
+        </div>
+      </section>
+    </div>
+
+    <!-- ③ 对话列：聊天 / 通讯录 / 流程 / 计划 公用 -->
+    <div class="content">
+      <section class="content-view" id="view-chat">
+        <div class="chat-head">
+          <div class="avatar" id="chat-avatar">#</div>
+          <div><div class="chat-title" id="chat-title">选择一个会话</div>
+               <div class="chat-meta" id="chat-meta"></div></div>
+        </div>
+        <button class="btn-load-more" id="btn-load-more" style="display:none">↑ 加载更早消息</button>
+        <div class="messages" id="messages">
+          <div class="empty"><div><div class="big">◌</div>选择左侧会话开始聊天</div></div>
+        </div>
+        <div class="composer">
+          <textarea id="input" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+          <button class="btn btn-primary" id="btn-send" disabled>发送</button>
+        </div>
+      </section>
+
+      <section class="content-view" id="view-contacts" style="display:none">
+        <div class="content-empty">
+          <div class="ce-ico"><svg viewBox="0 0 24 24"><use href="#ico-contacts"/></svg></div>
+          <h2>通讯录</h2>
+          <p>从左侧部门树选择成员查看资料，并可直接发起会话。<br>点部门名可折叠 / 展开；面板顶部可隐藏或取消隐藏通讯录。</p>
+        </div>
+      </section>
+
+      <section class="content-view" id="view-flow" style="display:none">
+        <div class="content-empty">
+          <div class="ce-ico"><svg viewBox="0 0 24 24"><use href="#ico-flow"/></svg></div>
+          <h2>流程</h2>
+          <p>流程与审批将在此列呈现，与聊天共用同一块对话区。<br>当前为模块预留位，待服务端业务就绪后接入。</p>
+          <div class="ce-tags"><span>发起申请</span><span>审批办理</span><span>流转记录</span></div>
+        </div>
+      </section>
+
+      <section class="content-view" id="view-plan" style="display:none">
+        <div class="content-empty">
+          <div class="ce-ico"><svg viewBox="0 0 24 24"><use href="#ico-plan"/></svg></div>
+          <h2>计划</h2>
+          <p>计划、任务与日程将在此列呈现，与聊天共用同一块对话区。<br>当前为模块预留位，待服务端业务就绪后接入。</p>
+          <div class="ce-tags"><span>我的任务</span><span>日程安排</span><span>进度跟踪</span></div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<!-- ========== 弹层 ========== -->
+<div class="mask" id="new-mask">
+  <div class="modal">
+    <h3>新建会话</h3>
+    <div class="desc">勾选成员。仅选 1 人 = 私聊（自动复用）；选 2 人及以上 = 群聊（仅管理员）。</div>
+    <div class="field"><label>群名称（群聊时可填）</label><input id="new-name" placeholder="例如：项目组"></div>
+    <div class="picker" id="picker"></div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost btn-sm" id="new-cancel">取消</button>
+      <button class="btn btn-primary" id="new-ok" style="width:auto;padding:0 20px">创建</button>
+    </div>
+  </div>
+</div>
+
+<div class="mask" id="forgot-mask">
+  <div class="modal" style="width:360px">
+    <h3>忘记密码</h3>
+    <p class="desc" style="line-height:1.7;margin-bottom:18px">
+      为保障账号安全，密码无法自行找回。<br>请联系系统管理员为您重置密码。
+    </p>
+    <div class="modal-actions">
+      <button class="btn btn-primary" id="forgot-ok">知道了</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<!-- 脚本：核心层 → 业务模块 → 工作台 → 入口（顺序不可颠倒） -->
+<script src="js/core.js?v=11"></script>
+<script src="js/auth.js?v=11"></script>
+<script src="js/chat.js?v=11"></script>
+<script src="js/import.js?v=11"></script>
+<script src="js/workbench.js?v=11"></script>
+<script src="js/app.js?v=11"></script>
+</body>
+</html>

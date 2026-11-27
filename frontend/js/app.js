@@ -1,0 +1,122 @@
+/* ============================================================
+   应用入口 — 服务端事件分发与轮询
+   新增业务模块（流程 / 计划 / 文档）时，在 handleEvent 中
+   增加对应 case，并把渲染交给该模块自己的函数。
+   ============================================================ */
+
+function handleEvent(e) {
+  switch (e.evt) {
+    case 'ready':
+      S.me = e.me;
+      S.users = e.users;
+      S.convs = e.conversations;
+      $('auth').style.display = 'none';
+      if (e.needs_import) {
+        // PANGU 特殊公民：服务端仅 PANGU，进入非常规用户导入界面
+        $('app').style.display = 'none';
+        showImportView();
+        toast('创世引导：请上传花名册建立第一批用户', 'ok');
+        break;
+      }
+      // 必须显式设成 block：CSS 里 #app 默认 display:none，
+      // 若只清空内联样式会回落到 CSS 的 none，主界面将一片空白。
+      $('app').style.display = 'block';
+      renderMe();
+      renderConvs();
+      renderUsers();
+      if (window.Workbench) Workbench.reset();
+      toast('登录成功，欢迎 ' + displayName(S.me), 'ok');
+      // 通过领域 Block 增量通道补齐可见消息（与离线推送按 id 去重）
+      invoke('pull_blocks', { since: S.blockCursor, limit: 200 }).catch(() => {});
+      break;
+    case 'ok': toast(e.message, 'ok'); break;
+    case 'error': toast(e.message, 'err'); break;
+    case 'users':
+      S.users = e.users;
+      renderUsers();
+      renderConvs();
+      break;
+    case 'conversations':
+      S.convs = e.conversations;
+      renderConvs();
+      break;
+    case 'conversation_created':
+      if (!S.convs.some(c => c.id === e.conversation.id)) S.convs.unshift(e.conversation);
+      renderConvs();
+      openConv(e.conversation.id);
+      toast('会话已创建', 'ok');
+      break;
+    case 'message': {
+      const m = e.message;
+      (S.msgs[m.conv_id] = S.msgs[m.conv_id] || []).push(m);
+      if (S.active === m.conv_id) renderMsgs();
+      else S.unread[m.conv_id] = (S.unread[m.conv_id] || 0) + 1;
+      renderConvs();
+      if (window.Workbench) Workbench.onMessage(m);
+      break;
+    }
+    case 'messages': {
+      const key = e.conv_id;
+      const cur = S.msgs[key] || (S.msgs[key] = []);
+      const seen = new Set(cur.map(m => m.id));
+      const fresh = e.messages.filter(m => !seen.has(m.id));
+      S.msgs[key] = fresh.concat(cur);
+      S.history[key] = S.history[key] || {};
+      S.history[key].loaded = true;
+      S.history[key].hasMore = e.has_more;
+      S.history[key].cursor = e.messages.length ? e.messages[0].id : (S.history[key].cursor || '');
+      updateLoadMore();
+      if (S.active === key) renderMsgs();
+      break;
+    }
+    case 'blocks': {
+      for (const b of e.blocks) {
+        for (const ch of b.changes) {
+          if (ch.resource.startsWith('-')) continue; // 删除标记：消息场景暂不出现
+          let m;
+          try { m = decodePayload(ch.payload); } catch (_) { continue; }
+          const key = m.conv_id;
+          const cur = S.msgs[key] || (S.msgs[key] = []);
+          if (!cur.some(x => x.id === m.id)) cur.push(m);
+        }
+        S.blockCursor = b.end;
+      }
+      if (S.active) renderMsgs();
+      break;
+    }
+    case 'offline_delivered':
+      if (e.count > 0) toast(`已接收 ${e.count} 条离线消息`, 'ok');
+      break;
+    case 'disconnected':
+      toast('与服务端断开连接', 'err');
+      break;
+  }
+}
+
+let netLost = false;
+
+async function poll() {
+  // 网络请求与事件处理分开捕获：只有请求失败才可能是「无法连接服务器」；
+  // 界面渲染抛出的 JS 异常要显示真实原因，否则会掩盖真正的 bug（曾把
+  // renderUsers 读 S.me.role 的 TypeError 误报成网络故障，排查方向被带偏）。
+  let events;
+  try {
+    events = await takeEvents();
+    netLost = false;
+  } catch (e) {
+    if (!netLost) {
+      netLost = true;
+      toast(typeof e === 'string' ? e : '无法连接服务器', 'err');
+    }
+    return;
+  }
+  for (const e of events) {
+    try {
+      handleEvent(e);
+    } catch (err) {
+      console.error('事件处理失败', e, err);
+      toast('界面更新出错：' + (err && err.message ? err.message : String(err)), 'err');
+    }
+  }
+}
+setInterval(poll, 150);

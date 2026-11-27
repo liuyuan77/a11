@@ -1,0 +1,169 @@
+//! 通讯包（ClientMsg / ServerMsg）
+//!
+//! 严格保持既有 JSON 行协议：请求带 `cmd`，响应带 `evt`，字段名 snake_case。
+//! 身份字段（id / user_id / member_ids / conv_id）在线上用十进制字符串承载，
+//! 在服务端收发边界转换为领域 `Id<i64>`（见 entities::parse_id）。
+
+use serde::{Deserialize, Serialize};
+
+use super::entities::{Message, ServerConversation, WireBlock};
+
+/// 线上用户视图（保留 username / role / online 以兼容前端登录与权限展示）。
+///
+/// `name` / `dept` / `phone` 是企业通讯录字段（花名册导入时写入）：
+/// - `username` 是登录名（手机号优先），**不是展示名**；界面一律用 `name` 展示。
+/// - `dept` 是多级部门路径，用 " / " 分隔，如「设计部 / 设计一所 / 结构组」。
+/// 企业通讯录字段带 serde default，兼容旧库 / 旧客户端的空缺。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserView {
+    pub id: String,
+    pub username: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub dept: String,
+    #[serde(default)]
+    pub phone: String,
+    /// 企业邮箱完整地址（花名册 K 列，如 wanglei2@edri.cn），也是四类登录标识之一
+    #[serde(default)]
+    pub email: String,
+    pub role: String,
+    pub online: bool,
+}
+
+/// 用户导入行（花名册解析结果，上传预览与确认导入共用）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportUser {
+    pub name: String,
+    pub phone: String,
+    pub id_card: String,
+    pub dept: String,
+    /// 花名册 K 列：企业邮箱完整地址（登录标识；服务端按规则规范化后入库）
+    #[serde(default)]
+    pub email: String,
+    /// 推导出的登录名（手机号优先，仅作兼容展示，真正标识用户的是 id）
+    pub username: String,
+    /// 推导出的初始密码
+    pub password: String,
+    /// 解析警告（为空表示可正常导入）
+    #[serde(default)]
+    pub warning: String,
+}
+
+/// 未导入行（一次性导入时宁少勿错，落选人员后续用「人员录入」逐个补录）
+///
+/// `reason` 为中文原因（如「企业邮箱为 / 占位（边缘人员）」），
+/// 与姓名 / 部门 / 手机号一起展示，方便人工补录时对照。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportSkipped {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub phone: String,
+    #[serde(default)]
+    pub dept: String,
+    pub reason: String,
+}
+
+/// 客户端 -> 服务端
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum ClientMsg {
+    Register {
+        username: String,
+        password: String,
+    },
+    Login {
+        username: String,
+        password: String,
+    },
+    Logout,
+    ListUsers,
+    ListConversations,
+    /// 创建会话：member_ids 为除自己外的成员。2 人总成员即私聊（若已存在则复用）。
+    CreateConversation {
+        name: String,
+        member_ids: Vec<String>,
+    },
+    SendMessage {
+        conv_id: String,
+        content: String,
+    },
+    /// 分页拉取会话历史：before 为游标（消息 id 十进制串，空表示从最新开始）。
+    ListMessages {
+        conv_id: String,
+        before: String,
+        limit: usize,
+    },
+    /// 增量拉取变更块：since 为上次块终点（空表示从 0 开始）。
+    PullBlocks {
+        since: String,
+        limit: usize,
+    },
+    /// admin 修改用户角色
+    SetRole {
+        user_id: String,
+        role: String,
+    },
+    /// PANGU 特殊公民：确认导入花名册用户（仅用户数 < 2 时可用）
+    ImportUsers {
+        users: Vec<ImportUser>,
+    },
+}
+
+/// 服务端 -> 客户端
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "evt", rename_all = "snake_case")]
+pub enum ServerMsg {
+    /// 登录/注册成功，携带初始快照
+    Ready {
+        me: UserView,
+        users: Vec<UserView>,
+        conversations: Vec<ServerConversation>,
+        /// PANGU 登录且服务端仅 PANGU 一个用户时为 true：网页跳转用户导入界面
+        #[serde(default)]
+        needs_import: bool,
+    },
+    Ok {
+        message: String,
+    },
+    Error {
+        message: String,
+    },
+    Users {
+        users: Vec<UserView>,
+    },
+    Conversations {
+        conversations: Vec<ServerConversation>,
+    },
+    ConversationCreated {
+        conversation: ServerConversation,
+    },
+    Message {
+        message: Message,
+    },
+    /// 会话历史的一页（按 id 倒序）
+    Messages {
+        conv_id: String,
+        messages: Vec<Message>,
+        has_more: bool,
+    },
+    /// 变更块批次（按区间单调递增）
+    Blocks {
+        blocks: Vec<WireBlock>,
+        has_more: bool,
+    },
+    /// 用户导入完成（skipped_rows 列出未写入的行及原因，便于人工补录）
+    ImportDone {
+        created: usize,
+        skipped: usize,
+        #[serde(default)]
+        skipped_rows: Vec<ImportSkipped>,
+    },
+    /// 登录时补发的离线消息批次结束标记
+    OfflineDelivered {
+        count: usize,
+    },
+}
+
+pub use UserView as UserInfo;

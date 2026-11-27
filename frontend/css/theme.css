@@ -1,0 +1,205 @@
+/* ============================================================
+   a11 设计系统 — 主题令牌与通用组件
+   所有业务模块（会话 / 流程 / 计划 / 文档）共享此文件。
+   新增模块时优先复用这里的变量与组件，避免各写一套。
+   ============================================================ */
+
+:root {
+  /* 表面与文字 */
+  --bg: #f5f6f8;
+  --panel: #ffffff;
+  --ink: #1f2430;
+  --muted: #8a93a5;
+  --line: #e7e9ef;
+
+  /* 品牌 */
+  --brand: #3b6cf0;
+  --brand-d: #2d56cc;
+  --brand-soft: #eaf0ff;
+
+  /* 语义色 */
+  --danger: #d64545;
+  --ok: #1f9d6b;
+  --admin: #b8860b;
+
+  /* 会话 */
+  --bubble: #eef1f7;
+  --mine: #3b6cf0;
+
+  /* 圆角 */
+  --r-xs: 6px;
+  --r-sm: 8px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-xl: 16px;
+
+  /* 间距 */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+
+  /* 阴影 */
+  --shadow-1: 0 12px 40px rgba(31, 36, 48, .08);
+  --shadow-2: 0 16px 50px rgba(0, 0, 0, .16);
+
+  /* 字体 */
+  --font: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: var(--font);
+  background: var(--bg);
+  color: var(--ink);
+  height: 100vh;
+  overflow: hidden;
+  font-size: 14px;
+}
+button { font-family: inherit; cursor: pointer; }
+input, textarea { font-family: inherit; }
+
+/* ---------- 按钮 ---------- */
+.btn {
+  height: 40px;
+  border: none;
+  border-radius: var(--r-md);
+  font-size: 14px;
+  font-weight: 600;
+  transition: .15s;
+}
+.btn-primary { width: 100%; background: var(--brand); color: #fff; }
+.btn-primary:hover { background: var(--brand-d); }
+.btn-ghost { background: transparent; color: var(--muted); }
+.btn-sm {
+  height: 30px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--r-sm);
+  font-size: 12px;
+  font-weight: 600;
+  background: #f0f2f7;
+  color: #4b5364;
+  border: none;
+}
+.btn-sm:hover { background: #e6e9f1; }
+.btn-add { background: var(--brand-soft); color: var(--brand); height: 36px; }
+.btn-link {
+  background: none;
+  border: none;
+  color: var(--brand);
+  font-size: 13px;
+  text-decoration: underline;
+  padding: var(--sp-1) var(--sp-2);
+}
+.btn-link:hover { color: var(--brand-d); }
+
+/* ---------- 表单 ---------- */
+.field { margin-bottom: 15px; }
+.field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.field input {
+  width: 100%;
+  height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 0 12px;
+  outline: none;
+  transition: border-color .15s;
+  background: #fbfcfe;
+}
+.field input:focus { border-color: var(--brand); background: #fff; }
+
+/* ---------- 头像 / 角色徽章 / 在线点 ---------- */
+.avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: #dfe6ff;
+  color: var(--brand-d);
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  flex-shrink: 0;
+  font-size: 15px;
+}
+.avatar.grp { background: #e3f5ec; color: var(--ok); }
+.badge { font-size: 11px; padding: 3px 9px; border-radius: 20px; font-weight: 600; }
+.badge.user { background: var(--brand-soft); color: var(--brand); }
+.badge.admin { background: #fff4d6; color: var(--admin); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #cfd4de; flex-shrink: 0; }
+.dot.on { background: var(--ok); }
+
+/* ---------- 弹层（各模块通用） ---------- */
+.mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(20, 25, 40, .32);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  z-index: 20;
+}
+.modal {
+  width: 460px;
+  background: var(--panel);
+  border-radius: var(--r-lg);
+  padding: var(--sp-5);
+  box-shadow: var(--shadow-2);
+}
+.modal h3 { font-size: 16px; margin-bottom: 6px; }
+.modal .desc { color: var(--muted); font-size: 12px; margin-bottom: var(--sp-4); }
+.modal .field input { background: #fff; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.modal-actions .btn { width: auto; padding: 0 20px; height: 36px; }
+.picker {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  margin-bottom: 14px;
+}
+.picker label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  border-bottom: 1px solid #f2f3f7;
+}
+.picker label:last-child { border-bottom: none; }
+.picker input { width: 16px; height: 16px; accent-color: var(--brand); }
+
+/* ---------- 轻提示 ---------- */
+#toast {
+  position: fixed;
+  top: 70px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  pointer-events: none;
+}
+.toast-item {
+  background: #2b3140;
+  color: #fff;
+  padding: 9px 16px;
+  border-radius: 8px;
+  font-size: 13px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .15);
+  animation: fade .2s;
+}
+.toast-item.err { background: var(--danger); }
+.toast-item.ok { background: var(--ok); }
+@keyframes fade {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; }
+}
+
+/* ---------- 滚动条 ---------- */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: #d7dce6; border-radius: 8px; }
+::-webkit-scrollbar-thumb:hover { background: #c2c9d6; }
+::-webkit-scrollbar-track { background: transparent; }

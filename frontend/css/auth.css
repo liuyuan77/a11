@@ -1,0 +1,104 @@
+/* ============================================================
+   登录 / 认证视图
+   ============================================================ */
+
+#auth {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #eef2ff, #f7f9fc 55%, #eef7f3);
+}
+.auth-card {
+  width: 380px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-xl);
+  padding: 34px 32px 28px;
+  box-shadow: var(--shadow-1);
+}
+.logo { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+/* 品牌图标为内嵌 SVG（见 index.html 的 #brand-a11），此处仅控制尺寸 */
+.logo-mark {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  display: block;
+}
+/* 品牌文字「A11」已并入内嵌 SVG（#brand-a11），不再需要独立的 .logo-text */
+.auth-sub { color: var(--muted); font-size: 12px; margin: 4px 0 24px; }
+.btn-row { display: flex; gap: 10px; margin-top: 18px; }
+.btn-row .btn-primary { flex: 1; }
+.forgot-row { text-align: center; margin-top: 10px; }
+.hint {
+  margin-top: 16px;
+  font-size: 11px;
+  color: var(--muted);
+  text-align: center;
+  line-height: 1.7;
+}
+
+/* ---------- 可折叠的服务器设置（高级选项，默认收起） ---------- */
+.server-fold {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.server-fold > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+.server-fold > summary::-webkit-details-marker { display: none; }
+.server-fold > summary:hover { color: var(--brand); }
+.fold-caret {
+  display: inline-block;
+  font-size: 10px;
+  color: var(--brand);
+  transition: transform .15s;
+}
+.server-fold[open] .fold-caret { transform: rotate(90deg); }
+.fold-note { opacity: .75; }
+.server-fold-body { padding: 12px 2px 2px; }
+.server-fold-body .field { margin-bottom: 8px; }
+.server-fold-body .field input { height: 34px; font-size: 12px; }
+.server-hint { font-size: 11px; color: var(--muted); line-height: 1.6; }
+/* 自动恢复直连 / 连接异常时的提示条 */
+.server-status {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid #f0d9a8;
+  border-radius: 6px;
+  background: #fff8e8;
+  color: #8a5a00;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.server-actions { margin: 0 0 8px; text-align: right; }
+.server-status.ok { border-color: #bfe3c6; background: #f0fbf2; color: #1f7a3a; }
+.server-status.bad { border-color: #f3c2c2; background: #fff2f2; color: #a83232; }
+
+/* ---------- 登录页品牌行：图标与「综合通讯平台 · 登录」并列一行 ----------
+   .logo / .auth-sub 的旧样式保留给导入页等其它视图，这里按容器覆盖。 */
+.auth-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+.auth-brand .logo { margin-bottom: 0; }
+.auth-brand .auth-sub {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  letter-spacing: .3px;
+  white-space: nowrap;
+}

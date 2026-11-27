@@ -1,0 +1,281 @@
+//! ID 类型枚举（粗分类）
+//!
+//! # 值域
+//!
+//! ```text
+//! kind 值（14 位有效，bit 61 ~ 48）：
+//!
+//! 0x0000  User          PANGU + 用户
+//! 0x0001  Terminal      终端（设备）
+//! 0x0002  Resource      资源实例
+//! 0x0003  ResourceKind  资源类型定义
+//! 0x3FFF  Group         组
+//! ```
+//!
+//! # 完整编码布局
+//!
+//! ```text
+//! i64（64 位）：
+//!   bit 63      : 0（符号位，恒 0）
+//!   bit 62      : 0（时间压缩标记，恒 0；为 1 时启用压缩，暂不实现）
+//!   bit 61 ~ 48 : kind（14 位）
+//!   bit 47 ~ 0  : time（48 位毫秒）
+//! ```
+//!
+//! # 各类型的语义
+//!
+//! ## User（0x0000）：PANGU + 用户
+//!
+//! ```text
+//! time == 0  → PANGU（系统内置 0 号用户）
+//! time >  0  → 普通用户
+//! ```
+//!
+//! **PANGU 也可以登录。** 它的身份是双重的：
+//!
+//! - **硬编码部分**：程序里写死的系统身份（创世、托管、救世者）
+//!   - 用户名 / 密码常量
+//!   - 应急代码路径
+//!   - 不受数据库删除影响
+//!
+//! - **登录部分**：作为 `users` 表的一条记录（`id = 0`）
+//!   - 可以走正常登录流程
+//!   - 登录后是普通用户视角
+//!   - 数据库记录可被删除（硬编码仍在）
+//!
+//! PANGU 与普通用户的区别只在 `time == 0`（特殊值），
+//! 登录能力、权限校验、审计记录与普通用户一致。
+//!
+//! ## Terminal（0x0001）：终端
+//!
+//! 终端是独立实体，`time` 是终端注册时刻。
+//!
+//! - 终端的归属（终端 → 用户）通过 `terminals.owner_id` 表达
+//! - 终端的登录记录（用户 → 终端）通过 `terminal_login` 表表达
+//!
+//! 终端移交只改 `terminals.owner_id`，ID 不变。
+//!
+//! ## Resource（0x0002）：资源实例
+//!
+//! 资源实例是具体的一份数据，如“企业通讯录”、“项目 A 通讯录”、
+//! “厂房设计图”、“请假流程”等。
+//!
+//! - 资源类型通过 `resources.resource_kind_id` 指向 `ResourceKind`
+//! - 资源归属通过 `resources.parent_id`（组或用户）表达
+//!
+//! ## ResourceKind（0x0003）：资源类型定义
+//!
+//! 资源类型是元数据，描述“这类资源长什么样、怎么存”。
+//!
+//! 资源类型是数据，不是枚举：
+//!
+//! - 新增类型只需插入一条记录
+//! - 不改代码、不重新编译
+//! - 类型定义包含：名称、解码器标识、存储方式、结构 schema
+//!
+//! ```text
+//! 通讯录（ResourceKind）
+//!   ├── 企业通讯录（Resource 实例）
+//!   ├── 项目 A 通讯录（Resource 实例）
+//!   └── 项目 B 通讯录（Resource 实例）
+//!
+//! 图纸（ResourceKind）
+//!   ├── 厂房设计图（Resource 实例）
+//!   └── 结构图（Resource 实例）
+//! ```
+//!
+//! ## Group（0x3FFF）：组
+//!
+//! 组是组织单元，用于组织结构、权限分配、资源归属。
+//!
+//! - 组的事实拥有者通过 `groups.owner_id`（用户）表达
+//! - 组的层级（子组 → 父组）通过 `org_edges` 表达
+//! - 资源归组通过 `resources.parent_id` 表达
+//!
+//! # 关系存储对照
+//!
+//! | 关系 | 存储位置 | 语义 |
+//! |------|---------|------|
+//! | 终端归属 | `terminals.owner_id` | 终端 → 用户 |
+//! | 终端登录 | `terminal_login` | 用户 → 终端（登录记录） |
+//! | 资源类型 | `resources.resource_kind_id` | 资源实例 → 资源类型 |
+//! | 资源归属 | `resources.parent_id` | 资源 → 组 / 用户 |
+//! | 组的 owner | `groups.owner_id` | 组 → 用户 |
+//! | 组织结构 | `org_edges` | 用户 → 组、子组 → 父组 |
+//!
+//! **归属用字段内联（`owner_id` / `parent_id` / `resource_kind_id`），
+//! 只有组织层级（`org_edges`）和登录记录（`terminal_login`）用独立表。**
+//!
+//! # 权限分层
+//!
+//! ```text
+//! 类型级：对 ResourceKind 的权限，决定"能不能创建这类资源"
+//! 实例级：对 Resource 的权限，决定"能不能读/写这个实例"
+//! ```
+//!
+//! # 扩展性
+//!
+//! 资源细分不扩展 kind 枚举，而是新增 `ResourceKind` 记录。
+//! `IdKind` 保持 5 个粗分类，长期稳定。
+//!
+//! 未来需要新的大类（如“组织单元”、“流程节点”等）时，
+//! 在 0x0004 ~ 0x3FFE 之间分配新值。
+
+use serde::{Deserialize, Serialize};
+
+// ============================================================
+// IdKind
+// ============================================================
+
+/// ID 类型（14 位有效值）
+#[repr(u16)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IdKind {
+    /// PANGU + 用户
+    ///
+    /// - `time == 0`：PANGU（系统内置 0 号用户，可登录）
+    /// - `time > 0`：普通用户
+    User = 0x0000,
+
+    /// 终端
+    ///
+    /// 归属通过 `terminals.owner_id`，登录通过 `terminal_login`。
+    Terminal = 0x0001,
+
+    /// 资源实例
+    ///
+    /// 类型通过 `resources.resource_kind_id` 指向 `ResourceKind`，
+    /// 归属通过 `resources.parent_id`。
+    Resource = 0x0002,
+
+    /// 资源类型定义
+    ///
+    /// 描述一种资源类型的元数据。新增类型只需插记录，不改代码。
+    ResourceKind = 0x0003,
+
+    /// 组
+    ///
+    /// 事实拥有者通过 `groups.owner_id`，层级通过 `org_edges`，
+    /// 资源归组通过 `resources.parent_id`。
+    Group = 0x3FFF,
+}
+
+// ============================================================
+// 构造与查询
+// ============================================================
+
+impl IdKind {
+    /// 从 14 位值构造
+    pub fn from_u16(bits: u16) -> Option<Self> {
+        match bits {
+            0x0000 => Some(Self::User),
+            0x0001 => Some(Self::Terminal),
+            0x0002 => Some(Self::Resource),
+            0x0003 => Some(Self::ResourceKind),
+            0x3FFF => Some(Self::Group),
+            _ => None,
+        }
+    }
+
+    /// 取 14 位值
+    pub fn to_u16(self) -> u16 {
+        self as u16
+    }
+
+    // ============================================================
+    // 粗分类判断
+    // ============================================================
+
+    /// 是否是 User 类（PANGU 或用户）
+    pub fn is_user_kind(self) -> bool {
+        matches!(self, Self::User)
+    }
+
+    /// 是否是终端
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Terminal)
+    }
+
+    /// 是否是资源实例
+    pub fn is_resource(self) -> bool {
+        matches!(self, Self::Resource)
+    }
+
+    /// 是否是资源类型定义
+    pub fn is_resource_kind(self) -> bool {
+        matches!(self, Self::ResourceKind)
+    }
+
+    /// 是否是组
+    pub fn is_group(self) -> bool {
+        matches!(self, Self::Group)
+    }
+}
+
+// ============================================================
+// 测试
+// ============================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_roundtrip() {
+        for k in [
+            IdKind::User,
+            IdKind::Terminal,
+            IdKind::Resource,
+            IdKind::ResourceKind,
+            IdKind::Group,
+        ] {
+            assert_eq!(IdKind::from_u16(k.to_u16()), Some(k));
+        }
+    }
+
+    #[test]
+    fn test_values() {
+        assert_eq!(IdKind::User as u16, 0x0000);
+        assert_eq!(IdKind::Terminal as u16, 0x0001);
+        assert_eq!(IdKind::Resource as u16, 0x0002);
+        assert_eq!(IdKind::ResourceKind as u16, 0x0003);
+        assert_eq!(IdKind::Group as u16, 0x3FFF);
+    }
+
+    #[test]
+    fn test_unknown() {
+        assert_eq!(IdKind::from_u16(0x0004), None);
+        assert_eq!(IdKind::from_u16(0x1000), None);
+        assert_eq!(IdKind::from_u16(0x3FFE), None);
+        assert_eq!(IdKind::from_u16(0xFFFF), None);
+    }
+
+    #[test]
+    fn test_all_within_14_bits() {
+        for k in [
+            IdKind::User,
+            IdKind::Terminal,
+            IdKind::Resource,
+            IdKind::ResourceKind,
+            IdKind::Group,
+        ] {
+            assert!(k.to_u16() <= 0x3FFF, "kind {:?} exceeds 14 bits", k);
+        }
+    }
+
+    #[test]
+    fn test_classification() {
+        assert!(IdKind::User.is_user_kind());
+        assert!(IdKind::Terminal.is_terminal());
+        assert!(IdKind::Resource.is_resource());
+        assert!(IdKind::ResourceKind.is_resource_kind());
+        assert!(IdKind::Group.is_group());
+    }
+
+    #[test]
+    fn test_no_overlap() {
+        assert!(!IdKind::User.is_terminal());
+        assert!(!IdKind::Resource.is_resource_kind());
+        assert!(!IdKind::Group.is_user_kind());
+    }
+}
