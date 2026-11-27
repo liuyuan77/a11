@@ -1,0 +1,347 @@
+//! 盘古开天：a11 数据库本地初始化工具（egui GUI）。
+//!
+//! 流程（宁少勿错，与网页版导入同一套规则）：
+//!
+//! 1. 选择花名册 xlsx → [`a11::roster::parse_roster`] 解析 + 严格校验，
+//!    表格预览「用户清单 / 未导入清单（含中文原因）」；
+//! 2. 选择数据库保存位置（默认 `a11_server.db`）；
+//! 3. 「开天」→ [`a11::db::init_db_at`] 建库（含创世账号 PANGU）→
+//!    [`a11::roster::write_users`] 批量写库（写库前逐行复核 + 与库内查重）。
+//!
+//! 导入是后台线程执行的（argon2 哈希逐个算，人多时需要点时间），
+//! 进度经 channel 回传 UI，避免界面假死。
+
+use std::sync::mpsc::{channel, Receiver};
+use std::thread;
+
+use anyhow::Context as _;
+use eframe::egui;
+use rfd::FileDialog;
+
+use a11::model::BeijingTimeId;
+use a11::roster::{parse_roster, write_users, ImportSkipped, RosterUser};
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([960.0, 680.0])
+            .with_title("盘古 · a11 数据库初始化"),
+        ..Default::default()
+    };
+    eframe::run_native("pangu", options, Box::new(|cc| {
+        load_cjk_fonts(&cc.egui_ctx);
+        Ok(Box::new(PanguApp::new()))
+    }))
+}
+
+/// egui 内置字体不含汉字，加载系统中文字体（找到第一个存在的就用）。
+fn load_cjk_fonts(ctx: &egui::Context) {
+    const CANDIDATES: &[&str] = &[
+        r"C:\Windows\Fonts\msyh.ttc",   // 微软雅黑
+        r"C:\Windows\Fonts\simhei.ttf", // 黑体
+        r"C:\Windows\Fonts\simsun.ttc", // 宋体
+        r"C:\Windows\Fonts\deng.ttf",   // 等线
+    ];
+    for path in CANDIDATES {
+        if let Ok(bytes) = std::fs::read(path) {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert(
+                "cjk".to_owned(),
+                egui::FontData::from_owned(bytes).into(),
+            );
+            // 追加到所有 proportional 字体之后作回退（拉丁仍走原字体）
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                fonts.families.entry(family).or_default().push("cjk".to_owned());
+            }
+            ctx.set_fonts(fonts);
+            return;
+        }
+    }
+    eprintln!("[警告] 未找到系统中文字体，界面中文可能显示为方框");
+}
+
+/// 后台导入任务的进度消息。
+enum Progress {
+    Log(String),
+    Done(Result<(usize, usize), String>),
+}
+
+#[derive(Default)]
+struct PanguApp {
+    /// 数据库保存位置（用户可选 / 浏览）
+    db_path: String,
+    /// 花名册 xlsx 路径
+    roster_path: String,
+    /// 解析出的用户清单（预览）
+    users: Vec<RosterUser>,
+    /// 未导入清单（含原因）
+    skipped: Vec<ImportSkipped>,
+    /// 解析失败原因
+    parse_error: Option<String>,
+    /// 已存在数据库，等待覆盖确认
+    confirm_overwrite: bool,
+    /// 后台任务进行中
+    busy: bool,
+    rx: Option<Receiver<Progress>>,
+    logs: Vec<String>,
+    /// 导入结果 (写入数, 落选数)
+    done: Option<(usize, usize)>,
+}
+
+impl PanguApp {
+    fn new() -> Self {
+        Self {
+            db_path: "a11_server.db".to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn log(&mut self, line: impl Into<String>) {
+        self.logs.push(line.into());
+    }
+
+    fn pick_roster(&mut self) {
+        if let Some(path) = FileDialog::new()
+            .add_filter("Excel 花名册", &["xlsx"])
+            .set_title("选择花名册 xlsx")
+            .pick_file()
+        {
+            self.roster_path = path.display().to_string();
+            match std::fs::read(&path) {
+                Ok(bytes) => match parse_roster(&bytes) {
+                    Ok((users, skipped)) => {
+                        self.log(format!(
+                            "[解析] {}：可导入 {} 人，未导入 {} 行",
+                            self.roster_path,
+                            users.len(),
+                            skipped.len()
+                        ));
+                        self.users = users;
+                        self.skipped = skipped;
+                        self.parse_error = None;
+                    }
+                    Err(e) => {
+                        self.log(format!("[解析] 失败：{e}"));
+                        self.users.clear();
+                        self.skipped.clear();
+                        self.parse_error = Some(e.to_string());
+                    }
+                },
+                Err(e) => {
+                    self.log(format!("[读取] 失败：{e}"));
+                    self.parse_error = Some(e.to_string());
+                }
+            }
+        }
+    }
+
+    fn pick_db(&mut self) {
+        if let Some(path) = FileDialog::new()
+            .set_file_name("a11_server.db")
+            .set_title("选择数据库保存位置")
+            .save_file()
+        {
+            self.db_path = path.display().to_string();
+            self.confirm_overwrite = false;
+        }
+    }
+
+    /// 启动后台建库 + 写入任务。
+    fn start_creation(&mut self) {
+        let db_path = self.db_path.clone();
+        let users = self.users.clone();
+        let (tx, rx) = channel();
+        self.rx = Some(rx);
+        self.busy = true;
+        self.confirm_overwrite = false;
+        self.done = None;
+        self.log(format!("[开天] 开始：数据库 {db_path}，待写入 {} 人", users.len()));
+
+        thread::spawn(move || {
+            let send = |m: Progress| {
+                let _ = tx.send(m);
+            };
+            let run = || -> anyhow::Result<(usize, usize)> {
+                if std::path::Path::new(&db_path).exists() {
+                    send(Progress::Log(format!("[警告] 目标库已存在，将被打开复用（不删除已有数据）：{db_path}")));
+                }
+                let mut ids = BeijingTimeId::new(0);
+                let conn = a11::db::init_db_at(&db_path, &mut ids)
+                    .context("建库失败")?;
+                send(Progress::Log("[建库] 完成：表结构就绪，创世账号 PANGU 已注入（需首次改密）".to_string()));
+                let (created, skipped) = write_users(&conn, &mut ids, &users)?;
+                send(Progress::Log(format!(
+                    "[写入] 成功 {created} 人，落选 {} 行（原因见预览表）",
+                    skipped.len()
+                )));
+                Ok((created, skipped.len()))
+            };
+            match run() {
+                Ok(r) => send(Progress::Done(Ok(r))),
+                Err(e) => send(Progress::Done(Err(format!("{e:#}")))),
+            }
+        });
+    }
+
+    /// 轮询后台消息（take-reput 模式避免与 log 的可变借用冲突）。
+    fn poll(&mut self) {
+        let Some(rx) = self.rx.take() else { return };
+        let mut finished = false;
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                Progress::Log(line) => self.log(line),
+                Progress::Done(res) => {
+                    finished = true;
+                    match res {
+                        Ok((created, skipped)) => {
+                            self.done = Some((created, skipped));
+                            self.log(format!("[完成] 共写入 {created} 个用户，落选 {skipped} 行"));
+                        }
+                        Err(e) => self.log(format!("[失败] {e}")),
+                    }
+                }
+            }
+        }
+        if finished {
+            self.busy = false;
+        } else {
+            self.rx = Some(rx);
+        }
+    }
+
+    fn can_create(&self) -> bool {
+        !self.busy && !self.users.is_empty() && !self.db_path.trim().is_empty()
+    }
+}
+
+impl eframe::App for PanguApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll();
+
+        egui::TopBottomPanel::top("header").show(ctx, |ui| {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.heading("盘古 · a11 数据库初始化");
+                ui.separator();
+                ui.label("选花名册 → 预览 → 选库位置 → 开天");
+            });
+            ui.add_space(6.0);
+        });
+
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical()
+                .max_height(140.0)
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    for line in &self.logs {
+                        ui.monospace(line);
+                    }
+                });
+            ui.add_space(4.0);
+        });
+
+        egui::SidePanel::right("preview").show(ctx, |ui| {
+            ui.heading("预览");
+            ui.separator();
+            if self.users.is_empty() && self.skipped.is_empty() {
+                ui.label(if let Some(e) = &self.parse_error {
+                    egui::RichText::new(format!("解析失败：{e}")).color(egui::Color32::RED)
+                } else {
+                    egui::RichText::new("尚未选择花名册").weak()
+                });
+            } else {
+                ui.label(format!("可导入 {} 人，未导入 {} 行", self.users.len(), self.skipped.len()));
+                ui.separator();
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    if !self.users.is_empty() {
+                        ui.strong("用户清单");
+                        egui::Grid::new("users_grid").striped(true).show(ui, |ui| {
+                            for u in &self.users {
+                                ui.label(&u.name);
+                                ui.label(&u.dept);
+                                ui.label(&u.phone);
+                                ui.label(&u.email);
+                                ui.end_row();
+                            }
+                        });
+                    }
+                    if !self.skipped.is_empty() {
+                        ui.add_space(8.0);
+                        ui.strong(egui::RichText::new("未导入（整行拒绝）").color(egui::Color32::YELLOW));
+                        egui::Grid::new("skipped_grid").striped(true).show(ui, |ui| {
+                            for s in &self.skipped {
+                                ui.label(&s.name);
+                                ui.label(&s.dept);
+                                ui.label(egui::RichText::new(&s.reason).weak());
+                                ui.end_row();
+                            }
+                        });
+                    }
+                });
+            }
+        });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.add_space(8.0);
+            // 第 1 步：花名册
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label("① 花名册 xlsx：");
+                    let w = ui.available_width() - 200.0;
+                    ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut self.roster_path));
+                    if ui.add_enabled(!self.busy, egui::Button::new("浏览…")).clicked() {
+                        self.pick_roster();
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            // 第 2 步：库位置
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label("② 数据库保存位置：");
+                    let w = ui.available_width() - 200.0;
+                    ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut self.db_path));
+                    if ui.add_enabled(!self.busy, egui::Button::new("浏览…")).clicked() {
+                        self.pick_db();
+                    }
+                });
+            });
+            ui.add_space(12.0);
+            // 第 3 步：开天
+            ui.horizontal(|ui| {
+                let target_exists = std::path::Path::new(&self.db_path).exists();
+                let label = if self.confirm_overwrite {
+                    "⚠ 目标库已存在，再次点击确认继续（不删除已有数据）"
+                } else {
+                    "③ 开天（建库并写入用户）"
+                };
+                let btn = egui::Button::new(egui::RichText::new(label).size(16.0));
+                if self.busy {
+                    ui.spinner();
+                    ui.label("正在后台写入（argon2 逐个哈希，人多时请稍候）…");
+                } else if ui.add_enabled(self.can_create(), btn).clicked() {
+                    if target_exists && !self.confirm_overwrite {
+                        self.confirm_overwrite = true;
+                        self.log(format!("[提示] {}/ 目标库已存在，请再次点击确认", self.db_path));
+                    } else {
+                        self.start_creation();
+                    }
+                }
+                if !self.can_create() && !self.busy && self.users.is_empty() {
+                    ui.label(egui::RichText::new("（先选花名册）").weak());
+                }
+            });
+            if let Some((created, skipped)) = self.done {
+                ui.add_space(8.0);
+                ui.colored_label(
+                    egui::Color32::LIGHT_GREEN,
+                    format!("✔ 完成：写入 {created} 人，落选 {skipped} 行"),
+                );
+                ui.label(
+                    "把生成的库文件放到 server.exe 同目录（命名 a11_server.db）或设 A11_DB 指向它，即可启动服务端。",
+                );
+            }
+        });
+    }
+}

@@ -39,12 +39,12 @@ use std::io::Cursor;
 use anyhow::{anyhow, Result};
 use calamine::{open_workbook_from_rs, Data, Range, Reader, Xlsx};
 
-use a11::model::{normalize_enterprise_email, valid_card};
+use crate::model::{normalize_enterprise_email, valid_card};
 
 /// 用户清单行（协议结构定义在 model::delta，上传预览与确认导入共用）
-pub use a11::model::ImportUser as RosterUser;
+pub use crate::model::ImportUser as RosterUser;
 /// 未导入行（姓名 / 部门 / 电话 / 原因），供人工补录对照
-pub use a11::model::ImportSkipped;
+pub use crate::model::ImportSkipped;
 
 const SHEET: &str = "花名册";
 
@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn card_checksum_valid_and_invalid() {
-        use a11::model::valid_card;
+        use crate::model::valid_card;
         assert!(valid_card("110101199003076632").is_some());
         assert!(valid_card("11010119900307663X").is_none());
         assert!(valid_card("abc").is_none());
@@ -494,4 +494,122 @@ mod tests {
         assert!(reason("同证乙").contains("身份证") && reason("同证乙").contains("重复"));
         assert!(skipped.iter().all(|s| !s.reason.is_empty()));
     }
+}
+
+// ============================================================
+// 入库（盘古初始化工具用）
+// ============================================================
+
+/// 把预览确认后的用户清单写入数据库。
+///
+/// 与解析阶段相同的原则（宁少勿错）：写库前按严格规则逐行复核，
+/// 并与库内已有用户的登录名 / 企业邮箱 / 身份证查重，任一不合规即
+/// 整行不写并给出中文原因。返回 `(写入数, 落选行)`。
+///
+/// 用户 ID 由 `BeijingTimeId` 批量生成（首个校时、后续纯递增，严格单调）；
+/// 密码走 argon2 随机盐哈希，与 server 建号格式完全一致，导完即可登录。
+pub fn write_users(
+    conn: &rusqlite::Connection,
+    ids: &mut crate::model::BeijingTimeId,
+    users: &[RosterUser],
+) -> Result<(usize, Vec<ImportSkipped>)> {
+    use rusqlite::params;
+    use crate::model::{IdCard, IdKind};
+    use crate::util::hash_password;
+    use crate::db::PANGU_USERNAME;
+
+    let mut created = 0usize;
+    let mut skipped_rows: Vec<ImportSkipped> = Vec::new();
+
+    // 待写入行：(id, username, hash, name, dept, phone, email, id_card_i64)
+    let mut pending: Vec<(i64, String, String, String, String, String, String, i64)> = Vec::new();
+    for u in users {
+        // 防御篡改：按与解析阶段完全相同的严格规则复核
+        let (phone, email, card) = match validate_row(&u.name, &u.phone, &u.email, &u.id_card) {
+            Ok(v) => v,
+            Err(reason) => {
+                skipped_rows.push(ImportSkipped {
+                    name: u.name.clone(),
+                    phone: u.phone.clone(),
+                    dept: u.dept.clone(),
+                    reason: reason.to_string(),
+                });
+                continue;
+            }
+        };
+        // 不信任预览表里的 username/password，按花名册原始字段重新推导
+        let (username, password, _) = build_account(&u.name, &phone, &card);
+        if username.is_empty()
+            || password.is_empty()
+            || username.eq_ignore_ascii_case(PANGU_USERNAME)
+            || username.len() > 24
+        {
+            skipped_rows.push(ImportSkipped {
+                name: u.name.clone(),
+                phone: phone.clone(),
+                dept: u.dept.clone(),
+                reason: format!("登录名不可用（{username}）"),
+            });
+            continue;
+        }
+        // 身份证压缩成 i64，仅作登录标识；用户 ID 仍由 TimeId 生成
+        let id_card_i64 = if card.is_empty() {
+            0
+        } else {
+            IdCard::parse(&card).map(|c| c.as_i64()).unwrap_or(0)
+        };
+        // 与库内已有用户查重：登录名 / 企业邮箱 / 身份证都必须是登录标识
+        let dup: Option<String> = conn
+            .query_row(
+                "SELECT CASE
+                    WHEN EXISTS(SELECT 1 FROM users WHERE username=?1) THEN '登录名'
+                    WHEN EXISTS(SELECT 1 FROM users WHERE email=?2 AND email<>'') THEN '企业邮箱'
+                    WHEN ?3<>0 AND EXISTS(SELECT 1 FROM users WHERE id_card_i64=?3) THEN '身份证'
+                    ELSE NULL END",
+                params![username, email, id_card_i64],
+                |r| r.get(0),
+            )
+            .unwrap_or(None);
+        if let Some(what) = dup {
+            skipped_rows.push(ImportSkipped {
+                name: u.name.clone(),
+                phone: phone.clone(),
+                dept: u.dept.clone(),
+                reason: format!("与已有用户{what}重复"),
+            });
+            continue;
+        }
+        let hash = hash_password(&password)?;
+        let id = ids.next_id(IdKind::User).as_i64();
+        pending.push((id, username, hash, u.name.clone(), u.dept.clone(), phone, email, id_card_i64));
+    }
+
+    for (id, username, hash, name, dept, phone, email, id_card_i64) in pending {
+        let res = conn.execute(
+            "INSERT INTO users (id,username,password_hash,role,created_at,name,dept,phone,email,id_card_i64) \
+             VALUES (?1,?2,?3,'user',?4,?5,?6,?7,?8,?9)",
+            params![
+                id,
+                username,
+                hash,
+                crate::util::now(),
+                name,
+                dept,
+                phone,
+                email,
+                id_card_i64
+            ],
+        );
+        match res {
+            Ok(_) => created += 1,
+            // 唯一索引兜底冲突（登录名 / 企业邮箱 / 身份证与已有用户重复）
+            Err(_) => skipped_rows.push(ImportSkipped {
+                name: name.clone(),
+                phone: phone.clone(),
+                dept: dept.clone(),
+                reason: "写入冲突（登录名 / 企业邮箱 / 身份证与已有用户重复）".to_string(),
+            }),
+        }
+    }
+    Ok((created, skipped_rows))
 }

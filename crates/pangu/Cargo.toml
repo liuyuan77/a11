@@ -1,0 +1,15 @@
+[package]
+name = "pangu"
+version.workspace = true
+edition.workspace = true
+description = "盘古开天：本地数据库初始化工具 —— 解析花名册 xlsx，预览确认后建库写入创世账号与用户"
+
+[[bin]]
+name = "pangu"
+path = "src/main.rs"
+
+[dependencies]
+a11-core = { workspace = true, features = ["roster"] }
+anyhow.workspace = true
+eframe = "0.31"
+rfd = "0.15"

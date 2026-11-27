@@ -1,4 +1,4 @@
-//! HTTP 层（手写最小实现）：静态文件 + `/api/cmd` + `/api/events` + `/api/import_excel`。
+//! HTTP 层（手写最小实现）：静态文件 + `/api/cmd` + `/api/events`。
 //!
 //! 只做协议解析与路由，不含业务逻辑；业务在 `api*` 模块。
 //! 会话用 HttpOnly Cookie `a11_sid` 标识，首次访问自动签发匿名会话，
@@ -11,12 +11,11 @@ use tokio::net::TcpStream;
 use a11::model::ClientMsg;
 
 use crate::api;
-use crate::api_admin;
 use crate::state::AppState;
 
 pub(crate) const COOKIE_NAME: &str = "a11_sid";
 const MAX_HEAD: usize = 32 * 1024;
-/// xlsx 上传需要更大的请求体上限（花名册文件通常几十 KB ~ 几 MB）
+/// 请求体上限（聊天消息等 JSON 载荷足够）
 const MAX_BODY: usize = 32 * 1024 * 1024;
 const FRONTEND_DIR: &str = "frontend";
 
@@ -268,24 +267,9 @@ async fn handle_request(state: &AppState, req: Request) -> Response {
         }
         return resp.with_extra(cors);
     }
-    if req.path == "/api/import_excel" {
-        if req.method != "POST" {
-            return Response::text(405, "仅支持 POST");
-        }
-        let (token, session, fresh) = state.session_for(req.cookie_token.as_deref());
-        let mut resp = match api_admin::import_preview(state, &session, &req.body) {
-            Ok(v) => Response::json(v.to_string()),
-            Err(e) => Response::json(
-                serde_json::json!({ "ok": false, "error": e.to_string() }).to_string(),
-            ),
-        };
-        if fresh {
-            resp.set_cookie = Some(cookie_for(&token, public_https));
-        }
-        return resp.with_extra(cors);
-    }
 
     // 其余路径一律按静态文件处理（仅 GET）
+    // （花名册导入接口 /api/import_excel 已随导入功能剥离到盘古工具）
     if req.method != "GET" && req.method != "HEAD" {
         return Response::text(405, "仅支持 GET");
     }

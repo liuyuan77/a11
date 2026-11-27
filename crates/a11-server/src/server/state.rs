@@ -124,24 +124,6 @@ impl AppState {
         to_wire(id.as_i64())
     }
 
-    /// 批量生成 id：首个读时钟 `next_id`，其余 `add1_id`。
-    ///
-    /// 花名册导入集中发生在 1 毫秒附近，逐条读时钟没有必要；
-    /// 一次加锁 + 首个校时 + 后续纯递增即可，且保证严格单调。
-    pub(crate) fn new_ids(&self, kind: IdKind, n: usize) -> Vec<String> {
-        let mut generator = self.ids.lock().unwrap();
-        let mut out = Vec::with_capacity(n);
-        for i in 0..n {
-            let id = if i == 0 {
-                generator.next_id(kind)
-            } else {
-                generator.add1_id(kind)
-            };
-            out.push(to_wire(id.as_i64()));
-        }
-        out
-    }
-
     /// 生成 64 位十六进制随机 token。
     fn new_token() -> String {
         let mut bytes = [0u8; 32];

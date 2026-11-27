@@ -1,0 +1,29 @@
+# 鸿蒙：架构内核包说明见根 Cargo.toml
+
+[package]
+name = "a11-core"
+version.workspace = true
+edition.workspace = true
+description = "鸿蒙：a11 架构内核 —— 领域模型、数据库初始化、花名册解析校验（server 与 pangu 共用）"
+
+[lib]
+# 保持 crate 名为 `a11`：server 侧既有 `use a11::model::...` 引用零改动
+name = "a11"
+path = "src/lib.rs"
+
+[features]
+default = []
+# 花名册 xlsx 解析（calamine 较重，仅 pangu 初始化工具启用）
+roster = ["dep:calamine"]
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+serde.workspace = true
+rusqlite.workspace = true
+argon2.workspace = true
+rand.workspace = true
+calamine = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true

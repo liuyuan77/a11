@@ -1,20 +1,24 @@
-[package]
-name = "a11"
-version = "0.0.1"
+[workspace]
+resolver = "3"
+members = [
+    "crates/a11-core",
+    "crates/a11-server",
+    "crates/pangu",
+]
+
+[workspace.package]
+version = "0.1.0"
 edition = "2024"
-default-run = "server"
 
-[[bin]]
-name = "server"
-path = "src/server/main.rs"
-
-[dependencies]
+[workspace.dependencies]
+anyhow = "1"
+base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-base64 = "0.22"
-tokio = { version = "1", features = ["full"] }
 rusqlite = { version = "0.39", features = ["bundled"] }
 argon2 = "0.5"
 rand = "0.8"
-anyhow = "1"
 calamine = "0.38"
+
+# 鸿蒙：架构内核（领域模型 / 建库 / 花名册解析），server 与 pangu 共用
+a11-core = { path = "crates/a11-core" }

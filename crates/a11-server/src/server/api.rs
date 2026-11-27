@@ -60,6 +60,9 @@ pub(crate) fn handle_msg(
         ClientMsg::SetRole { user_id, role } => {
             api_admin::set_role(state, session, &user_id, &role)
         }
-        ClientMsg::ImportUsers { users } => api_admin::import_users(state, session, users),
+        // 花名册导入已剥离到「盘古」本地初始化工具（宁少勿错的校验在那边做）
+        ClientMsg::ImportUsers { .. } => {
+            Err(anyhow::anyhow!("用户导入入口已关闭，请使用盘古初始化工具建库导入"))
+        }
     }
 }

@@ -8,21 +8,22 @@
 //! - `POST /api/cmd` —— 命令：请求体即一条 `ClientMsg`（JSON），
 //!   响应为 `{"ok":true,"responses":[ServerMsg...]}` 或 `{"ok":false,"error":"..."}`
 //! - `GET /api/events` —— 事件轮询：返回该会话积压的 `[ServerMsg...]`
-//! - `POST /api/import_excel` —— PANGU 特殊公民：上传花名册 xlsx 原始字节，
-//!   返回解析出的用户清单预览（不写库）；确认后用 `import_users` 命令入库
+//!
+//! 花名册导入不在服务端：解析校验在鸿蒙（a11-core::roster），入库走
+//! 「盘古」本地初始化工具（crates/pangu）。
 //!
 //! # 文件分工（按阅读次序）
 //!
 //! 1. [`main`]     —— 本文件：参数、建库、绑端口、accept 循环
 //! 2. [`state`]    —— 会话（cookie token → 用户）与全局状态、事件投递
-//! 3. [`db`]       —— 表结构、旧库迁移、创世种子、四类登录标识查找
+//! 3. [`db`]       —— 表结构、旧库迁移、创世种子、四类登录标识查找（re-export 自 a11-core::db）
 //! 4. [`query`]    —— 用户/会话快照、建会话
 //! 5. [`api`]      —— 命令分发（ClientMsg → 各业务模块）
 //! 6. [`api_auth`] —— 注册 / 登录 / 登出
 //! 7. [`api_chat`] —— 通讯录、会话、消息分页、增量块
-//! 8. [`api_admin`]—— 改角色、花名册导入（守卫 / 预览 / 入库）
+//! 8. [`api_admin`]—— 改角色
 //! 9. [`http`]     —— 手写 HTTP/1.1 编解码与路由
-//! 10. [`import`]  —— 花名册 xlsx 解析与严格校验
+//! 10. [`util`]    —— 通用工具（re-export 自 a11-core::util）
 //!
 //! # 领域模型约定
 //!
@@ -38,7 +39,6 @@ mod audit;
 mod config;
 mod db;
 mod http;
-mod import;
 mod query;
 mod state;
 mod util;

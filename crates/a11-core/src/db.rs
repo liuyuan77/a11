@@ -8,17 +8,17 @@ use std::collections::HashMap;
 use anyhow::{anyhow, Context, Result};
 use rusqlite::{params, Connection};
 
-use a11::model::{
+use crate::model::{
     classify_login, valid_card, BeijingTimeId, IdCard, IdKind, LoginKind,
 };
 
 use crate::util::{hash_password, now, to_wire};
 
 /// 默认数据库路径；可用环境变量 A11_DB 覆盖（便于独立测试实例）
-pub(crate) const DB_PATH: &str = "a11_server.db";
+pub const DB_PATH: &str = "a11_server.db";
 /// 创世种子（见 PANGU 设计文档）
-pub(crate) const PANGU_ID: i64 = 0;
-pub(crate) const PANGU_USERNAME: &str = "PANGU";
+pub const PANGU_ID: i64 = 0;
+pub const PANGU_USERNAME: &str = "PANGU";
 
 /// 新 schema：所有 id 列均为 INTEGER（领域 Id 的原始 i64）。
 const SCHEMA: &str = "PRAGMA journal_mode=WAL;
@@ -185,13 +185,19 @@ fn migrate_legacy(conn: &Connection, ids: &mut BeijingTimeId) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn init_db(ids: &mut BeijingTimeId) -> Result<Connection> {
-    // 先检查数据库是否存在：不存在则新建（Connection::open 会自动创建文件）
+/// 默认入口：按环境变量 `A11_DB`（缺省 `a11_server.db`）打开/新建数据库。
+pub fn init_db(ids: &mut BeijingTimeId) -> Result<Connection> {
     let db_path = std::env::var("A11_DB").unwrap_or_else(|_| DB_PATH.to_string());
-    if !std::path::Path::new(&db_path).exists() {
+    init_db_at(&db_path, ids)
+}
+
+/// 按指定路径打开/新建数据库：迁移旧库、建表、补列、注入创世种子。
+/// 盘古（初始化工具）用这个入口让用户自选保存位置。
+pub fn init_db_at(db_path: &str, ids: &mut BeijingTimeId) -> Result<Connection> {
+    if !std::path::Path::new(db_path).exists() {
         println!("[初始化] 数据库不存在，新建 {db_path}");
     }
-    let conn = Connection::open(&db_path).context("打开数据库失败")?;
+    let conn = Connection::open(db_path).context("打开数据库失败")?;
     migrate_legacy(&conn, ids)?;
     conn.execute_batch(SCHEMA).context("初始化表结构失败")?;
 
@@ -253,13 +259,13 @@ pub(crate) fn init_db(ids: &mut BeijingTimeId) -> Result<Connection> {
     Ok(conn)
 }
 
-pub(crate) fn role_of(db: &Connection, uid: i64) -> Result<String> {
+pub fn role_of(db: &Connection, uid: i64) -> Result<String> {
     let s: String = db.query_row("SELECT role FROM users WHERE id=?1", params![uid], |r| r.get(0))?;
     Ok(s)
 }
 
 /// 该用户是否仍被要求首次改密（创世账号 PANGU 初始密码是公开的，必须改）。
-pub(crate) fn must_change_pwd(db: &Connection, uid: i64) -> Result<bool> {
+pub fn must_change_pwd(db: &Connection, uid: i64) -> Result<bool> {
     let v: i64 = db.query_row(
         "SELECT must_change_pwd FROM users WHERE id=?1",
         params![uid],
@@ -268,16 +274,16 @@ pub(crate) fn must_change_pwd(db: &Connection, uid: i64) -> Result<bool> {
     Ok(v != 0)
 }
 
-pub(crate) fn is_admin(role: &str) -> bool {
+pub fn is_admin(role: &str) -> bool {
     role == "admin"
 }
 
-pub(crate) fn username_of(db: &Connection, uid: i64) -> Result<String> {
+pub fn username_of(db: &Connection, uid: i64) -> Result<String> {
     Ok(db.query_row("SELECT username FROM users WHERE id=?1", params![uid], |r| r.get(0))?)
 }
 
 /// 登录行：id / username / password_hash / name / dept / phone / email
-pub(crate) type LoginRow = (i64, String, String, String, String, String, String);
+pub type LoginRow = (i64, String, String, String, String, String, String);
 
 const LOGIN_COLS: &str =
     "SELECT id, username, password_hash, name, dept, phone, email FROM users";
@@ -311,7 +317,7 @@ fn query_login_rows(
 /// - 身份证号压缩成 i64 查 `id_card_i64`（**仅作登录标识，不用于 ID**）
 /// - 姓名可能重名，命中多条直接拒绝（提示改用唯一标识）
 /// - 最后用 `username` 精确匹配兜底（PANGU 保留名、注册用户、旧库账号）
-pub(crate) fn find_login(db: &Connection, input: &str) -> Result<LoginRow> {
+pub fn find_login(db: &Connection, input: &str) -> Result<LoginRow> {
     let input = input.trim();
     let kind = classify_login(input);
     let rows = match kind {
@@ -360,6 +366,6 @@ pub(crate) fn find_login(db: &Connection, input: &str) -> Result<LoginRow> {
 }
 
 /// 该用户 ID 是否为创世种子 PANGU（线上 id 形态比较）。
-pub(crate) fn is_pangu(uid: &str) -> bool {
+pub fn is_pangu(uid: &str) -> bool {
     uid == to_wire(PANGU_ID)
 }

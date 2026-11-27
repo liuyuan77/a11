@@ -6,6 +6,13 @@
 
 pub mod model;
 
+pub mod db;
+pub mod util;
+
+// 花名册 xlsx 解析与严格校验（仅初始化工具启用，server 不带 calamine）
+#[cfg(feature = "roster")]
+pub mod roster;
+
 // 根级重导出：兼容内核里的 crate::xxx 引用
 pub use model::id;
 pub use model::principal;
