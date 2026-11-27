@@ -4,6 +4,7 @@ members = [
     "crates/a11-core",
     "crates/a11-server",
     "crates/pangu",
+    "crates/nvwa",
 ]
 
 [workspace.package]

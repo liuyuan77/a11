@@ -1,0 +1,13 @@
+[package]
+name = "nvwa"
+version.workspace = true
+edition.workspace = true
+description = "女娲：本地桌面套壳（WebView 直连服务器，前端完全复用）"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde.workspace = true
+serde_json.workspace = true

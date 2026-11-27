@@ -1,0 +1,227 @@
+//! 女娲（nvwa）：a11 的本地桌面套壳。
+//!
+//! # 定位
+//!
+//! 只做壳，不做业务：读本地设置里的服务器地址 → 用系统 WebView2 打开
+//! 服务器吐出的完整网页前端（登录、改密、主界面 100% 复用，零打包零改动）
+//! → 提供改地址的设置入口。服务器网址保存在 exe 同目录的
+//! `nvwa_settings.json`，绿色便携，拷目录即迁移。
+//!
+//! # 复用方案
+//!
+//! - 主窗口直接 `WebviewUrl::External` 指向服务器地址，Cookie（HttpOnly +
+//!   Secure）由 WebView2 管理，语义与普通浏览器一致；
+//! - 自签证书（内网 HTTPS）可在设置中开启「信任自签证书」，
+//!   通过 WebView2 启动参数 `--ignore-certificate-errors` 放行；
+//! - 设置窗口是女娲唯一的本地页面（dist/），其余全部来自服务器。
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
+
+/// 本地设置：服务器网址 + 自签证书信任开关。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Settings {
+    server_url: String,
+    trust_self_signed: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { server_url: String::new(), trust_self_signed: true }
+    }
+}
+
+impl Settings {
+    /// 设置文件路径：与 exe 同目录（绿色便携）。
+    fn path() -> Result<PathBuf, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        Ok(exe
+            .parent()
+            .ok_or_else(|| "无法定位程序目录".to_string())?
+            .join("nvwa_settings.json"))
+    }
+
+    fn load() -> Self {
+        let Ok(path) = Self::path() else { return Self::default() };
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let path = Self::path()?;
+        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        fs::write(path, json).map_err(|e| e.to_string())
+    }
+}
+
+/// 规范化服务器地址：补协议、校验格式、去尾部斜杠。
+fn normalize_url(input: &str) -> Result<String, String> {
+    let mut url = input.trim().to_string();
+    if url.is_empty() {
+        return Err("请填写服务器地址".to_string());
+    }
+    if !url.contains("://") {
+        url = format!("https://{url}");
+    }
+    let parsed = Url::parse(&url).map_err(|_| format!("地址格式不正确：{url}"))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        other => return Err(format!("仅支持 http/https，当前为 {other}")),
+    }
+    if parsed.host_str().unwrap_or_default().is_empty() {
+        return Err("地址缺少主机名".to_string());
+    }
+    let mut url = url.trim_end_matches('/').to_string();
+    // 保留路径部分（极少用），仅去掉末尾多余斜杠
+    if url.ends_with('/') {
+        url.pop();
+    }
+    Ok(url)
+}
+
+/// 打开（或聚焦）主窗口：WebView 直连服务器，前端完全复用。
+fn open_main(app: &AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    let s = Settings::load();
+    if s.server_url.is_empty() {
+        open_settings_window(app);
+        return Ok(());
+    }
+    let url = Url::parse(&s.server_url)
+        .map_err(|e| format!("设置的地址无效（{}）：{e}", s.server_url))?;
+    let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+        .title("女娲 · A11 综合通讯平台")
+        .inner_size(1180.0, 780.0)
+        .min_inner_size(900.0, 600.0);
+    if s.trust_self_signed {
+        // WebView2 启动参数放行自签证书；默认参数一并保留（关闭部分系统 UI 接管）
+        builder = builder.additional_browser_args(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --ignore-certificate-errors",
+        );
+    }
+    builder.build().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 打开（或聚焦）设置窗口：女娲唯一的本地页面。
+fn open_settings_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("settings") {
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    let _ = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))
+        .title("女娲 · 服务器设置")
+        .inner_size(440.0, 320.0)
+        .resizable(false)
+        .build();
+}
+
+/// 托盘图标：程序化生成的纯色圆点，免去图标资源文件。
+fn solid_icon() -> Image<'static> {
+    const SIZE: usize = 64;
+    let mut rgba = Vec::with_capacity(SIZE * SIZE * 4);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let dx = x as i32 - 32;
+            let dy = y as i32 - 32;
+            if dx * dx + dy * dy <= 24 * 24 {
+                rgba.extend_from_slice(&[126, 87, 194, 255]); // 紫色圆点
+            } else {
+                rgba.extend_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    }
+    Image::new_owned(rgba, SIZE as u32, SIZE as u32)
+}
+
+// ============ Tauri 命令（设置页通过 invoke 调用） ============
+
+#[tauri::command]
+fn load_settings() -> Settings {
+    Settings::load()
+}
+
+/// 保存设置并立即连接：打开主窗口、关闭设置窗口。
+#[tauri::command]
+fn save_settings(
+    app: AppHandle,
+    server_url: String,
+    trust_self_signed: bool,
+) -> Result<(), String> {
+    let url = normalize_url(&server_url)?;
+    let settings = Settings { server_url: url, trust_self_signed };
+    settings.save()?;
+    open_main(&app)?;
+    if let Some(w) = app.get_webview_window("settings") {
+        let _ = w.close();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn open_settings(app: AppHandle) -> Result<(), String> {
+    open_settings_window(&app);
+    Ok(())
+}
+
+fn main() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            load_settings,
+            save_settings,
+            open_settings
+        ])
+        .setup(|app| {
+            // 启动即按设置开窗：有地址连服务器，没地址先进设置
+            let settings = Settings::load();
+            if settings.server_url.is_empty() {
+                open_settings_window(app.handle());
+            } else if let Err(e) = open_main(app.handle()) {
+                eprintln!("[女娲] 打开主窗口失败：{e}");
+                open_settings_window(app.handle());
+            }
+
+            // 托盘：随时改服务器地址 / 重新打开 / 退出
+            let open_item =
+                MenuItem::with_id(app, "open-main", "打开女娲", true, None::<&str>)?;
+            let settings_item =
+                MenuItem::with_id(app, "open-settings", "服务器设置…", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open_item, &settings_item, &quit_item])?;
+            TrayIconBuilder::with_id("nvwa-tray")
+                .icon(solid_icon())
+                .tooltip("女娲 · A11")
+                .menu(&menu)
+                .show_menu_on_left_click(true)
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "open-main" => {
+                        if let Err(e) = open_main(app) {
+                            eprintln!("[女娲] {e}");
+                        }
+                    }
+                    "open-settings" => open_settings_window(app),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
+
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("女娲启动失败");
+}

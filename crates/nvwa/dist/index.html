@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>女娲 · 服务器设置</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 28px 26px;
+    font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+    font-size: 14px; line-height: 1.7;
+    background: #f5f6fa; color: #2b2b2b;
+  }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .sub { color: #888; font-size: 12px; margin-bottom: 22px; }
+  label { display: block; font-weight: 600; margin-bottom: 6px; }
+  input[type="text"] {
+    width: 100%; padding: 9px 12px; font-size: 14px;
+    border: 1px solid #ccc; border-radius: 8px; outline: none;
+  }
+  input[type="text"]:focus { border-color: #7e57c2; }
+  .chk { display: flex; align-items: center; gap: 8px; font-weight: 400; margin: 14px 0 4px; }
+  .chk input { width: auto; }
+  .hint { color: #999; font-size: 12px; margin: 10px 0 0; }
+  .msg { min-height: 18px; font-size: 12px; color: #c62828; margin: 8px 0; }
+  #save {
+    width: 100%; padding: 10px; font-size: 14px; font-weight: 600;
+    color: #fff; background: #7e57c2; border: 0; border-radius: 8px; cursor: pointer;
+  }
+  #save:hover { background: #673ab7; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #1e1e24; color: #ddd; }
+    input[type="text"] { background: #2a2a33; border-color: #444; color: #eee; }
+  }
+</style>
+</head>
+<body>
+  <h1>女娲 · 服务器设置</h1>
+  <div class="sub">登录与主界面完全来自服务器网页，此处只需填地址</div>
+
+  <label for="url">服务器地址</label>
+  <input type="text" id="url" placeholder="https://10.17.1.169:42024" spellcheck="false">
+
+  <label class="chk"><input type="checkbox" id="trust"> 信任自签证书（仅限内网自用）</label>
+
+  <p class="hint">填服务端 start.bat 黑窗口显示的地址。局域网设备填电脑 IP，本机可填 https://127.0.0.1:42024。</p>
+  <p class="msg" id="msg"></p>
+  <button id="save">保存并连接</button>
+
+<script src="settings.js"></script>
+</body>
+</html>
