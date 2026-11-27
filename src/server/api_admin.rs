@@ -80,6 +80,7 @@ pub(crate) fn set_role(
             params![role, target_raw],
         )?;
     }
+    state.audit("set_role", &me, &format!("将用户 {user_id} 角色改为 {role}"));
     broadcast_users(state);
     Ok(vec![ServerMsg::Ok {
         message: "角色已更新".to_string(),
@@ -204,6 +205,11 @@ pub(crate) fn import_users(
             skipped_rows.len()
         ));
     }
+    state.audit(
+        "import_users",
+        &session.current_uid().unwrap_or_else(|_| "?".to_string()),
+        &format!("花名册导入：成功 {created}，未导入 {}", skipped_rows.len()),
+    );
     broadcast_users(state);
     Ok(vec![ServerMsg::ImportDone {
         created,

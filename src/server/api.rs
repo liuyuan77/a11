@@ -21,6 +21,7 @@ pub(crate) fn handle_msg(
     token: &str,
     session: &Arc<Session>,
     msg: ClientMsg,
+    peer_ip: &str,
 ) -> Result<Vec<ServerMsg>> {
     match msg {
         // 账号
@@ -28,9 +29,12 @@ pub(crate) fn handle_msg(
             api_auth::register(state, &username, &password)
         }
         ClientMsg::Login { username, password } => {
-            api_auth::login(state, token, session, &username, &password)
+            api_auth::login(state, token, session, &username, &password, peer_ip)
         }
         ClientMsg::Logout => api_auth::logout(state, token, session),
+        ClientMsg::ChangePassword { old_password, new_password } => {
+            api_auth::change_password(state, session, &old_password, &new_password)
+        }
 
         // 通讯录
         ClientMsg::ListUsers => api_chat::list_users(state),

@@ -1,0 +1,95 @@
+a11 安全加固版 · 部署说明（第一批）
+========================================
+
+本目录说明第一批安全加固后的部署方式。核心变化：
+- a11 服务端只监听 127.0.0.1，永不直接暴露到局域网/公网
+- HTTPS 由 Caddy 反向代理终结，a11 代码保持明文 HTTP
+- 安全响应头、Cookie Secure、登录限流、CORS 白名单、审计日志全部生效
+
+
+一、a11 服务端启动（环境变量）
+----------------------------------------
+在命令行里用 set 设置后启动（不要用双击 start.bat 的老方式）：
+
+  set A11_PUBLIC_SCHEME=https
+  set A11_ALLOWED_ORIGINS=
+  set A11_SESSION_HOURS=24
+  set A11_LOGIN_MAX_FAIL=5
+  set A11_LOGIN_LOCK_MINUTES=15
+  set A11_AUDIT_LOG=a11_audit.log
+  server.exe 127.0.0.1:42024
+
+说明：
+- A11_PUBLIC_SCHEME=https  必须设置！因为 Caddy 终结了 TLS，a11 后端看不到前端协议，
+  设成 https 才会给 Cookie 加 Secure、给响应加 HSTS。
+- A11_ALLOWED_ORIGINS      跨源白名单。默认留空 = 只允许同源（推荐）。
+  只有一份前端要连多个后端实例时才填，如 https://a.example.com,https://b.example.com
+- A11_SESSION_HOURS        会话空闲多久过期，默认 24 小时。
+- A11_LOGIN_MAX_FAIL       连续登录失败几次锁定，默认 5。
+- A11_LOGIN_LOCK_MINUTES   锁定时长，默认 15 分钟。
+- A11_AUDIT_LOG            审计日志路径，默认 a11_audit.log（与 exe 同目录）。
+
+建议做一个安全版启动脚本 start-secure.bat（内容见本目录同名文件）。
+
+
+二、安装 Caddy
+----------------------------------------
+1. 下载 Windows 版：https://caddyserver.com/download  （选 windows amd64，
+   勾上默认的标准模块即可），得到 caddy.exe
+2. 或用 winget：winget install CaddyServer.Caddy
+3. 把 caddy.exe 放到本目录，把 Caddyfile-局域网.conf 或 Caddyfile-广域网.conf
+   改名为 Caddyfile
+
+
+三、两种部署场景
+----------------------------------------
+【局域网】没有公网域名时：
+  用 Caddyfile-局域网.conf，把 a11.internal 换成服务器内网 IP 或内网域名。
+  首次访问浏览器会报「证书不受信任」：
+    - 找到 Caddy 根证书：%LOCALAPPDATA%\Caddy\ssl\caddy\root.crt
+    - 双击 → 安装证书 → 本地计算机 → 受信任的根证书颁发机构
+    - 所有客户端电脑都要装一次（可用组策略批量分发）
+  局域网用户访问 https://<服务器IP>
+
+【广域网】有公网域名时：
+  用 Caddyfile-广域网.conf，把 a11.example.com 和邮箱换成自己的。
+  - 域名解析到公网 IP
+  - 路由器/防火墙映射 80、443 到本机
+  - Caddy 自动申请 Let's Encrypt 证书并续期，浏览器无警告
+  用户访问 https://a11.example.com
+
+防火墙：只需要放行 443（和 80 用于证书验证/跳转），不要放行 42024。
+
+
+四、验证是否生效
+----------------------------------------
+1. 浏览器开发者工具 → Network → 看响应头是否有：
+   Strict-Transport-Security / X-Frame-Options / X-Content-Type-Options
+2. Set-Cookie 应带 Secure 标志
+3. 连续输错密码 5 次，第 6 次应提示「登录失败次数过多，请 XXX 秒后再试」
+4. 跨站页面带 Origin 访问 /api/ 应返回 403
+5. a11_audit.log 里能看到 login_ok / login_fail / login_blocked 等记录
+
+
+五、第一批已做 / 未做
+----------------------------------------
+已做：
+  ✓ Cookie Secure + HSTS（A11_PUBLIC_SCHEME=https 时）
+  ✓ 安全响应头（X-Frame-Options / X-Content-Type-Options / CSP / Referrer-Policy）
+  ✓ 登录限流（按 IP+用户名，可配阈值与锁定时长）
+  ✓ 会话空闲过期清理（默认 24h）
+  ✓ CORS 白名单（默认拒绝跨源，防 CSRF）
+  ✓ 审计日志（登录成败/登出/改角色/导入）
+
+未做（第二批）：
+  ○ PANGU 首次登录强制改密（当前初始密码仍是 admin123，正式用前请手动改）
+
+验证基线：cargo test 235 项全过；e2e.py 11 项 + e2e_import.py 13 项全过。
+
+
+六、注意事项
+----------------------------------------
+- 反向代理下 a11 看到的客户端 IP 是 127.0.0.1（Caddy 的地址），
+  因此登录限流是按「代理IP+用户名」计的。若 IP 头透传要生效，
+  后续需让 a11 读取 X-Forwarded-For（当前版本尚未实装）。
+- 审计日志会持续增长，正式运营后建议加轮转（logrotate 或计划任务按大小切分）。

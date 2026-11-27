@@ -11,23 +11,14 @@ function handleEvent(e) {
       S.users = e.users;
       S.convs = e.conversations;
       $('auth').style.display = 'none';
-      if (e.needs_import) {
-        // PANGU 特殊公民：服务端仅 PANGU，进入非常规用户导入界面
-        $('app').style.display = 'none';
-        showImportView();
-        toast('创世引导：请上传花名册建立第一批用户', 'ok');
+      S.needsImport = !!e.needs_import;
+      S.mustChangePwd = !!e.must_change_password;
+      if (S.mustChangePwd) {
+        // 创世账号初始密码公开：先强制改密，改完由 auth.js 的提交按钮调用 enterWorkbench 继续
+        showChangePwd();
         break;
       }
-      // 必须显式设成 block：CSS 里 #app 默认 display:none，
-      // 若只清空内联样式会回落到 CSS 的 none，主界面将一片空白。
-      $('app').style.display = 'block';
-      renderMe();
-      renderConvs();
-      renderUsers();
-      if (window.Workbench) Workbench.reset();
-      toast('登录成功，欢迎 ' + displayName(S.me), 'ok');
-      // 通过领域 Block 增量通道补齐可见消息（与离线推送按 id 去重）
-      invoke('pull_blocks', { since: S.blockCursor, limit: 200 }).catch(() => {});
+      enterWorkbench();
       break;
     case 'ok': toast(e.message, 'ok'); break;
     case 'error': toast(e.message, 'err'); break;
@@ -91,6 +82,27 @@ function handleEvent(e) {
       toast('与服务端断开连接', 'err');
       break;
   }
+}
+
+/** 认证完成（含强制改密）后进入主界面，或创世期进入花名册导入引导 */
+function enterWorkbench() {
+  if (S.needsImport) {
+    // PANGU 特殊公民：服务端仅 PANGU，进入非常规用户导入界面
+    $('app').style.display = 'none';
+    showImportView();
+    toast('创世引导：请上传花名册建立第一批用户', 'ok');
+    return;
+  }
+  // 必须显式设成 block：CSS 里 #app 默认 display:none，
+  // 若只清空内联样式会回落到 CSS 的 none，主界面将一片空白。
+  $('app').style.display = 'block';
+  renderMe();
+  renderConvs();
+  renderUsers();
+  if (window.Workbench) Workbench.reset();
+  toast('登录成功，欢迎 ' + displayName(S.me), 'ok');
+  // 通过领域 Block 增量通道补齐可见消息（与离线推送按 id 去重）
+  invoke('pull_blocks', { since: S.blockCursor, limit: 200 }).catch(() => {});
 }
 
 let netLost = false;

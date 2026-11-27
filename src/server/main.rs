@@ -34,6 +34,8 @@ mod api;
 mod api_admin;
 mod api_auth;
 mod api_chat;
+mod audit;
+mod config;
 mod db;
 mod http;
 mod import;
@@ -57,7 +59,15 @@ async fn main() -> Result<()> {
     // 时间 id 生成器：next_id 每次读时钟并保证单调，初始值 0 即可
     let mut ids = BeijingTimeId::new(0);
     let conn = init_db(&mut ids)?;
-    let state = AppState::new(conn, ids);
+    let cfg = config::SecurityConfig::from_env();
+    let audit = match audit::AuditLog::open(&cfg.audit_log) {
+        Ok(a) => Some(a),
+        Err(e) => {
+            eprintln!("[警告] 审计日志无法打开（{}），本轮不记录审计", e);
+            None
+        }
+    };
+    let state = AppState::new(conn, ids, cfg, audit);
 
     let listener = TcpListener::bind(&addr).await.context("绑定端口失败")?;
     println!("[a11 服务端] 已启动，浏览器访问 http://{addr}");

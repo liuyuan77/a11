@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use anyhow::{anyhow, Result};
 use rand::rngs::OsRng;
@@ -14,20 +15,41 @@ use rusqlite::Connection;
 
 use a11::model::{BeijingTimeId, IdKind, ServerMsg};
 
+use crate::audit::AuditLog;
+use crate::config::SecurityConfig;
 use crate::query::users_snapshot;
 use crate::util::to_wire;
 
 /// 一个浏览器会话。uid 为 None 表示尚未登录（匿名）。
-#[derive(Default)]
 pub(crate) struct Session {
     uid: Mutex<Option<String>>,
     /// 未被轮询走的服务端事件
     events: Mutex<Vec<ServerMsg>>,
+    /// 最近一次活跃时间（用于空闲过期清理）
+    last_active: Mutex<Instant>,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Session {
+            uid: Mutex::new(None),
+            events: Mutex::new(Vec::new()),
+            last_active: Mutex::new(Instant::now()),
+        }
+    }
 }
 
 impl Session {
     pub(crate) fn push(&self, msg: ServerMsg) {
         self.events.lock().unwrap().push(msg);
+    }
+    /// 刷新活跃时间；会话被访问时调用。
+    pub(crate) fn touch(&self) {
+        *self.last_active.lock().unwrap() = Instant::now();
+    }
+    /// 空闲时长。
+    pub(crate) fn idle_duration(&self) -> std::time::Duration {
+        self.last_active.lock().unwrap().elapsed()
     }
     pub(crate) fn drain(&self) -> Vec<ServerMsg> {
         std::mem::take(&mut self.events.lock().unwrap())
@@ -45,6 +67,13 @@ impl Session {
     }
 }
 
+/// 登录失败计数：记录连续失败次数与首次失败时间。
+#[derive(Clone, Copy)]
+struct LoginFail {
+    count: usize,
+    first_at: Instant,
+}
+
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) db: Arc<Mutex<Connection>>,
@@ -54,16 +83,37 @@ pub(crate) struct AppState {
     pub(crate) online: Arc<Mutex<HashMap<String, String>>>,
     /// 全局时间 id 生成器（单调，读时钟）
     pub(crate) ids: Arc<Mutex<BeijingTimeId>>,
+    /// 安全配置（环境变量）
+    pub(crate) config: SecurityConfig,
+    /// 登录失败计数：key = "ip|username"
+    login_fails: Arc<Mutex<HashMap<String, LoginFail>>>,
+    /// 审计日志（打开失败时为 None，不影响主流程）
+    audit: Option<AuditLog>,
 }
 
 impl AppState {
-    /// 组装全局状态：数据库连接 + 空会话表 + 时间 id 生成器。
-    pub(crate) fn new(conn: Connection, ids: BeijingTimeId) -> Self {
+    /// 组装全局状态：数据库连接 + 空会话表 + 时间 id 生成器 + 安全配置 + 审计。
+    pub(crate) fn new(
+        conn: Connection,
+        ids: BeijingTimeId,
+        config: SecurityConfig,
+        audit: Option<AuditLog>,
+    ) -> Self {
         AppState {
             db: Arc::new(Mutex::new(conn)),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             online: Arc::new(Mutex::new(HashMap::new())),
             ids: Arc::new(Mutex::new(ids)),
+            config,
+            login_fails: Arc::new(Mutex::new(HashMap::new())),
+            audit,
+        }
+    }
+
+    /// 追加一条审计记录（无审计日志时静默跳过）。
+    pub(crate) fn audit(&self, event: &str, subject: &str, detail: &str) {
+        if let Some(a) = &self.audit {
+            a.record(event, subject, detail);
         }
     }
 
@@ -100,13 +150,21 @@ impl AppState {
     }
 
     /// 取 cookie 中的 token；无有效会话则新建匿名会话。
+    /// 命中会话时刷新活跃时间，并顺手清理空闲过期的会话。
     /// 返回 (token, 会话, 是否为新建会话)。
     pub(crate) fn session_for(&self, token: Option<&str>) -> (String, Arc<Session>, bool) {
         if let Some(t) = token {
             let sessions = self.sessions.lock().unwrap();
             if let Some(s) = sessions.get(t) {
+                s.touch();
                 return (t.to_string(), s.clone(), false);
             }
+        }
+        // 惰性清理：仅在新会话创建时扫描，避免每次请求都加锁遍历。
+        let ttl = self.config.session_ttl;
+        {
+            let mut sessions = self.sessions.lock().unwrap();
+            sessions.retain(|_, s| s.idle_duration() < ttl);
         }
         let token = Self::new_token();
         let session = Arc::new(Session::default());
@@ -129,6 +187,43 @@ impl AppState {
             online.insert(uid.clone(), token.to_string());
         }
         *session.uid.lock().unwrap() = Some(uid);
+    }
+
+    /// 登录限流检查：连续失败达到阈值后锁定一段时间。
+    /// 返回 Ok 表示允许尝试，Err 携带中文提示。
+    pub(crate) fn check_login_allowed(&self, key: &str) -> Result<()> {
+        let fails = self.login_fails.lock().unwrap();
+        if let Some(rec) = fails.get(key) {
+            if rec.count >= self.config.login_max_fail {
+                let remain = self.config.login_lock.saturating_sub(rec.first_at.elapsed());
+                if !remain.is_zero() {
+                    return Err(anyhow!(
+                        "登录失败次数过多，请 {} 秒后再试",
+                        remain.as_secs() + 1
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 记录一次登录失败；超过窗口期自动重新计数。
+    pub(crate) fn note_login_failure(&self, key: &str) {
+        let mut fails = self.login_fails.lock().unwrap();
+        let now = Instant::now();
+        let rec = fails
+            .entry(key.to_string())
+            .or_insert(LoginFail { count: 0, first_at: now });
+        // 距首次失败超过锁定时长则重置窗口
+        if now.duration_since(rec.first_at) >= self.config.login_lock {
+            *rec = LoginFail { count: 0, first_at: now };
+        }
+        rec.count += 1;
+    }
+
+    /// 登录成功后清除该 key 的失败计数。
+    pub(crate) fn clear_login_failure(&self, key: &str) {
+        self.login_fails.lock().unwrap().remove(key);
     }
 
     /// 解除 token 会话与用户的绑定。

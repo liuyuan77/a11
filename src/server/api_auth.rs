@@ -10,7 +10,7 @@ use rusqlite::params;
 
 use a11::model::{IdKind, Message, ServerMsg, UserInfo};
 
-use crate::db::{find_login, role_of, PANGU_USERNAME};
+use crate::db::{find_login, must_change_pwd, role_of, PANGU_USERNAME};
 use crate::query::{conversations_snapshot, users_snapshot};
 use crate::state::{broadcast_users, AppState, Session};
 use crate::util::{hash_password, now, row_to_message, to_raw, to_wire, verify_password};
@@ -58,18 +58,39 @@ pub(crate) fn login(
     session: &Arc<Session>,
     username: &str,
     password: &str,
+    peer_ip: &str,
 ) -> Result<Vec<ServerMsg>> {
+    // 登录限流：按 "ip|用户名" 计数，防暴力破解。
+    let fail_key = format!("{peer_ip}|{username}");
+    if let Err(e) = state.check_login_allowed(&fail_key) {
+        state.audit("login_blocked", peer_ip, &format!("尝试登录 {username}：{e}"));
+        return Err(e);
+    }
+
     let mut out = Vec::new();
-    let (id_raw, real_username, hash, my_name, my_dept, my_phone, my_email) = {
+    // 用户不存在也计一次失败并给出与密码错误相同的提示，避免用户名枚举。
+    let found = {
         let db = state.db.lock().unwrap();
-        find_login(&db, username)?
+        find_login(&db, username)
+    };
+    let (id_raw, real_username, hash, my_name, my_dept, my_phone, my_email) = match found {
+        Ok(row) => row,
+        Err(_) => {
+            state.note_login_failure(&fail_key);
+            state.audit("login_fail", peer_ip, &format!("登录失败（用户不存在）：{username}"));
+            return Err(anyhow!("用户名或密码错误"));
+        }
     };
     if !verify_password(password, &hash) {
+        state.note_login_failure(&fail_key);
+        state.audit("login_fail", peer_ip, &format!("登录失败：{username}"));
         return Err(anyhow!("用户名或密码错误"));
     }
-    let role = {
+    state.clear_login_failure(&fail_key);
+    state.audit("login_ok", peer_ip, &format!("登录成功：{real_username}"));
+    let (role, must_change) = {
         let db = state.db.lock().unwrap();
-        role_of(&db, id_raw)?
+        (role_of(&db, id_raw)?, must_change_pwd(&db, id_raw)?)
     };
     let id = to_wire(id_raw);
 
@@ -93,6 +114,7 @@ pub(crate) fn login(
         users,
         conversations,
         needs_import,
+        must_change_password: must_change,
     });
 
     // 离线消息补发：作为登录响应直接返回
@@ -127,9 +149,55 @@ pub(crate) fn logout(
     token: &str,
     session: &Arc<Session>,
 ) -> Result<Vec<ServerMsg>> {
+    let who = session.current_uid().unwrap_or_else(|_| "?".to_string());
     state.unbind_session(token, session);
+    state.audit("logout", &who, "退出登录");
     broadcast_users(state);
     Ok(vec![ServerMsg::Ok {
         message: "已退出登录".to_string(),
+    }])
+}
+
+/// 修改当前用户密码：须校验当前密码，新密码至少 6 位且不得与旧密码相同。
+///
+/// 成功后清除 `must_change_pwd` 标志（创世账号 PANGU 首登强制改密）。
+/// 哈希操作放在数据库锁外执行，避免 Argon2 期间阻塞其他请求。
+pub(crate) fn change_password(
+    state: &AppState,
+    session: &Arc<Session>,
+    old_password: &str,
+    new_password: &str,
+) -> Result<Vec<ServerMsg>> {
+    let uid = session.current_uid()?;
+    let uid_raw = to_raw(&uid)?;
+    if new_password.len() < 6 {
+        return Err(anyhow!("新密码至少 6 位"));
+    }
+    if new_password == old_password {
+        return Err(anyhow!("新密码不能与当前密码相同"));
+    }
+    let current_hash: String = {
+        let db = state.db.lock().unwrap();
+        db.query_row(
+            "SELECT password_hash FROM users WHERE id=?1",
+            params![uid_raw],
+            |r| r.get(0),
+        )?
+    };
+    if !verify_password(old_password, &current_hash) {
+        state.audit("password_change_fail", &uid, "当前密码错误");
+        return Err(anyhow!("当前密码错误"));
+    }
+    let new_hash = hash_password(new_password)?;
+    {
+        let db = state.db.lock().unwrap();
+        db.execute(
+            "UPDATE users SET password_hash=?1, must_change_pwd=0 WHERE id=?2",
+            params![new_hash, uid_raw],
+        )?;
+    }
+    state.audit("password_change", &uid, "修改密码成功");
+    Ok(vec![ServerMsg::Ok {
+        message: "密码已修改，请妥善保管".to_string(),
     }])
 }

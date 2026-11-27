@@ -78,6 +78,11 @@ pub enum ClientMsg {
         password: String,
     },
     Logout,
+    /// 修改自己的密码（须提供当前密码；改完清除首登强制改密标志）
+    ChangePassword {
+        old_password: String,
+        new_password: String,
+    },
     ListUsers,
     ListConversations,
     /// 创建会话：member_ids 为除自己外的成员。2 人总成员即私聊（若已存在则复用）。
@@ -123,6 +128,9 @@ pub enum ServerMsg {
         /// PANGU 登录且服务端仅 PANGU 一个用户时为 true：网页跳转用户导入界面
         #[serde(default)]
         needs_import: bool,
+        /// 首次登录必须改密（创世账号初始密码公开）：前端应弹出不可跳过的改密框
+        #[serde(default)]
+        must_change_password: bool,
     },
     Ok {
         message: String,

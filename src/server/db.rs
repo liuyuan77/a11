@@ -32,7 +32,8 @@ const SCHEMA: &str = "PRAGMA journal_mode=WAL;
              dept TEXT NOT NULL DEFAULT '',
              phone TEXT NOT NULL DEFAULT '',
              email TEXT NOT NULL DEFAULT '',
-             id_card_i64 INTEGER NOT NULL DEFAULT 0
+             id_card_i64 INTEGER NOT NULL DEFAULT 0,
+             must_change_pwd INTEGER NOT NULL DEFAULT 0
          );
          CREATE TABLE IF NOT EXISTS groups (
              id INTEGER PRIMARY KEY,
@@ -206,10 +207,20 @@ pub(crate) fn init_db(ids: &mut BeijingTimeId) -> Result<Connection> {
         ("phone", "ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''"),
         ("email", "ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''"),
         ("id_card_i64", "ALTER TABLE users ADD COLUMN id_card_i64 INTEGER NOT NULL DEFAULT 0"),
+        ("must_change_pwd", "ALTER TABLE users ADD COLUMN must_change_pwd INTEGER NOT NULL DEFAULT 0"),
     ] {
         if !existing.iter().any(|c| c == col) {
             conn.execute(ddl, [])?;
-            println!("[迁移] users 表已补充通讯录字段 {col}");
+            println!("[迁移] users 表已补充字段 {col}");
+            // 旧库里的 PANGU 初始密码是硬编码的，补列时一并标记为「首次登录必须改密」。
+            // 只在这一次补列时设置：已改过密的库列已存在，不会被重置。
+            if col == "must_change_pwd" {
+                conn.execute(
+                    "UPDATE users SET must_change_pwd=1 WHERE username=?1",
+                    params![PANGU_USERNAME],
+                )?;
+                println!("[迁移] 已标记创世账号 PANGU 需首次改密");
+            }
         }
     }
 
@@ -233,10 +244,11 @@ pub(crate) fn init_db(ids: &mut BeijingTimeId) -> Result<Connection> {
     if has_pangu == 0 {
         let hash = hash_password("admin123")?;
         conn.execute(
-            "INSERT OR IGNORE INTO users (id,username,password_hash,role,created_at,name) VALUES (?1,?2,?3,'admin',?4,'PANGU')",
+            "INSERT OR IGNORE INTO users (id,username,password_hash,role,created_at,name,must_change_pwd) \
+             VALUES (?1,?2,?3,'admin',?4,'PANGU',1)",
             params![PANGU_ID, PANGU_USERNAME, hash, now()],
         )?;
-        println!("[初始化] 已注入创世账号 PANGU（id=0，创世期拥有者）");
+        println!("[初始化] 已注入创世账号 PANGU（id=0，创世期拥有者，需首次改密）");
     }
     Ok(conn)
 }
@@ -244,6 +256,16 @@ pub(crate) fn init_db(ids: &mut BeijingTimeId) -> Result<Connection> {
 pub(crate) fn role_of(db: &Connection, uid: i64) -> Result<String> {
     let s: String = db.query_row("SELECT role FROM users WHERE id=?1", params![uid], |r| r.get(0))?;
     Ok(s)
+}
+
+/// 该用户是否仍被要求首次改密（创世账号 PANGU 初始密码是公开的，必须改）。
+pub(crate) fn must_change_pwd(db: &Connection, uid: i64) -> Result<bool> {
+    let v: i64 = db.query_row(
+        "SELECT must_change_pwd FROM users WHERE id=?1",
+        params![uid],
+        |r| r.get(0),
+    )?;
+    Ok(v != 0)
 }
 
 pub(crate) fn is_admin(role: &str) -> bool {

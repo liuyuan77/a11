@@ -25,6 +25,12 @@ pub(crate) struct Request {
     path: String,
     cookie_token: Option<String>,
     body: Vec<u8>,
+    /// 客户端 IP（登录限流用）
+    peer_ip: String,
+    /// Origin 头（CORS 白名单校验用）
+    origin: Option<String>,
+    /// Host 头（用于判断同源，避免误伤同源 POST 自带的 Origin）
+    host: Option<String>,
 }
 
 pub(crate) struct Response {
@@ -32,6 +38,8 @@ pub(crate) struct Response {
     content_type: &'static str,
     body: Vec<u8>,
     set_cookie: Option<String>,
+    /// 额外的响应头（CORS 等），键值均为 ASCII 安全字符串
+    extra_headers: Vec<(String, String)>,
 }
 
 impl Response {
@@ -41,6 +49,7 @@ impl Response {
             content_type: "application/json; charset=utf-8",
             body: body.into_bytes(),
             set_cookie: None,
+            extra_headers: Vec::new(),
         }
     }
     fn text(status: u16, body: &str) -> Self {
@@ -49,7 +58,12 @@ impl Response {
             content_type: "text/plain; charset=utf-8",
             body: body.as_bytes().to_vec(),
             set_cookie: None,
+            extra_headers: Vec::new(),
         }
+    }
+    fn with_extra(mut self, headers: Vec<(String, String)>) -> Self {
+        self.extra_headers = headers;
+        self
     }
 }
 
@@ -93,7 +107,7 @@ fn parse_cookie(header: &str) -> Option<String> {
 }
 
 /// 读取并解析一个 HTTP 请求（支持 GET/POST + Content-Length body）。
-async fn read_request(stream: &mut TcpStream) -> Result<Request> {
+async fn read_request(stream: &mut TcpStream, peer_ip: String) -> Result<Request> {
     let (mut reader, _) = stream.split();
     let mut reader = BufReader::new(&mut reader);
 
@@ -126,6 +140,8 @@ async fn read_request(stream: &mut TcpStream) -> Result<Request> {
 
     let mut content_length = 0usize;
     let mut cookie = None;
+    let mut origin = None;
+    let mut host = None;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             let k = k.trim().to_ascii_lowercase();
@@ -135,6 +151,8 @@ async fn read_request(stream: &mut TcpStream) -> Result<Request> {
                     content_length = v.parse().map_err(|_| anyhow!("Content-Length 非法"))?
                 }
                 "cookie" => cookie = parse_cookie(v),
+                "origin" => origin = Some(v.to_string()),
+                "host" => host = Some(v.to_string()),
                 _ => {}
             }
         }
@@ -150,7 +168,7 @@ async fn read_request(stream: &mut TcpStream) -> Result<Request> {
 
     // 去掉 query string
     let path = path.split('?').next().unwrap_or("/").to_string();
-    Ok(Request { method, path, cookie_token: cookie, body })
+    Ok(Request { method, path, cookie_token: cookie, body, peer_ip, origin, host })
 }
 
 /// 静态文件：路径安全检查 + 读文件。
@@ -166,18 +184,48 @@ async fn serve_static(path: &str) -> Response {
             content_type: mime_of(rel),
             body: bytes,
             set_cookie: None,
+            extra_headers: Vec::new(),
         },
         Err(_) => Response::text(404, "404 Not Found"),
     }
 }
 
 /// 首次访问时把会话 cookie 写回响应（登录态复用同一 token）。
-fn cookie_for(token: &str) -> String {
-    format!("{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax")
+/// 对外为 HTTPS 时追加 `Secure`，防止明文链路泄露会话凭证。
+fn cookie_for(token: &str, public_https: bool) -> String {
+    let secure = if public_https { "; Secure" } else { "" };
+    format!("{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax{secure}")
 }
 
 /// 处理一个 HTTP 请求并生成响应。
 async fn handle_request(state: &AppState, req: Request) -> Response {
+    let is_api = req.path.starts_with("/api/");
+    let public_https = state.config.public_https;
+
+    // CORS 校验：仅对 API 路径生效；跨源不在白名单直接拒绝。
+    let cors = if is_api {
+        match cors_headers(req.origin.as_deref(), req.host.as_deref(), &state.config.allowed_origins) {
+            Some(h) => h,
+            None => return Response::text(403, "跨源请求未被允许"),
+        }
+    } else {
+        Vec::new()
+    };
+
+    // 预检请求：直接回 204 + CORS 头，不进入业务逻辑。
+    if req.method == "OPTIONS" {
+        if !is_api {
+            return Response::text(405, "仅支持 GET");
+        }
+        return Response {
+            status: 204,
+            content_type: "text/plain; charset=utf-8",
+            body: Vec::new(),
+            set_cookie: None,
+            extra_headers: cors,
+        };
+    }
+
     // 动态 API
     if req.path == "/api/cmd" {
         if req.method != "POST" {
@@ -185,7 +233,7 @@ async fn handle_request(state: &AppState, req: Request) -> Response {
         }
         let (token, session, fresh) = state.session_for(req.cookie_token.as_deref());
         let mut resp = match serde_json::from_slice::<ClientMsg>(&req.body) {
-            Ok(msg) => match api::handle_msg(state, &token, &session, msg) {
+            Ok(msg) => match api::handle_msg(state, &token, &session, msg, &req.peer_ip) {
                 Ok(responses) => Response::json(format!(
                     "{}",
                     serde_json::json!({ "ok": true, "responses": responses })
@@ -201,9 +249,9 @@ async fn handle_request(state: &AppState, req: Request) -> Response {
             )),
         };
         if fresh {
-            resp.set_cookie = Some(cookie_for(&token));
+            resp.set_cookie = Some(cookie_for(&token, public_https));
         }
-        return resp;
+        return resp.with_extra(cors);
     }
     if req.path == "/api/events" {
         if req.method != "GET" {
@@ -216,9 +264,9 @@ async fn handle_request(state: &AppState, req: Request) -> Response {
             serde_json::json!({ "ok": true, "events": events })
         ));
         if fresh {
-            resp.set_cookie = Some(cookie_for(&token));
+            resp.set_cookie = Some(cookie_for(&token, public_https));
         }
-        return resp;
+        return resp.with_extra(cors);
     }
     if req.path == "/api/import_excel" {
         if req.method != "POST" {
@@ -232,9 +280,9 @@ async fn handle_request(state: &AppState, req: Request) -> Response {
             ),
         };
         if fresh {
-            resp.set_cookie = Some(cookie_for(&token));
+            resp.set_cookie = Some(cookie_for(&token, public_https));
         }
-        return resp;
+        return resp.with_extra(cors);
     }
 
     // 其余路径一律按静态文件处理（仅 GET）
@@ -244,7 +292,45 @@ async fn handle_request(state: &AppState, req: Request) -> Response {
     serve_static(&req.path).await
 }
 
-async fn write_response(stream: &mut TcpStream, resp: Response) -> Result<()> {
+/// 判断 Origin 是否与 Host 同源（同源 POST 会自带 Origin 头，不能误伤）。
+fn is_same_origin(origin: &str, host: Option<&str>) -> bool {
+    let host = match host {
+        Some(h) if !h.is_empty() => h,
+        _ => return false,
+    };
+    // Origin 形如 http://host:port，取 scheme 之后的部分与 Host 比较
+    let authority = origin.split_once("://").map(|(_, r)| r).unwrap_or(origin);
+    authority.trim_end_matches('/').eq_ignore_ascii_case(host)
+}
+
+/// CORS 校验：同源直接放行；跨源仅在白名单内回显并放行，否则拒绝。
+/// 返回 Some(headers) 表示放行，None 表示拒绝。
+fn cors_headers(
+    origin: Option<&str>,
+    host: Option<&str>,
+    allowed: &[String],
+) -> Option<Vec<(String, String)>> {
+    let origin = match origin {
+        Some(o) if !o.is_empty() => o,
+        _ => return Some(Vec::new()), // 无 Origin 头（普通同源 GET）无需 CORS
+    };
+    if is_same_origin(origin, host) {
+        return Some(Vec::new()); // 同源，无需 CORS 头
+    }
+    if allowed.iter().any(|a| a.eq_ignore_ascii_case(origin)) {
+        Some(vec![
+            ("Access-Control-Allow-Origin".to_string(), origin.to_string()),
+            ("Access-Control-Allow-Credentials".to_string(), "true".to_string()),
+            ("Access-Control-Allow-Methods".to_string(), "GET, POST, OPTIONS".to_string()),
+            ("Access-Control-Allow-Headers".to_string(), "Content-Type".to_string()),
+            ("Vary".to_string(), "Origin".to_string()),
+        ])
+    } else {
+        None // 跨源且不在白名单：拒绝
+    }
+}
+
+async fn write_response(stream: &mut TcpStream, resp: Response, public_https: bool) -> Result<()> {
     let mut head = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n",
         resp.status,
@@ -252,6 +338,17 @@ async fn write_response(stream: &mut TcpStream, resp: Response) -> Result<()> {
         resp.content_type,
         resp.body.len()
     );
+    // 安全响应头：防点击劫持、MIME 嗅探、信息泄露；HTTPS 下加 HSTS。
+    head.push_str("X-Content-Type-Options: nosniff\r\n");
+    head.push_str("X-Frame-Options: DENY\r\n");
+    head.push_str("Referrer-Policy: no-referrer\r\n");
+    head.push_str("Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'\r\n");
+    if public_https {
+        head.push_str("Strict-Transport-Security: max-age=31536000\r\n");
+    }
+    for (k, v) in &resp.extra_headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
     if let Some(cookie) = &resp.set_cookie {
         head.push_str(&format!("Set-Cookie: {cookie}\r\n"));
     }
@@ -265,11 +362,19 @@ async fn write_response(stream: &mut TcpStream, resp: Response) -> Result<()> {
 
 /// 接收一条连接：读请求 → 路由 → 写响应。
 pub(crate) async fn handle_conn(mut stream: TcpStream, state: AppState) -> Result<()> {
-    let req = match read_request(&mut stream).await {
+    // 反向代理场景下 peer_addr 是代理地址（通常是 127.0.0.1），
+    // 真实客户端 IP 由代理写入 X-Forwarded-For；当前简单取 TCP 对端，
+    // 局域网直连时即为真实 IP。
+    let peer_ip = stream
+        .peer_addr()
+        .map(|a| a.ip().to_string())
+        .unwrap_or_else(|_| "unknown".to_string());
+    let req = match read_request(&mut stream, peer_ip).await {
         Ok(r) => r,
         Err(_) => return Ok(()), // 解析失败/连接关闭：直接结束
     };
+    let public_https = state.config.public_https;
     let resp = handle_request(&state, req).await;
-    let _ = write_response(&mut stream, resp).await;
+    let _ = write_response(&mut stream, resp, public_https).await;
     Ok(())
 }

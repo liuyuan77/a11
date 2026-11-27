@@ -73,3 +73,46 @@ $('forgot-mask').onclick = e => {
 
 })();
 
+/* ---------- 首次登录强制改密（创世账号 PANGU） ----------
+   弹窗无取消按钮、不响应遮罩点击/ESC，改密成功才由后端清除标志并放行。 */
+function showChangePwd() {
+  const mask = $('pwd-mask');
+  if (!mask) return;
+  $('pwd-old').value = '';
+  $('pwd-new').value = '';
+  $('pwd-new2').value = '';
+  mask.style.display = 'flex';
+  setTimeout(() => $('pwd-old').focus(), 0);
+}
+
+async function submitChangePwd() {
+  const oldPwd = $('pwd-old').value;
+  const newPwd = $('pwd-new').value;
+  const confirm = $('pwd-new2').value;
+  if (!oldPwd) { toast('请输入当前密码', 'err'); return; }
+  if (newPwd.length < 6) { toast('新密码至少 6 位', 'err'); return; }
+  if (newPwd !== confirm) { toast('两次输入的新密码不一致', 'err'); return; }
+  if (newPwd === oldPwd) { toast('新密码不能与当前密码相同', 'err'); return; }
+  const btn = $('pwd-ok');
+  btn.disabled = true;
+  try {
+    await invoke('change_password', { oldPassword: oldPwd, newPassword: newPwd });
+    $('pwd-mask').style.display = 'none';
+    S.mustChangePwd = false;
+    toast('密码修改成功', 'ok');
+    // 改完继续原本的登录引导（创世导入 / 主界面），逻辑在 app.js 的 enterWorkbench
+    if (typeof enterWorkbench === 'function') enterWorkbench();
+  } catch (e) {
+    toast(e, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$('pwd-ok').onclick = submitChangePwd;
+['pwd-old', 'pwd-new', 'pwd-new2'].forEach(id => {
+  $(id).onkeydown = e => {
+    if (e.key === 'Enter') { e.preventDefault(); $('pwd-ok').click(); }
+  };
+});
+
