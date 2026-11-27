@@ -57,8 +57,17 @@ a11/
 │   │   ├── sync/         # Block[id,end) / Changes / RawChange（区间块增量同步）
 │   │   ├── delta.rs      # 线上通讯包 ClientMsg / ServerMsg / UserView（含分页/块命令）
 │   │   └── entities.rs   # Message + WireBlock/WireChange 线上视图 + id_string / parse_id 边界转换
-│   ├── import.rs         # Excel「花名册」解析 + 严格校验：→ 可导入清单 + 未导入清单（原因/补录用）
-│   └── server.rs         # 服务端：HTTP 静态托管 + /api/cmd + /api/events + 业务逻辑
+│   └── server/           # 服务端（bin 入口 src/server/main.rs，按职责拆分为 11 个文件）
+│       ├── main.rs       # ① 启动：参数、建库、绑端口、accept 循环
+│       ├── state.rs      # ② 会话（cookie token → 用户）+ 全局状态 + 事件投递
+│       ├── db.rs         # ③ 表结构 / 旧库迁移 / 创世种子 / 四类登录标识查找
+│       ├── query.rs      # ④ 用户、会话快照 + 建会话
+│       ├── api.rs        # ⑤ 命令分发（ClientMsg → 各业务模块）
+│       ├── api_auth.rs   # ⑥ 注册 / 登录 / 登出
+│       ├── api_chat.rs   # ⑦ 通讯录、会话、消息分页、增量块
+│       ├── api_admin.rs  # ⑧ 改角色、花名册导入（守卫 / 预览 / 入库 / 二次复核）
+│       ├── http.rs       # ⑨ 手写 HTTP/1.1 编解码与路由（静态文件 + 3 个 API）
+│       └── import.rs     # ⑩ Excel「花名册」解析 + 严格校验：→ 可导入 + 未导入双清单
 ├── frontend/             # 纯静态网页（由服务端直接托管）
 │   ├── index.html        # 页面骨架（登录、会话、聊天、用户导入）
 │   ├── css/              # theme / auth / app / import 分层样式
@@ -168,7 +177,7 @@ Excel 导入的对象是**部门 + 用户**，二者共同构成**企业通讯�
 
 | 维度 | 手写 HTTP（当前） | Axum 0.8.9 + tower-http 0.7.1 |
 | --- | --- | --- |
-| HTTP 层规模 | `server.rs` 991–1285，295 行 / 3 个路由 | 约 150 行 handler |
+| HTTP 层规模 | `src/server/http.rs` 275 行 / 3 个路由 | 约 150 行 handler |
 | 依赖 | 79 个包 | 最小工程 61 包，重叠 26 → **净增 35 包**（hyper / tower / matchit / tracing / futures-\*） |
 | 首次全量编译 | 已偏慢（calamine + rusqlite bundled） | 明显变长；日常增量影响有限 |
 | keep-alive | `Connection: close`，150ms 轮询每客户端约 6.7 次新连接/秒 | hyper 默认支持 |
@@ -180,7 +189,7 @@ Excel 导入的对象是**部门 + 用户**，二者共同构成**企业通讯�
 **为什么不现在迁**
 
 1. 当前瓶颈在**业务层**不在传输层：部门树通讯录、Group 统一、8 层展示上限、CORS、WebSocket 都还没做，换框架不会多出任何功能。
-2. 本项目是「改 `server.rs` → 重编译 → 跑 e2e」的高频循环，再加 35 个 crate 会放大首次编译成本。
+2. 本项目是「改 `src/server/*.rs` → 重编译 → 跑 e2e」的高频循环，再加 35 个 crate 会放大首次编译成本。
 3. 手写层的近期短板可**零新增依赖**补齐：keep-alive 约 20 行、CORS 约 30 行。
 
 **切换触发条件（满足任一即迁）**：① 上 WebSocket 替代 150ms 轮询；② 需要正式跨域 / 多实例；③ 接口超过 10 个，或进入生产、多人协作。

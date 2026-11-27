@@ -6,7 +6,7 @@ default-run = "server"
 
 [[bin]]
 name = "server"
-path = "src/server.rs"
+path = "src/server/main.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
