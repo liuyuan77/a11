@@ -6,7 +6,10 @@
 //!
 //! | 变量 | 默认 | 含义 |
 //! |---|---|---|
-//! | `A11_PUBLIC_SCHEME` | `http` | 对外协议，`https` 时启用 Cookie Secure + HSTS |
+//! | `A11_TLS` | 关 | 进程内 HTTPS（rustls）；开启后自动生成自签证书并启用 Secure + HSTS |
+//! | `A11_TLS_CERT` | `tls/a11_cert.pem` | TLS 证书 PEM 路径（可换成 CA 签发的正式证书） |
+//! | `A11_TLS_KEY` | `tls/a11_key.pem` | TLS 私钥 PEM 路径 |
+//! | `A11_PUBLIC_SCHEME` | `http` | 对外协议，`https` 时启用 Cookie Secure + HSTS（反向代理场景用） |
 //! | `A11_ALLOWED_ORIGINS` | 空 | 允许的跨源 Origin（逗号分隔）；空则拒绝所有跨源 |
 //! | `A11_SESSION_HOURS` | 24 | 会话空闲过期时长（小时） |
 //! | `A11_LOGIN_MAX_FAIL` | 5 | 登录失败次数阈值 |
@@ -25,6 +28,12 @@ fn env_usize(name: &str, default: usize) -> usize {
 
 #[derive(Clone, Debug)]
 pub(crate) struct SecurityConfig {
+    /// 进程内 HTTPS（rustls 终结 TLS）
+    pub tls: bool,
+    /// TLS 证书路径
+    pub tls_cert: String,
+    /// TLS 私钥路径
+    pub tls_key: String,
     /// 对外协议是否为 HTTPS（决定 Cookie Secure / HSTS）
     pub public_https: bool,
     /// 允许的 Origin 白名单（完整 origin，如 https://a11.example.com）
@@ -41,9 +50,21 @@ pub(crate) struct SecurityConfig {
 
 impl SecurityConfig {
     pub(crate) fn from_env() -> Self {
-        let public_https = std::env::var("A11_PUBLIC_SCHEME")
-            .map(|v| v.trim().eq_ignore_ascii_case("https"))
-            .unwrap_or(false);
+        let env_flag = |name: &str| {
+            std::env::var(name)
+                .map(|v| {
+                    let v = v.trim();
+                    v.eq_ignore_ascii_case("1") || v.eq_ignore_ascii_case("true")
+                })
+                .unwrap_or(false)
+        };
+        let tls = env_flag("A11_TLS");
+        // TLS 开启即对外是 HTTPS：Secure cookie 与 HSTS 自动联动，
+        // 反向代理场景（外部终结 TLS）则用 A11_PUBLIC_SCHEME=https
+        let public_https =
+            tls || std::env::var("A11_PUBLIC_SCHEME")
+                .map(|v| v.trim().eq_ignore_ascii_case("https"))
+                .unwrap_or(false);
         let allowed_origins = std::env::var("A11_ALLOWED_ORIGINS")
             .unwrap_or_default()
             .split(',')
@@ -52,6 +73,11 @@ impl SecurityConfig {
             .map(str::to_string)
             .collect();
         Self {
+            tls,
+            tls_cert: std::env::var("A11_TLS_CERT")
+                .unwrap_or_else(|_| "tls/a11_cert.pem".to_string()),
+            tls_key: std::env::var("A11_TLS_KEY")
+                .unwrap_or_else(|_| "tls/a11_key.pem".to_string()),
             public_https,
             allowed_origins,
             session_ttl: Duration::from_secs(env_usize("A11_SESSION_HOURS", 24) as u64 * 3600),

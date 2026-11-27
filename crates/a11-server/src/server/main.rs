@@ -2,7 +2,7 @@
 //!
 //! # 架构
 //!
-//! 服务端内置 HTTP 服务，浏览器直接访问即用（无独立客户端）：
+//! 服务端内置 HTTP(S) 服务，浏览器直接访问即用（无独立客户端）：
 //!
 //! - `GET /`、`GET /css/*`、`GET /js/*` —— 静态网页（frontend/ 目录）
 //! - `POST /api/cmd` —— 命令：请求体即一条 `ClientMsg`（JSON），
@@ -41,6 +41,7 @@ mod db;
 mod http;
 mod query;
 mod state;
+mod tls;
 mod util;
 
 use anyhow::{Context, Result};
@@ -70,17 +71,37 @@ async fn main() -> Result<()> {
     };
     let state = AppState::new(conn, ids, cfg, audit);
 
-    let listener = TcpListener::bind(&addr).await.context("绑定端口失败")?;
-    println!("[a11 服务端] 已启动，浏览器访问 http://{addr}");
-
-    // axum 路由与中间件见 http::build_router；
-    // ConnectInfo 让处理器拿到 TCP 对端 IP（登录限流用）。
+    // 先取 TLS 配置（state 会移入 router）
+    let (tls_on, tls_cert, tls_key) = (
+        state.config.tls,
+        state.config.tls_cert.clone(),
+        state.config.tls_key.clone(),
+    );
     let app = http::build_router(state);
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await
-    .context("服务异常退出")?;
+
+    if tls_on {
+        // 进程内 HTTPS：rustls 终结 TLS，自签证书首次启动自动生成
+        tls::ensure_cert(&tls_cert, &tls_key).context("准备 TLS 证书失败")?;
+        let server_cfg = tls::server_config(&tls_cert, &tls_key)?;
+        let tls_cfg = axum_server::tls_rustls::RustlsConfig::from_config(server_cfg);
+        let addr: SocketAddr = addr.parse().context("地址格式错误")?;
+        println!("[a11 服务端] 已启动（HTTPS），浏览器访问 https://{addr}");
+        println!("[提示] 自签证书首次访问会有“不安全”警告，选“高级 → 继续前往”即可");
+        axum_server::bind_rustls(addr, tls_cfg)
+            .serve(app.into_make_service_with_connect_info::<SocketAddr>())
+            .await
+            .context("服务异常退出（含绑定端口失败）")?;
+    } else {
+        // axum 路由与中间件见 http::build_router；
+        // ConnectInfo 让处理器拿到 TCP 对端 IP（登录限流用）。
+        let listener = TcpListener::bind(&addr).await.context("绑定端口失败")?;
+        println!("[a11 服务端] 已启动，浏览器访问 http://{addr}");
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .context("服务异常退出")?;
+    }
     Ok(())
 }
