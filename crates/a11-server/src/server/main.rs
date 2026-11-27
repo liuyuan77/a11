@@ -44,6 +44,7 @@ mod state;
 mod util;
 
 use anyhow::{Context, Result};
+use std::net::SocketAddr;
 use tokio::net::TcpListener;
 
 use a11::model::BeijingTimeId;
@@ -72,17 +73,14 @@ async fn main() -> Result<()> {
     let listener = TcpListener::bind(&addr).await.context("绑定端口失败")?;
     println!("[a11 服务端] 已启动，浏览器访问 http://{addr}");
 
-    loop {
-        match listener.accept().await {
-            Ok((stream, _)) => {
-                let st = state.clone();
-                tokio::spawn(async move {
-                    if let Err(e) = http::handle_conn(stream, st).await {
-                        eprintln!("[警告] 请求异常: {e}");
-                    }
-                });
-            }
-            Err(e) => eprintln!("[警告] 接受连接失败: {e}"),
-        }
-    }
+    // axum 路由与中间件见 http::build_router；
+    // ConnectInfo 让处理器拿到 TCP 对端 IP（登录限流用）。
+    let app = http::build_router(state);
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    .context("服务异常退出")?;
+    Ok(())
 }
