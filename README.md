@@ -1,6 +1,6 @@
 # a11 — 综合通讯平台（Rust）
 
-集登录认证、角色权限、聊天（群聊/私聊统一）、离线消息缓存于一体的 Web 应用。
+集登录认证、通讯录、聊天（群聊/私聊统一）、离线消息缓存于一体的 Web 应用。
 服务端用 Rust + Tokio + SQLite，**内置 HTTP 服务，浏览器直接访问即用，无独立客户端**；
 前端为纯静态 HTML/CSS/JS（无需 npm 构建），由服务端直接托管。
 
@@ -25,8 +25,8 @@
 - 身份证为空不算错（可用手机号 / 企业邮箱登录，预览里记提示）；校验码不通过是明确录入错误，宁可少导入也不写可疑数据（错误身份证会作为登录标识串到别人身上）
 - 服务端对确认导入的数据**二次复核**（防前端篡改）：同一套规则再跑一遍，另加「与库内已有用户重复」检查，未写入的行随 `import_done.skipped_rows` 返回
 - 花名册导入时 ID 批量生成：首个 `TimeId::next_id` 读时钟，其余 `add1_id` 纯递增（同 1 毫秒附近，无需逐条校时）
-- 两种角色：`user`（私聊、收发消息）、`admin`（额外可建群聊、修改用户角色）
-- 创世种子 **PANGU**：主体 ID = `0`（`IdKind::User` + time 0，领域内核 `Id::PANGU`），首次启动自动写入用户库，初始密码硬编码为哈希（数据库可改）；创世期它是唯一拥有者（映射为 admin 角色），正轨期与普通用户平级
+- 权限全员一致：写权即改权，人人可建群、录入、查阅身份证（2026-11-29 起无角色概念）
+- 创世种子 **PANGU**：主体 ID = `0`（`IdKind::User` + time 0，领域内核 `Id::PANGU`），首次启动自动写入用户库，初始密码硬编码为哈希（数据库可改）；创世期它是唯一拥有者，正轨期与普通用户平级（无角色字段）
 - 用户名 `PANGU` 为系统保留名，注册时大小写不敏感地拒绝
 - 会话用 HttpOnly Cookie（`a11_sid`）标识，登录后同源请求自动携带
 
@@ -65,7 +65,7 @@ a11/
 │       ├── api.rs        # ⑤ 命令分发（ClientMsg → 各业务模块）
 │       ├── api_auth.rs   # ⑥ 注册 / 登录 / 登出
 │       ├── api_chat.rs   # ⑦ 通讯录、会话、消息分页、增量块
-│       ├── api_admin.rs  # ⑧ 改角色、花名册导入（守卫 / 预览 / 入库 / 二次复核）
+│       ├── api_admin.rs  # ⑧ 身份证查阅、单人录入（严格校验 / 库内查重）
 │       ├── http.rs       # ⑨ 手写 HTTP/1.1 编解码与路由（静态文件 + 3 个 API）
 │       └── import.rs     # ⑩ Excel「花名册」解析 + 严格校验：→ 可导入 + 未导入双清单
 ├── frontend/             # 纯静态网页（由服务端直接托管）
@@ -120,10 +120,10 @@ python3 crates/a11-server/tests/e2e.py
 
 | 库 | 表 | 用途 |
 | --- | --- | --- |
-| 身份 | `users` | 账号、argon2 密码哈希、角色、真实姓名（`IdKind::User`） |
+| 身份 | `users` | 账号、argon2 密码哈希、真实姓名（`IdKind::User`） |
 | 身份 | `groups` | 统一会话，含 2 人私聊与多人群聊（`IdKind::Group`） |
 | 身份 | `relations` | 用户 ↔ 群成员关系：`id` = 用户，`parent` = 群 |
-| 身份 | `id_cards` | 身份证压缩值，仅少数角色经专用接口查阅（第二步移交人事库） |
+| 身份 | `id_cards` | 身份证压缩值，经专用接口查阅（第二步移交人事库） |
 | 身份 | `terminals` | 终端台账（设备认定状态机） |
 | 资源 | `messages` | 全量消息历史（`IdKind::Resource`） |
 | 资源 | `offline_queue` | 离线用户的待投递消息 |
@@ -141,7 +141,7 @@ python3 crates/a11-server/tests/e2e.py
 | `GET /api/events` | 事件轮询：返回该会话积压的 `ServerMsg` 数组（前端 150ms 轮询） |
 
 命令与事件的 JSON 形状沿用原协议：请求带 `cmd`，事件带 `evt`，定义于 `src/model/delta.rs`。
-主要命令：`register` / `login` / `logout` / `list_users` / `list_conversations` / `create_conversation` / `send_message` / `list_messages` / `pull_blocks` / `set_role`；
+主要命令：`login` / `logout` / `resume` / `change_password` / `list_users` / `list_conversations` / `create_conversation` / `send_message` / `list_messages` / `pull_blocks` / `id_card_query` / `create_user`；
 主要事件：`ready` / `ok` / `error` / `users` / `conversations` / `conversation_created` / `message` / `messages` / `blocks` / `offline_delivered`。
 
 **历史分页**：`list_messages { conv_id, before, limit }` 按消息 id 倒序取一页，`before` 为空表示从最新开始；响应 `messages` 携带按 id 升序的 `messages` 与 `has_more`，前端「加载更早」按钮用首条 id 作下一页游标。
@@ -179,8 +179,8 @@ Excel 导入的对象是**部门 + 用户**，二者共同构成**企业通讯�
 - PANGU 的完整生命周期（创世移交、托管期占位、应急期写本地库+人工确认覆盖、用户数<1 特殊公民引导导入）已在设计文档中定义，本阶段仅落地「创世种子存在 + 保留名」，其余待后续迭代。
 - 实时性靠 150ms HTTP 轮询（同一会话事件由服务端积压、前端定时取走），局域网调试足够；后续可升级 WebSocket 长连接。
 - 会话 token 只存内存，服务端重启后浏览器需重新登录；匿名会话无过期回收。
-- 消息发送为纯文本；群聊创建与角色管理入口已具备。
-- 权限模型较简单（user/admin 两级），满足阶段性需求；EPC 平台的更细粒度权限待后续迭代。
+- 消息发送为纯文本；群聊创建、单人录入、身份证查阅入口全员可用。
+- 权限全员一致（写权即改权）；EPC 平台的细粒度权限待资源库阶段迭代。
 - 增量块目前只承载消息资源（删除标记 `RawChange::deleted` 已在领域层支持，在线协议暂未下发删除块）。
 - PANGU 的初始密码写在源码中（存哈希），便于本地体验；正式交付前应改为首次启动强制修改。
 

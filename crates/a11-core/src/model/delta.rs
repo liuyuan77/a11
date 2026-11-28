@@ -20,7 +20,6 @@ pub struct UserView {
     pub phone: String,
     /// 企业邮箱完整地址（花名册 K 列，如 wanglei2@edri.cn）
     pub email: String,
-    pub role: String,
     pub online: bool,
 }
 
@@ -101,14 +100,9 @@ pub enum ClientMsg {
         since: String,
         limit: usize,
     },
-    /// admin 修改用户角色（user / admin / hr，2026-11-28 起新增人事角色）
-    SetRole {
-        user_id: String,
-        role: String,
-    },
-    /// 身份证查询（仅 admin / hr）：敏感数据独立资源，不在全员快照里
+    /// 身份证查询：敏感数据独立资源，不在全员快照里
     IdCardQuery {},
-    /// 单人录入（仅 admin）：一个人一个人新建，走 enroll 严格校验 + 库内查重。
+    /// 单人录入：一个人一个人新建，走 enroll 严格校验 + 库内查重。
     /// 花名册批量导入只属于 pangu 本地工具，网页端没有 Excel 导入入口。
     CreateUser {
         name: String,
@@ -194,7 +188,7 @@ pub enum ServerMsg {
         has_more: bool,
     },
     /// 单人录入完成：回传新建用户（含工号 id）与初始密码，供录入人线下转交。
-    /// 身份证不进此结构（独立敏感资源，仅 admin/hr 经 id_card_query 查阅）。
+    /// 身份证不进此结构（独立敏感资源，经 id_card_query 查阅）。
     UserCreated {
         user: UserView,
         initial_password: String,
@@ -205,7 +199,7 @@ pub enum ServerMsg {
     OfflineDelivered {
         count: usize,
     },
-    /// 身份证查询结果（仅 admin / hr 可获取；card 为解压后的 18 位号码）
+    /// 身份证查询结果（card 为解压后的 18 位号码）
     IdCards {
         items: Vec<IdCardRecord>,
     },

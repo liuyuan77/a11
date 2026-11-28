@@ -103,7 +103,7 @@ let netLost = false;
 async function poll() {
   // 网络请求与事件处理分开捕获：只有请求失败才可能是「无法连接服务器」；
   // 界面渲染抛出的 JS 异常要显示真实原因，否则会掩盖真正的 bug（曾把
-  // renderUsers 读 S.me.role 的 TypeError 误报成网络故障，排查方向被带偏）。
+  // 渲染异常误报成网络故障，排查方向被带偏）。
   let events;
   try {
     events = await takeEvents();

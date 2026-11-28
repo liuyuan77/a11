@@ -116,7 +116,6 @@ def main():
     if admin_ready.get("must_change_password"):
         admin.call("change_password", old_password="admin123", new_password="e2e_admin_pwd")
         admin_ready = admin.call("resume")[0]
-    assert admin_ready["me"]["role"] == "admin"
 
     # 每个测试用户用唯一手机号 / 邮箱 / 身份证，保证可在同一库重复执行
     def enroll(name, phone_tail, email_local, idcard):
@@ -133,22 +132,24 @@ def main():
 
     # ---------- 2) 登录 ----------
     ready = login_resp(alice, alice_uid, alice_pwd)
-    assert ready["me"]["name"] == "爱丽丝" + SUF and ready["me"]["role"] == "user"
+    assert ready["me"]["name"] == "爱丽丝" + SUF
     bad = alice.api("login", id=alice_uid, password="wrong-password")
     assert not bad["ok"] and "错误" in bad.get("error", "")
     login_resp(bob, bob_uid, bob_pwd)
     login_resp(carol, carol_uid, carol_pwd)
     admin_ready = login_resp(admin, "0", "e2e_admin_pwd")
-    assert admin_ready["me"]["role"] == "admin"
     print("[2] 工号登录与错误密码拒绝通过")
 
-    # ---------- 3) 权限：普通用户建群被拒 ----------
+    # ---------- 3) 全员权限：普通用户也能建群 ----------
     users = {u["name"]: u for u in admin_ready["users"]}
     ua, ub, uc = (users["爱丽丝" + SUF], users["鲍勃" + SUF], users["卡罗尔" + SUF])
-    err = carol.call_err("create_conversation", name="团建",
-                         member_ids=[ua["id"], ub["id"]])
-    assert "仅管理员" in err, f"普通用户建群应被拒: {err}"
-    print("[3] 普通用户建群被拒")
+    carol.call("create_conversation", name="团建",
+               member_ids=[ua["id"], ub["id"]])
+    carol.expect("conversation_created")
+    # alice/bob 也会收到团建群广播，先清掉，避免干扰后续私聊复用断言
+    alice.expect("conversation_created")
+    bob.expect("conversation_created")
+    print("[3] 普通用户建群不再被拒")
 
     # ---------- 4) 管理员建群 ----------
     admin.call("create_conversation", name="三人行",
@@ -197,25 +198,10 @@ def main():
     assert delivered["count"] == 2
     print("[7] 离线消息补发正常（登录响应直带）")
 
-    # ---------- 8) 角色修改 ----------
-    admin.call("set_role", user_id=uc["id"], role="admin")
-    # 清掉此前积压的旧广播，等到最新的 users 事件中 carol 角色生效
-    carol.pending = [m for m in carol.pending if m.get("evt") != "users"]
-    deadline = time.time() + 15
-    consumed = []
-    while True:
-        try:
-            evt = carol.expect("users")
-        except AssertionError as e:
-            raise AssertionError(
-                f"角色广播未生效; 已消费={[next((u['role'] for u in m.get('users',[]) if u['name'] == '卡罗尔' + SUF), '-') for m in consumed]} | {e}")
-        consumed.append(evt)
-        if next(u for u in evt["users"] if u["name"] == "卡罗尔" + SUF)["role"] == "admin":
-            break
-        assert time.time() < deadline, f"角色广播未生效; 已消费={consumed}"
-    forbidden = alice.call_err("set_role", user_id=ub["id"], role="admin")
-    assert "仅管理员" in forbidden
-    print("[8] 角色修改与权限校验通过")
+    # ---------- 8) 身份证查阅：全员可用（写权即改权） ----------
+    cards = alice.call("id_card_query")[0]
+    assert cards["evt"] == "id_cards" and len(cards["items"]) >= 1
+    print("[8] 身份证查阅全员可用")
 
     # ---------- 9) 历史分页 ----------
     admin.call("send_message", conv_id=gid, content="分页铺垫")  # 让群内至少有 3 条消息

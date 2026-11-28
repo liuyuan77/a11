@@ -13,7 +13,6 @@ use a11::model::{
     ServerConversation as Conversation, ServerMsg, WireBlock,
 };
 
-use crate::db::{is_admin, role_of};
 use crate::query::{conversations_snapshot, create_conv, users_snapshot};
 use crate::state::{send_to, AppState, Session};
 use crate::util::{now, row_to_message, to_raw, to_wire};
@@ -72,9 +71,6 @@ pub(crate) fn create_conversation(
             if exists.is_none() {
                 return Err(anyhow!("成员不存在"));
             }
-        }
-        if members_raw.len() > 2 && !is_admin(&role_of(&db, me_raw)?) {
-            return Err(anyhow!("仅管理员可创建群聊（3 人及以上）"));
         }
     }
 

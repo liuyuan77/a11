@@ -7,8 +7,7 @@ function renderMe() {
   if (!S.me) return; // ready 尚未到达时不渲染
   $('me-name').textContent = displayName(S.me);
   const b = $('me-role');
-  b.textContent = S.me.role === 'admin' ? '管理员' : '用户';
-  b.className = 'badge ' + S.me.role;
+  if (b) b.style.display = 'none';
 }
 
 function renderConvs() {
@@ -120,7 +119,7 @@ $('btn-logout').onclick = async () => {
 $('btn-new').onclick = () => {
   const others = S.users.filter(u => u.id !== S.me.id);
   $('picker').innerHTML = others.map(u => `<label><input type="checkbox" value="${u.id}">
-    <span>${esc(displayName(u))}</span><span style="margin-left:auto;color:var(--muted);font-size:11px">${u.role === 'admin' ? '管理员' : '用户'}</span></label>`).join('') || '<div style="padding:16px;color:var(--muted)">暂无其他用户</div>';
+    <span>${esc(displayName(u))}</span></label>`).join('') || '<div style="padding:16px;color:var(--muted)">暂无其他用户</div>';
   $('new-name').value = '';
   $('new-mask').style.display = 'flex';
 };
@@ -128,7 +127,6 @@ $('new-cancel').onclick = () => { $('new-mask').style.display = 'none'; };
 $('new-ok').onclick = async () => {
   const ids = [...$('picker').querySelectorAll('input:checked')].map(x => x.value);
   if (!ids.length) { toast('请至少选择一位成员', 'err'); return; }
-  if (ids.length > 1 && S.me.role !== 'admin') { toast('仅管理员可创建群聊', 'err'); return; }
   try {
     await invoke('create_conversation', { name: $('new-name').value.trim(), memberIds: ids });
     $('new-mask').style.display = 'none';

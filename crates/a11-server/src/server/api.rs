@@ -61,13 +61,10 @@ pub(crate) fn handle_msg(
         // 设备线：nvwa 直连握手（免登录，认定状态机）
         ClientMsg::DeviceHello { .. } => api_device::device_hello(state, &msg, peer_ip),
 
-        // 管理
-        ClientMsg::SetRole { user_id, role } => {
-            api_admin::set_role(state, session, &user_id, &role)
-        }
-        // 身份证查阅：仅 admin / hr（敏感数据独立资源，查阅写审计）
+        // 管理（权限全员一致，写权即改权）
+        // 身份证查阅：敏感数据独立资源，查阅写审计
         ClientMsg::IdCardQuery {} => api_admin::idcard_query(state, session),
-        // 单人信息录入（仅 admin）：网页端没有 Excel 导入，一个人一个人新建并检查严密
+        // 单人信息录入：网页端没有 Excel 导入，一个人一个人新建并检查严密
         ClientMsg::CreateUser { .. } => api_admin::create_user(state, session, &msg),
     }
 }

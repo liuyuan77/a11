@@ -10,7 +10,7 @@ use rusqlite::params;
 
 use a11::model::{Message, ServerMsg, UserInfo};
 
-use crate::db::{find_login, must_change_pwd, role_of};
+use crate::db::{find_login, must_change_pwd};
 use crate::query::{conversations_snapshot, users_snapshot};
 use crate::state::{broadcast_users, AppState, Session};
 use crate::util::{hash_password, row_to_message, to_raw, to_wire, verify_password};
@@ -92,9 +92,9 @@ pub(crate) fn login(
         state.clear_login_failure(key);
     }
     state.audit("login_ok", peer_ip, &format!("登录成功：工号 {input}"));
-    let (role, must_change) = {
+    let must_change = {
         let db = state.db.lock().unwrap();
-        (role_of(&db, id_raw)?, must_change_pwd(&db, id_raw)?)
+        must_change_pwd(&db, id_raw)?
     };
     let id = to_wire(id_raw);
 
@@ -109,7 +109,6 @@ pub(crate) fn login(
             dept: my_dept,
             phone: my_phone,
             email: my_email,
-            role,
             online: true,
         },
         users,

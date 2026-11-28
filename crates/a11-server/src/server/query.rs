@@ -18,7 +18,7 @@ pub(crate) fn users_snapshot(state: &AppState) -> Result<Vec<UserInfo>> {
     let db = state.db.lock().unwrap();
     let online = state.online.lock().unwrap();
     let mut stmt = db.prepare(
-        "SELECT id, role, name, dept, phone, email FROM users ORDER BY name",
+        "SELECT id, name, dept, phone, email FROM users ORDER BY name",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok((
@@ -27,12 +27,11 @@ pub(crate) fn users_snapshot(state: &AppState) -> Result<Vec<UserInfo>> {
             r.get::<_, String>(2)?,
             r.get::<_, String>(3)?,
             r.get::<_, String>(4)?,
-            r.get::<_, String>(5)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (id_raw, role_s, name, dept, phone, email) = row?;
+        let (id_raw, name, dept, phone, email) = row?;
         let id = to_wire(id_raw);
         out.push(UserInfo {
             online: online.contains_key(&id),
@@ -41,7 +40,6 @@ pub(crate) fn users_snapshot(state: &AppState) -> Result<Vec<UserInfo>> {
             dept,
             phone,
             email,
-            role: role_s,
         });
     }
     Ok(out)

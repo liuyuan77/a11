@@ -27,7 +27,6 @@ const SCHEMA: &str = "PRAGMA journal_mode=WAL;
          CREATE TABLE IF NOT EXISTS users (
              id INTEGER PRIMARY KEY,
              password_hash TEXT NOT NULL,
-             role TEXT NOT NULL,
              created_at TEXT NOT NULL,
              name TEXT NOT NULL DEFAULT '',
              dept TEXT NOT NULL DEFAULT '',
@@ -159,10 +158,10 @@ fn migrate_legacy(conn: &Connection, ids: &mut BeijingTimeId) -> Result<()> {
     println!("[迁移] 检测到旧版 TEXT id 架构，正在升级为 i64 Id ...");
 
     // 先把旧数据全部读入内存（按 uuid 字符串）
-    let users: Vec<(String, String, String, String)> = {
-        let mut s = conn.prepare("SELECT id,password_hash,role,created_at FROM users")?;
+    let users: Vec<(String, String, String)> = {
+        let mut s = conn.prepare("SELECT id,password_hash,created_at FROM users")?;
         s.query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?
     };
@@ -193,7 +192,7 @@ fn migrate_legacy(conn: &Connection, ids: &mut BeijingTimeId) -> Result<()> {
 
     // 为每条旧记录分配新的领域 id
     let mut umap: HashMap<String, i64> = HashMap::new();
-    for (old, _, _, _) in &users {
+    for (old, _, _) in &users {
         umap.insert(old.clone(), ids.next_id(IdKind::User).as_i64());
     }
     let mut gmap: HashMap<String, i64> = HashMap::new();
@@ -218,12 +217,12 @@ fn migrate_legacy(conn: &Connection, ids: &mut BeijingTimeId) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
 
     let tx = conn.unchecked_transaction()?;
-    for (idx, (_, hash, role, created)) in users.iter().enumerate() {
+    for (idx, (_, hash, created)) in users.iter().enumerate() {
         // 旧数据顺序与 umap 插入顺序一致，按序号反查其原始 uuid
         let raw = umap.get(&users[idx].0).copied().unwrap_or(0);
         tx.execute(
-            "INSERT INTO users (id,password_hash,role,created_at) VALUES (?1,?2,?3,?4)",
-            params![raw, hash, role, created],
+            "INSERT INTO users (id,password_hash,created_at) VALUES (?1,?2,?3)",
+            params![raw, hash, created],
         )?;
     }
     for (old, name, created) in &groups {
@@ -358,7 +357,6 @@ pub fn init_db_at(db_path: &str, ids: &mut BeijingTimeId) -> Result<Connection> 
              CREATE TABLE users (
                  id INTEGER PRIMARY KEY,
                  password_hash TEXT NOT NULL,
-                 role TEXT NOT NULL,
                  created_at TEXT NOT NULL,
                  name TEXT NOT NULL DEFAULT '',
                  dept TEXT NOT NULL DEFAULT '',
@@ -366,11 +364,24 @@ pub fn init_db_at(db_path: &str, ids: &mut BeijingTimeId) -> Result<Connection> 
                  email TEXT NOT NULL DEFAULT '',
                  must_change_pwd INTEGER NOT NULL DEFAULT 0
              );
-             INSERT INTO users (id,password_hash,role,created_at,name,dept,phone,email,must_change_pwd)
-                 SELECT id,password_hash,role,created_at,name,dept,phone,email,must_change_pwd FROM users_old;
+             INSERT INTO users (id,password_hash,created_at,name,dept,phone,email,must_change_pwd)
+                 SELECT id,password_hash,created_at,name,dept,phone,email,must_change_pwd FROM users_old;
              DROP TABLE users_old;",
         )?;
         println!("[迁移] username 列已剥离（登录只用工号 id）");
+    }
+
+    // role 剥离（2026-11-29 定稿）：权限全员一致，不再区分 admin/user/hr。
+    // 用 ALTER DROP COLUMN 幂等剥离（role 无索引无约束，可直接删列）。
+    let has_role_col = conn
+        .prepare("PRAGMA table_info(users)")?
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<std::result::Result<Vec<String>, _>>()?
+        .iter()
+        .any(|c| c == "role");
+    if has_role_col {
+        conn.execute("ALTER TABLE users DROP COLUMN role", [])?;
+        println!("[迁移] role 列已剥离（全员权限一致，写权即改权）");
     }
 
     // 可唯一登录标识的部分唯一索引（0 不参与，允许多人缺失该标识）。
@@ -381,8 +392,8 @@ pub fn init_db_at(db_path: &str, ids: &mut BeijingTimeId) -> Result<Connection> 
     )?;
 
     // 创世种子 PANGU（见 PANGU 设计文档）：
-    // 主体 ID = 0（IdKind::User + time 0，领域内核 Id::PANGU），不再有登录名。
-    // 硬编码初始密码（存哈希），首次登录强制改密；创世期映射 admin，正轨期与普通用户平级。
+    // 主体 ID = 0（IdKind::User + time 0，领域内核 Id::PANGU），不再有登录名、不再有角色。
+    // 硬编码初始密码（存哈希），首次登录强制改密；权限全员一致。
     // 无论新旧库，保证 PANGU 记录存在。
     let has_pangu: i64 = conn.query_row(
         "SELECT COUNT(*) FROM users WHERE id=?1",
@@ -392,8 +403,8 @@ pub fn init_db_at(db_path: &str, ids: &mut BeijingTimeId) -> Result<Connection> 
     if has_pangu == 0 {
         let hash = hash_password("admin123")?;
         conn.execute(
-            "INSERT OR IGNORE INTO users (id,password_hash,role,created_at,name,must_change_pwd) \
-             VALUES (?1,?2,'admin',?3,'PANGU',1)",
+            "INSERT OR IGNORE INTO users (id,password_hash,created_at,name,must_change_pwd) \
+             VALUES (?1,?2,?3,'PANGU',1)",
             params![PANGU_ID, hash, now()],
         )?;
         println!("[初始化] 已注入创世账号 PANGU（id=0，需首次改密）");
@@ -410,11 +421,6 @@ pub fn init_db_at(db_path: &str, ids: &mut BeijingTimeId) -> Result<Connection> 
     Ok(conn)
 }
 
-pub fn role_of(db: &Connection, uid: i64) -> Result<String> {
-    let s: String = db.query_row("SELECT role FROM users WHERE id=?1", params![uid], |r| r.get(0))?;
-    Ok(s)
-}
-
 /// 该用户是否仍被要求首次改密（所有账号初始密码均可推导，必须改）。
 pub fn must_change_pwd(db: &Connection, uid: i64) -> Result<bool> {
     let v: i64 = db.query_row(
@@ -423,10 +429,6 @@ pub fn must_change_pwd(db: &Connection, uid: i64) -> Result<bool> {
         |r| r.get(0),
     )?;
     Ok(v != 0)
-}
-
-pub fn is_admin(role: &str) -> bool {
-    role == "admin"
 }
 
 /// 登录行：id / password_hash / name / dept / phone / email
@@ -503,11 +505,6 @@ pub fn find_login(db: &Connection, input: &str) -> Result<LoginRow> {
     rows.into_iter()
         .next()
         .ok_or_else(|| anyhow!("工号或密码错误"))
-}
-
-/// 该角色是否可查阅身份证（人事等少数人：admin 与 hr）。
-pub fn can_view_idcards(role: &str) -> bool {
-    role == "admin" || role == "hr"
 }
 
 /// 该用户 ID 是否为创世种子 PANGU（线上 id 形态比较）。
@@ -606,8 +603,8 @@ mod tests {
         let hash = hash_password("secret1").unwrap();
         let uid = ids.next_id(IdKind::User).as_i64();
         conn.execute(
-            "INSERT INTO users (id,password_hash,role,created_at,name) VALUES (?1,?2,?3,?4,?5)",
-            rusqlite::params![uid, hash, "user", "2026-01-01", "张三"],
+            "INSERT INTO users (id,password_hash,created_at,name) VALUES (?1,?2,?3,?4)",
+            rusqlite::params![uid, hash, "2026-01-01", "张三"],
         )
         .unwrap();
 
@@ -627,7 +624,7 @@ mod tests {
         // PANGU 0 号走号码登录（此处手工建表，创世种子另行注入）
         let pangu_hash = hash_password("pangu-test").unwrap();
         conn.execute(
-            "INSERT INTO users (id,password_hash,role,created_at,name) VALUES (0,?1,'admin','2026-01-01','盘古')",
+            "INSERT INTO users (id,password_hash,created_at,name) VALUES (0,?1,'2026-01-01','盘古')",
             rusqlite::params![pangu_hash],
         )
         .unwrap();

@@ -164,12 +164,11 @@ const Workbench = {
     this.updateContactsCount();
     const btn = $('btn-toggle-contacts');
     if (btn) btn.textContent = this.hidden ? '显示通讯录' : '隐藏通讯录';
-    // 身份证查阅入口：仅 admin / hr 可见（服务端二次校验 + 审计）
+    // 身份证查阅 / 单人录入入口：全员可见（权限一致，写权即改权）
     const idc = $('btn-idcards');
-    if (idc) idc.style.display = (S.me.role === 'admin' || S.me.role === 'hr') ? '' : 'none';
-    // 单人录入入口：仅 admin 可见（花名册批量导入只属于 pangu 工具）
+    if (idc) idc.style.display = '';
     const enrollBtn = $('btn-enroll');
-    if (enrollBtn) enrollBtn.style.display = S.me.role === 'admin' ? '' : 'none';
+    if (enrollBtn) enrollBtn.style.display = '';
 
     if (this.hidden) {
       box.innerHTML = `<div class="contacts-hidden">
@@ -219,14 +218,14 @@ const Workbench = {
     return list.map(u => this.renderMember(u)).join('');
   },
 
-  /** 成员条目：显示真实姓名，不再放「设为管理员」按钮（已移到资料卡） */
+  /** 成员条目：显示真实姓名与在线状态（无角色概念） */
   renderMember(u) {
     const me = u.id === S.me.id;
     return `<div class="list-item tree-member" data-uid="${esc(u.id)}" title="点击查看资料并发起会话">
       <div class="avatar">${esc(initial(displayName(u)))}</div>
       <div class="li-main">
         <div class="li-title">${esc(displayName(u))}${me ? '（我）' : ''}</div>
-        <div class="li-sub">${u.role === 'admin' ? '管理员' : u.role === 'hr' ? '人事' : '普通用户'} · ${u.online ? '在线' : '离线'}</div>
+        <div class="li-sub">${u.online ? '在线' : '离线'}</div>
       </div>
       <span class="dot ${u.online ? 'on' : ''}" title="${u.online ? '在线' : '离线'}"></span>
     </div>`;
@@ -267,10 +266,6 @@ const Workbench = {
     const u = S.users.find(x => x.id === uid);
     if (!u) return;
     this.lastContact = uid;
-    const roleLabel = r => r === 'admin' ? '管理员' : r === 'hr' ? '人事' : '普通用户';
-    // 角色阶梯：普通用户 → 管理员 → 人事 → 普通用户（仅管理员可改）
-    const ROLE_NEXT = { user: ['admin', '设为管理员'], admin: ['hr', '设为人事'], hr: ['user', '降为用户'] };
-    const canRole = S.me.role === 'admin' && u.id !== S.me.id;
     const dept = String(u.dept || '').replace(/\s*\/\s*/g, ' › ') || '未分配部门';
     const numStr = this.groupNumber(u.id);
     $('view-contacts').innerHTML = `
@@ -284,10 +279,8 @@ const Workbench = {
           <div class="cc-number" id="cc-number" title="点击复制工号（纯数字）"><span>工号</span><b>${esc(numStr)}</b></div>
           <div><span>手机号</span><b>${esc(u.phone || '—')}</b></div>
           <div><span>企业邮箱</span><b>${esc(u.email || '—')}</b></div>
-          <div><span>角色</span><b>${roleLabel(u.role)}</b></div>
         </div>
         <div class="cc-actions">
-          ${canRole ? `<button class="btn btn-ghost" id="contact-role" type="button">${ROLE_NEXT[u.role] ? ROLE_NEXT[u.role][1] : ''}</button>` : ''}
           ${u.id === S.me.id ? '' : '<button class="btn btn-primary" id="contact-send" type="button">发消息</button>'}
         </div>
       </div>`;
@@ -295,18 +288,6 @@ const Workbench = {
     if (numRow) numRow.onclick = () => this.copyNumber(u.id);
     const send = $('contact-send');
     if (send) send.onclick = () => this.startChatWith(uid);
-    const roleBtn = $('contact-role');
-    if (roleBtn) roleBtn.onclick = async () => {
-      const [next] = ROLE_NEXT[u.role] || [''];
-      const DONE = { admin: '已设为管理员', hr: '已设为人事', user: '已降为普通用户' };
-      try {
-        await invoke('set_role', { userId: uid, role: next });
-        u.role = next;   // 立即刷新资料卡；服务端 broadcast_users 随后覆盖 S.users
-        this.showContact(uid);
-        this.renderContacts();
-        toast(DONE[next] || '角色已更新', 'ok');
-      } catch (e) { toast(e, 'err'); }
-    };
   },
 
   /* ---------- 身份证查阅（仅 admin / hr；独立敏感资源，查阅写审计） ---------- */

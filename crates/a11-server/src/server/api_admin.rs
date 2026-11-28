@@ -1,4 +1,4 @@
-//! 管理：改角色、身份证查阅（人事资源）、单人信息录入。
+//! 管理：身份证查阅、单人信息录入（权限全员一致，写权即改权）。
 //!
 //! 花名册批量导入已从服务端剥离：xlsx 解析在 hongmeng（a11-core::roster），
 //! 建库入库走 pangu 本地初始化工具（保存到固定路径），server 不带 calamine。
@@ -12,56 +12,16 @@ use std::sync::Arc;
 use a11::model::{IdCardRecord, ServerMsg, UserView};
 use a11::model::{IdCard, IdKind};
 
-use crate::db::{can_view_idcards, is_admin, role_of};
 use crate::state::{broadcast_users, AppState, Session};
 use crate::util::{hash_password, now, to_raw, to_wire};
 
-/// 改角色（仅管理员）。role ∈ user / admin / hr（hr = 人事，可查阅身份证）。
-pub(crate) fn set_role(
-    state: &AppState,
-    session: &Arc<Session>,
-    user_id: &str,
-    role: &str,
-) -> Result<Vec<ServerMsg>> {
-    if !matches!(role, "user" | "admin" | "hr") {
-        return Err(anyhow!("未知角色：{role}"));
-    }
-    let me = session.current_uid()?;
-    let me_raw = to_raw(&me)?;
-    let target_raw = to_raw(user_id)?;
-    {
-        let db = state.db.lock().unwrap();
-        if !is_admin(&role_of(&db, me_raw)?) {
-            return Err(anyhow!("仅管理员可修改角色"));
-        }
-        db.execute(
-            "UPDATE users SET role=?1 WHERE id=?2",
-            params![role, target_raw],
-        )?;
-    }
-    state.audit("set_role", &me, &format!("将用户 {user_id} 角色改为 {role}"));
-    broadcast_users(state);
-    Ok(vec![ServerMsg::Ok {
-        message: "角色已更新".to_string(),
-    }])
-}
-
-/// 身份证查阅（仅 admin / hr）：敏感数据独立资源（id_cards 表），
+/// 身份证查阅：敏感数据独立资源（id_cards 表），
 /// 不进全员快照；每次查阅写审计（谁在何时查过）。
 pub(crate) fn idcard_query(
     state: &AppState,
     session: &Arc<Session>,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
-    let me_raw = to_raw(&me)?;
-    let role = {
-        let db = state.db.lock().unwrap();
-        role_of(&db, me_raw)?
-    };
-    if !can_view_idcards(&role) {
-        state.audit("idcard_denied", &me, "身份证查阅被拒绝（非 admin/hr）");
-        return Err(anyhow!("仅管理员 / 人事可查阅身份证信息"));
-    }
     let items: Vec<IdCardRecord> = {
         let db = state.db.lock().unwrap();
         let mut stmt = db.prepare(
@@ -90,12 +50,12 @@ pub(crate) fn idcard_query(
     state.audit(
         "idcard_query",
         &me,
-        &format!("身份证查阅（{n} 条，角色 {role}）"),
+        &format!("身份证查阅（{n} 条）"),
     );
     Ok(vec![ServerMsg::IdCards { items }])
 }
 
-/// 单人信息录入（仅 admin）：一个人一个人新建，检查严密。
+/// 单人信息录入：一个人一个人新建，检查严密。
 ///
 /// 与 pangu 批量导入共用 a11::enroll 的严格校验（姓名 / 手机号 11 位 /
 /// 企业邮箱完整地址 / 身份证 GB11643 校验码），并在写入前与库内已有用户
@@ -111,16 +71,7 @@ pub(crate) fn create_user(
         return Err(anyhow!("命令类型错误"));
     };
 
-    // 权限：仅管理员（PANGU 创世期即 admin）。身份证等敏感操作同样收紧。
     let me = session.current_uid()?;
-    let me_raw = to_raw(&me)?;
-    {
-        let db = state.db.lock().unwrap();
-        if !is_admin(&role_of(&db, me_raw)?) {
-            state.audit("create_user_denied", &me, "单人录入被拒绝（非管理员）");
-            return Err(anyhow!("仅管理员可录入人员"));
-        }
-    }
 
     // 严格校验（与 pangu 导入同一套规则），任一处不合规整行拒绝。
     let (phone, email, card) = a11::enroll::validate_row(name, phone, email, id_card)
@@ -163,8 +114,8 @@ pub(crate) fn create_user(
         let mut db = state.db.lock().unwrap();
         let tx = db.transaction()?;
         tx.execute(
-            "INSERT INTO users (id,password_hash,role,created_at,name,dept,phone,email,must_change_pwd) \
-             VALUES (?1,?2,'user',?3,?4,?5,?6,?7,1)",
+            "INSERT INTO users (id,password_hash,created_at,name,dept,phone,email,must_change_pwd) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,1)",
             params![id_raw, hash, now(), name.trim(), dept.trim(), phone, email],
         )
         .map_err(|e| {
@@ -196,7 +147,6 @@ pub(crate) fn create_user(
         dept: dept.trim().to_string(),
         phone,
         email,
-        role: "user".to_string(),
         online: false,
     };
     Ok(vec![ServerMsg::UserCreated {
