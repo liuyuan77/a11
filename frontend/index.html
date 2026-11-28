@@ -19,12 +19,15 @@
 </script>
 
 <!-- 样式：主题令牌与通用组件 → 各视图模块 -->
-<link rel="stylesheet" href="css/theme.css?v=16">
-<link rel="stylesheet" href="css/auth.css?v=16">
-<link rel="stylesheet" href="css/app.css?v=16">
-<link rel="stylesheet" href="css/enroll.css?v=16">
+<link rel="stylesheet" href="css/theme.css?v=18">
+<link rel="stylesheet" href="css/auth.css?v=18">
+<link rel="stylesheet" href="css/app.css?v=18">
+<link rel="stylesheet" href="css/enroll.css?v=18">
 </head>
 <body>
+
+<!-- 启动遮罩：盖住初始化过程，由 app.js 的 resumeSession 在判定登录态后移除 -->
+<div id="boot"><div class="boot-spinner"></div><div>正在恢复会话…</div></div>
 
 <!-- ========== 内嵌 SVG：品牌图标 + 工具图标（一次定义、多处 <use> 复用） ==========
      品牌图标把「A11」直接画进 40x40 渐变方块里，图标与文字合为一体；
@@ -334,11 +337,11 @@
 <div id="toast"></div>
 
 <!-- 脚本：核心层 → 业务模块 → 工作台 → 入口（顺序不可颠倒） -->
-<script src="js/core.js?v=16"></script>
-<script src="js/auth.js?v=16"></script>
-<script src="js/chat.js?v=16"></script>
-<script src="js/enroll.js?v=16"></script>
-<script src="js/workbench.js?v=16"></script>
-<script src="js/app.js?v=16"></script>
+<script src="js/core.js?v=18"></script>
+<script src="js/auth.js?v=18"></script>
+<script src="js/chat.js?v=18"></script>
+<script src="js/enroll.js?v=18"></script>
+<script src="js/workbench.js?v=18"></script>
+<script src="js/app.js?v=18"></script>
 </body>
 </html>

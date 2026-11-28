@@ -10,6 +10,7 @@ function handleEvent(e) {
       S.me = e.me;
       S.users = e.users;
       S.convs = e.conversations;
+      hideBoot();
       $('auth').style.display = 'none';
       S.needsEnroll = !!e.needs_enroll;
       S.mustChangePwd = !!e.must_change_password;
@@ -132,3 +133,34 @@ async function poll() {
   }
 }
 setInterval(poll, 150);
+
+/** 移除启动遮罩（幂等）。ready 分支与 resume 失败分支都会调用。 */
+function hideBoot() {
+  const boot = $('boot');
+  if (boot) boot.remove();
+}
+
+/* ---------- 页面刷新后的会话恢复 ----------
+   服务端会话仍在 Cookie 中有效，但 ready 事件只在登录那一刻产生一次；
+   刷新后前端状态清零，若不自举就会停在登录页。启动时调用 resume，
+   由服务端凭会话判定：已登录 → 重发 ready（自动进入 handleEvent 恢复工作台）；
+   未登录 → 显示登录页。启动遮罩盖住整个过程，避免登录页一闪而过的痕迹。 */
+(async function resumeSession() {
+  // 超时兜底：即使 resume 请求异常卡住，也不能让用户永远停在遮罩上。
+  const fallback = setTimeout(() => {
+    hideBoot();
+    const auth = $('auth');
+    if (auth && !S.me) auth.style.display = 'flex';
+  }, 8000);
+  try {
+    await invoke('resume');
+    // 成功：ready 事件已在 handleEvent 里 hideBoot + 进入工作台。
+  } catch (_) {
+    // 未登录 / 会话已过期：显示登录页（CSS 默认隐藏，需显式打开）。
+    const auth = $('auth');
+    if (auth && !S.me) auth.style.display = 'flex';
+  } finally {
+    clearTimeout(fallback);
+    hideBoot();
+  }
+})();

@@ -83,6 +83,9 @@ pub enum ClientMsg {
         password: String,
     },
     Logout,
+    /// 页面刷新后凭现有会话恢复登录态：已登录则重发 Ready，否则静默拒绝。
+    /// 不影响会话绑定，也不产生新的登录审计。
+    Resume,
     /// 修改自己的密码（须提供当前密码；改完清除首登强制改密标志）
     ChangePassword {
         old_password: String,
