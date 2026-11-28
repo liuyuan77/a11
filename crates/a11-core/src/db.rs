@@ -12,8 +12,13 @@ use crate::model::{BeijingTimeId, IdKind};
 
 use crate::util::{hash_password, now, to_wire};
 
-/// 默认数据库路径；可用环境变量 A11_DB 覆盖（便于独立测试实例）
-pub const DB_PATH: &str = "a11_server.db";
+/// 身份库默认路径；可用环境变量 A11_DB 覆盖（便于独立测试实例）。
+/// 第一步分库（2026-11-29）：身份库含 users/groups/relations/id_cards/terminals；
+/// 资源库固定为同目录 `a11_resource.db`，含 messages/offline_queue。旧 `a11_server.db`
+/// 若存在则作为身份库一次性识别（仍由 A11_DB 指向，或显式改名）。
+pub const DB_PATH: &str = "a11_identity.db";
+/// 资源库文件名（与身份库同目录推导，不另设环境变量）。
+pub const RESOURCE_DB_FILE: &str = "a11_resource.db";
 /// 创世种子（见 PANGU 设计文档）：只以 id 识别，不再有登录名
 pub const PANGU_ID: i64 = 0;
 
@@ -86,6 +91,58 @@ const SCHEMA: &str = "PRAGMA journal_mode=WAL;
          );
          CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conv_id, created_at);
          CREATE INDEX IF NOT EXISTS idx_terminals_guid ON terminals(machine_guid) WHERE machine_guid<>'';";
+
+/// 资源库表结构（第一步分库：原样搬 messages / offline_queue，表结构一字不改）。
+/// 建在 ATTACH 的 `res` 库；索引名带 `res.` 限定，表名用未限定名由 SQLite 路由。
+const RESOURCE_SCHEMA: &str = "
+         CREATE TABLE IF NOT EXISTS res.messages (
+             id INTEGER PRIMARY KEY,
+             conv_id INTEGER NOT NULL,
+             sender_id INTEGER NOT NULL,
+             sender_name TEXT NOT NULL,
+             content TEXT NOT NULL,
+             created_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS res.offline_queue (
+             user_id INTEGER NOT NULL,
+             message_id INTEGER NOT NULL,
+             PRIMARY KEY (user_id, message_id)
+         );
+         CREATE INDEX IF NOT EXISTS res.idx_msg_conv ON messages(conv_id, created_at);";
+
+/// 资源库路径 = 身份库同目录 `a11_resource.db`（固定文件名，不另设环境变量）。
+fn resource_db_path(identity_path: &str) -> std::path::PathBuf {
+    let p = std::path::Path::new(identity_path);
+    match p.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(RESOURCE_DB_FILE),
+        _ => std::path::PathBuf::from(RESOURCE_DB_FILE),
+    }
+}
+
+/// 把 main（旧单库）中的 messages / offline_queue 原样搬到 ATTACH 的 res 库，
+/// 随后 DROP main 的表——业务 SQL 的未限定表名即自动落到 res，无需改一行查询。
+/// 幂等：main 无 messages 表时直接返回（已是分库结构）。
+fn move_resource_tables(conn: &Connection) -> Result<()> {
+    let has: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM main.sqlite_master WHERE type='table' AND name='messages'",
+        [],
+        |r| r.get(0),
+    )?;
+    if has == 0 {
+        return Ok(());
+    }
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM main.messages", [], |r| r.get(0))?;
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO res.messages SELECT * FROM main.messages;
+         INSERT OR IGNORE INTO res.offline_queue SELECT * FROM main.offline_queue;
+         DROP TABLE main.messages;
+         DROP TABLE main.offline_queue;",
+    )?;
+    if count > 0 {
+        println!("[分库] 已把 {count} 条消息与离线队列从身份库搬入资源库");
+    }
+    Ok(())
+}
 
 /// 旧版本使用 uuid TEXT id；检测到大版本变更时把历史数据重映射为 i64 Id。
 fn migrate_legacy(conn: &Connection, ids: &mut BeijingTimeId) -> Result<()> {
@@ -208,21 +265,38 @@ fn migrate_legacy(conn: &Connection, ids: &mut BeijingTimeId) -> Result<()> {
     Ok(())
 }
 
-/// 默认入口：按环境变量 `A11_DB`（缺省 `a11_server.db`）打开/新建数据库。
+/// 默认入口：按环境变量 `A11_DB`（缺省 `a11_identity.db`）打开/新建身份库，
+/// 同时 ATTACH 同目录 `a11_resource.db` 作为资源库。
 pub fn init_db(ids: &mut BeijingTimeId) -> Result<Connection> {
     let db_path = std::env::var("A11_DB").unwrap_or_else(|_| DB_PATH.to_string());
     init_db_at(&db_path, ids)
 }
 
-/// 按指定路径打开/新建数据库：迁移旧库、建表、补列、注入创世种子。
+/// 按指定路径打开/新建身份库：迁移旧库、建表、补列、注入创世种子，
+/// 再 ATTACH 同目录资源库并原样搬入消息类表。
 /// pangu（初始化工具）用这个入口让用户自选保存位置。
 pub fn init_db_at(db_path: &str, ids: &mut BeijingTimeId) -> Result<Connection> {
     if !std::path::Path::new(db_path).exists() {
         println!("[初始化] 数据库不存在，新建 {db_path}");
     }
-    let conn = Connection::open(db_path).context("打开数据库失败")?;
+    let conn = Connection::open(db_path).context("打开身份库失败")?;
     migrate_legacy(&conn, ids)?;
     conn.execute_batch(SCHEMA).context("初始化表结构失败")?;
+
+    // 第一步分库：ATTACH 资源库（同目录固定文件名），建资源表并搬入消息/离线队列。
+    // 放在所有身份库迁移之后：旧单库经上述补列/剥离逻辑后，messages 仍在 main，
+    // 这里统一搬走；新库则 main 本就没有 messages，直接建 res 表即可。
+    let res_path = resource_db_path(db_path);
+    conn.execute(
+        "ATTACH DATABASE ?1 AS res",
+        params![res_path.to_string_lossy().as_ref()],
+    )
+    .context("ATTACH 资源库失败")?;
+    conn.execute_batch("PRAGMA res.journal_mode=WAL;")
+        .context("资源库开启 WAL 失败")?;
+    conn.execute_batch(RESOURCE_SCHEMA)
+        .context("初始化资源库表结构失败")?;
+    move_resource_tables(&conn).context("消息表分库搬迁失败")?;
 
     // 兼容旧库：CREATE TABLE IF NOT EXISTS 不会给已存在的表加列，
     // 这里按列是否存在幂等补齐企业通讯录字段（旧版导入只存了登录名）。
@@ -469,6 +543,59 @@ mod tests {
         assert_eq!(group_digits("12345678"), "1234 5678");
         assert_eq!(group_digits("1234"), "1234");
         assert_eq!(group_digits("0"), "0");
+    }
+
+    #[test]
+    fn split_moves_messages_to_attached_resource_db() {
+        let dir = std::env::temp_dir().join(format!(
+            "a11_split_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let id_path = dir.join("a11_identity.db");
+        let res_path = dir.join("a11_resource.db");
+        let path_s = id_path.to_string_lossy().to_string();
+
+        // 模拟旧单库：users + messages/offline_queue 都在 main
+        {
+            let c = Connection::open(&id_path).unwrap();
+            c.execute_batch(SCHEMA).unwrap();
+            c.execute(
+                "INSERT INTO messages (id,conv_id,sender_id,sender_name,content,created_at)
+                 VALUES (1,10,2,'张三','hi','2026-11-29')",
+                [],
+            )
+            .unwrap();
+            c.execute("INSERT INTO offline_queue (user_id,message_id) VALUES (2,1)", [])
+                .unwrap();
+        }
+        // 初始化：应把消息搬入资源库、DROP main 的表
+        let mut ids = BeijingTimeId::new(1);
+        let conn = init_db_at(&path_s, &mut ids).unwrap();
+
+        let main_tables: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM main.sqlite_master WHERE type='table' AND name IN ('messages','offline_queue')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(main_tables, 0, "身份库不应再有消息表");
+        let res_msg: i64 = conn.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0)).unwrap();
+        let res_off: i64 = conn.query_row("SELECT COUNT(*) FROM offline_queue", [], |r| r.get(0)).unwrap();
+        assert_eq!((res_msg, res_off), (1, 1), "消息应原样搬入资源库");
+        drop(conn);
+
+        // 再开一次：幂等，不再搬迁、数据仍在
+        let conn = init_db_at(&path_s, &mut ids).unwrap();
+        let res_msg: i64 = conn.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0)).unwrap();
+        assert_eq!(res_msg, 1);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

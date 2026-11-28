@@ -98,22 +98,35 @@ cargo run                # default-run 为 server；默认监听 127.0.0.1:42024
 服务端运行后，另开终端执行（覆盖注册/登录/权限/私聊复用/群聊/离线补发）：
 
 ```bash
-python3 tests/e2e.py
+python3 crates/a11-server/tests/e2e.py
 ```
+
+单人录入另有独立临时库测试：`python3 crates/a11-server/tests/e2e_enroll.py`。
 
 ## 数据存储
 
-数据库文件 `a11_server.db` 生成在服务端的工作目录，所有主键均为 **INTEGER i64**，
-由服务端 `BeijingTimeId` 单调生成器按 `IdKind` 位编码产生（高 14 位为类型，低 48 位为时间戳）。
+第一步分库（2026-11-29）后，服务端工作目录生成**两个** SQLite 库：
+
+- `a11_identity.db`（身份库，可用 `A11_DB` 环境变量覆盖路径）：
+  `users` / `groups` / `relations` / `id_cards` / `terminals`
+- `a11_resource.db`（资源库，自动在身份库同目录推导，**不设独立环境变量**）：
+  `messages` / `offline_queue`
+
+一个 SQLite 连接同时打开两库（`ATTACH ... AS res`），业务 SQL 未限定表名自动路由，无需改查询代码。
+旧版单库 `a11_server.db` 会在首次启动时原样把 `messages` / `offline_queue` 搬入资源库并删除主库同名表（`id_cards` 暂留身份库，第二步再移出人事库）。
+
+所有主键均为 **INTEGER i64**，由服务端 `BeijingTimeId` 单调生成器按 `IdKind` 位编码产生（高 14 位为类型，低 48 位为时间戳）。
 线上 JSON 仍用十进制字符串承载 id，在收发边界通过 `id_string()` / `parse_id()` 转换，避免 JS `Number` 精度丢失。
 
-| 表 | 用途 |
-| --- | --- |
-| `users` | 账号、argon2 密码哈希、角色（`IdKind::User`） |
-| `groups` | 统一会话，含 2 人私聊与多人群聊（`IdKind::Group`） |
-| `relations` | 用户 ↔ 群成员关系：`id` = 用户，`parent` = 群 |
-| `messages` | 全量消息历史（`IdKind::Resource`） |
-| `offline_queue` | 离线用户的待投递消息 |
+| 库 | 表 | 用途 |
+| --- | --- | --- |
+| 身份 | `users` | 账号、argon2 密码哈希、角色、真实姓名（`IdKind::User`） |
+| 身份 | `groups` | 统一会话，含 2 人私聊与多人群聊（`IdKind::Group`） |
+| 身份 | `relations` | 用户 ↔ 群成员关系：`id` = 用户，`parent` = 群 |
+| 身份 | `id_cards` | 身份证压缩值，仅少数角色经专用接口查阅（第二步移交人事库） |
+| 身份 | `terminals` | 终端台账（设备认定状态机） |
+| 资源 | `messages` | 全量消息历史（`IdKind::Resource`） |
+| 资源 | `offline_queue` | 离线用户的待投递消息 |
 
 启动时若检测到旧版 TEXT 主键库，会自动重映射为 i64 并把旧库备份到 `db_backup/`。
 
