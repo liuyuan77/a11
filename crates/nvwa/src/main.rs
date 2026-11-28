@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 /// 本地设置：服务器网址 + 自签证书信任开关。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -179,6 +179,17 @@ fn open_settings(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// 退出登录：让主窗口页面自己调后端 logout，再刷新回登录页。
+/// 主窗口是外部 URL（服务器网页），Tauri 命令用不了，所以注入 JS 走 /api/cmd。
+fn logout_via_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.eval(concat!(
+            "fetch('/api/cmd',{method:'POST',headers:{'Content-Type':'application/json'},",
+            "body:JSON.stringify({cmd:'logout'})}).then(()=>location.reload())"
+        ));
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -186,6 +197,24 @@ fn main() {
             save_settings,
             open_settings
         ])
+        // 关闭窗口 = 真正退出，不留在托盘里当“幽灵进程”。
+        // - 主窗口（登录后的网页）：点 X 直接退出 nvwa；
+        // - 设置窗口：仅当主窗口不存在（首次配置、未连接）时退出，
+        //   否则是「保存设置后关闭设置窗口」，正常放行。
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                let should_exit = match window.label() {
+                    "main" => true,
+                    "settings" => app.get_webview_window("main").is_none(),
+                    _ => false,
+                };
+                if should_exit {
+                    api.prevent_close();
+                    app.exit(0);
+                }
+            }
+        })
         .setup(|app| {
             // 启动即按设置开窗：有地址连服务器，没地址先进设置
             let settings = Settings::load();
@@ -196,13 +225,19 @@ fn main() {
                 open_settings_window(app.handle());
             }
 
-            // 托盘：随时改服务器地址 / 重新打开 / 退出
+            // 托盘：随时改服务器地址 / 重新打开 / 退出登录 / 退出程序
             let open_item =
                 MenuItem::with_id(app, "open-main", "打开 nvwa", true, None::<&str>)?;
             let settings_item =
                 MenuItem::with_id(app, "open-settings", "服务器设置…", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_item, &settings_item, &quit_item])?;
+            let logout_item =
+                MenuItem::with_id(app, "logout", "退出登录", true, None::<&str>)?;
+            let quit_item =
+                MenuItem::with_id(app, "quit", "退出 nvwa", true, None::<&str>)?;
+            let menu = Menu::with_items(
+                app,
+                &[&open_item, &settings_item, &logout_item, &quit_item],
+            )?;
             TrayIconBuilder::with_id("nvwa-tray")
                 .icon(solid_icon())
                 .tooltip("nvwa · A11")
@@ -215,6 +250,7 @@ fn main() {
                         }
                     }
                     "open-settings" => open_settings_window(app),
+                    "logout" => logout_via_main(app),
                     "quit" => app.exit(0),
                     _ => {}
                 })
