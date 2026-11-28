@@ -1,4 +1,4 @@
-//! 数据库层：表结构、旧库迁移、创世种子、四类登录标识查找。
+//! 数据库层：表结构、旧库迁移、创世种子、工号登录查找。
 //!
 //! - 所有主键都是领域 `Id<i64>`（kind + time 位编码），数据库以 INTEGER 存储。
 //! - 旧版本使用 uuid TEXT id，检测到大版本变更时重映射为 i64 Id。
@@ -8,9 +8,7 @@ use std::collections::HashMap;
 use anyhow::{anyhow, Context, Result};
 use rusqlite::{params, Connection};
 
-use crate::model::{
-    classify_login, valid_card, BeijingTimeId, IdCard, IdKind, LoginKind,
-};
+use crate::model::{BeijingTimeId, IdKind};
 
 use crate::util::{hash_password, now, to_wire};
 
@@ -32,13 +30,18 @@ const SCHEMA: &str = "PRAGMA journal_mode=WAL;
              dept TEXT NOT NULL DEFAULT '',
              phone TEXT NOT NULL DEFAULT '',
              email TEXT NOT NULL DEFAULT '',
-             id_card_i64 INTEGER NOT NULL DEFAULT 0,
              must_change_pwd INTEGER NOT NULL DEFAULT 0
          );
          CREATE TABLE IF NOT EXISTS groups (
              id INTEGER PRIMARY KEY,
              name TEXT NOT NULL DEFAULT '',
              created_at TEXT NOT NULL
+         );
+         -- 身份证独立表（2026-11-28 定稿）：敏感字段不与 users 同资源，
+         -- 仅「人事」等少数角色可经专用接口查阅；user_id 关联，不进全员快照。
+         CREATE TABLE IF NOT EXISTS id_cards (
+             user_id INTEGER PRIMARY KEY,
+             id_card_i64 INTEGER NOT NULL DEFAULT 0
          );
          CREATE TABLE IF NOT EXISTS relations (
              id INTEGER NOT NULL,
@@ -238,7 +241,6 @@ pub fn init_db_at(db_path: &str, ids: &mut BeijingTimeId) -> Result<Connection> 
         ("dept", "ALTER TABLE users ADD COLUMN dept TEXT NOT NULL DEFAULT ''"),
         ("phone", "ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''"),
         ("email", "ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''"),
-        ("id_card_i64", "ALTER TABLE users ADD COLUMN id_card_i64 INTEGER NOT NULL DEFAULT 0"),
         ("must_change_pwd", "ALTER TABLE users ADD COLUMN must_change_pwd INTEGER NOT NULL DEFAULT 0"),
     ] {
         if !existing.iter().any(|c| c == col) {
@@ -256,10 +258,31 @@ pub fn init_db_at(db_path: &str, ids: &mut BeijingTimeId) -> Result<Connection> 
         }
     }
 
-    // 四类登录标识中的可唯一项建部分唯一索引（0 / 空串不参与，允许多人缺失该标识）。
+    // 身份证剥离迁移（2026-11-28 定稿）：旧库 users.id_card_i64 → 独立表 id_cards，
+    // 迁完即删列（敏感字段不再与姓名/邮箱同表）。
+    let has_id_card_col = conn
+        .prepare("PRAGMA table_info(users)")?
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<std::result::Result<Vec<String>, _>>()?
+        .iter()
+        .any(|c| c == "id_card_i64");
+    if has_id_card_col {
+        conn.execute(
+            "INSERT OR IGNORE INTO id_cards (user_id, id_card_i64) \
+             SELECT id, id_card_i64 FROM users WHERE id_card_i64<>0",
+            [],
+        )?;
+        conn.execute_batch(
+            "DROP INDEX IF EXISTS idx_users_id_card_i64;\
+             ALTER TABLE users DROP COLUMN id_card_i64;",
+        )?;
+        println!("[迁移] 身份证已剥离至独立表 id_cards（users.id_card_i64 已删除）");
+    }
+
+    // 可唯一登录标识的部分唯一索引（0 不参与，允许多人缺失该标识）。
     // 必须在补列之后执行，否则旧库上会因列不存在而失败。
     conn.execute_batch(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_id_card_i64 ON users(id_card_i64) WHERE id_card_i64<>0;
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_id_cards_card ON id_cards(id_card_i64) WHERE id_card_i64<>0;
          CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email) WHERE email<>'';",
     )?;
 
@@ -377,77 +400,26 @@ pub fn group_digits(s: &str) -> String {
         .join(" ")
 }
 
-/// 按登录标识定位用户（号码直登为主路径，四类旧标识保留作过渡兼容）。
+/// 按工号定位用户（2026-11-28 定稿：登录标识彻底单一化，仅认工号）。
 ///
-/// 标识用户的是 `id`（TimeId 生成）；查找顺序：
-/// 1. **号码直登**：纯数字且 < 2^48 → 直查主键 `id=?1`（主键查询，O(log n)）；
-///    越界直接返回「号码不存在」（调用方不进 argon2）。未命中落入旧路径兜底
-///    （11 位数字可能是手机号，是过渡期的合法登录标识）。
-/// 2. 四类旧标识（过渡兼容，窗口期后关闭）：
-///    - 手机号保持字符串，直接查 `phone TEXT`（便于 `LIKE` 查找，不压缩）
-///    - 企业邮箱用完整地址（大小写不敏感），查 `email TEXT`
-///    - 身份证号压缩成 i64 查 `id_card_i64`（**仅作登录标识，不用于 ID**）
-///    - 姓名可能重名，命中多条直接拒绝（提示改用唯一标识）
-/// 3. 最后用 `username` 精确匹配兜底（PANGU 保留名、注册用户、旧库账号）
+/// 工号 = 用户 `id` 本身（TimeId 生成），纯数字且 < 2^48 直查主键 `id=?1`；
+/// 越界 / 非数字 / 未命中统一返回错误（不进 argon2，`api_auth::login` 对外
+/// 统一口径「工号或密码错误」防枚举）。旧四类标识（姓名/邮箱/手机/身份证）
+/// 登录已关闭；身份证已剥离至 `id_cards` 表，仅人事角色可查阅。
 pub fn find_login(db: &Connection, input: &str) -> Result<LoginRow> {
-    let input = input.trim();
-
-    // 号码直登（主路径）
-    if let Some(n) = parse_login_number(input) {
-        if n >= NUMBER_LIMIT {
-            return Err(anyhow!("号码不存在"));
-        }
-        let rows = query_login_rows(db, "id=?1", rusqlite::types::Value::Integer(n as i64))?;
-        if let Some(row) = rows.into_iter().next() {
-            return Ok(row);
-        }
-        // 号码未命中：不直接拒绝——过渡期 11 位数字可能是手机号，落入旧路径
+    let n = parse_login_number(input).ok_or_else(|| anyhow!("工号或密码错误"))?;
+    if n >= NUMBER_LIMIT {
+        return Err(anyhow!("工号不存在"));
     }
-
-    let kind = classify_login(input);
-    let rows = match kind {
-        LoginKind::Phone => query_login_rows(
-            db,
-            "phone=?1",
-            rusqlite::types::Value::Text(input.to_string()),
-        )?,
-        LoginKind::IdCard => match valid_card(input).and_then(|c| IdCard::parse(&c)) {
-            Some(c) => query_login_rows(
-                db,
-                "id_card_i64=?1",
-                rusqlite::types::Value::Integer(c.as_i64()),
-            )?,
-            None => Vec::new(),
-        },
-        LoginKind::Name => query_login_rows(
-            db,
-            "name=?1",
-            rusqlite::types::Value::Text(input.to_string()),
-        )?,
-        LoginKind::Email => query_login_rows(
-            db,
-            "email=?1",
-            rusqlite::types::Value::Text(input.to_ascii_lowercase()),
-        )?,
-    };
-    if rows.len() > 1 {
-        return Err(anyhow!(
-            "该{}对应多个用户，请改用手机号或身份证号登录",
-            kind.label()
-        ));
-    }
-    if let Some(row) = rows.into_iter().next() {
-        return Ok(row);
-    }
-    let fallback = query_login_rows(
-        db,
-        "username=?1",
-        rusqlite::types::Value::Text(input.to_string()),
-    )?;
-    fallback
-        .into_iter()
+    let rows = query_login_rows(db, "id=?1", rusqlite::types::Value::Integer(n as i64))?;
+    rows.into_iter()
         .next()
-        .ok_or_else(|| anyhow!("用户名或密码错误"))
+        .ok_or_else(|| anyhow!("工号或密码错误"))
+}
+
+/// 该角色是否可查阅身份证（人事等少数人：admin 与 hr）。
+pub fn can_view_idcards(role: &str) -> bool {
+    role == "admin" || role == "hr"
 }
 
 /// 该用户 ID 是否为创世种子 PANGU（线上 id 形态比较）。
@@ -502,11 +474,14 @@ mod tests {
         let row = find_login(&conn, &uid.to_string()).unwrap();
         assert_eq!(row.0, uid);
 
-        // 不存在但未越界：错误（过渡期可能落到手机号/username 兜底）
+        // 不存在但未越界：统一「工号或密码错误」口径
         assert!(find_login(&conn, "111111111111").is_err());
-        // 越界：直接判号码不存在（不进 argon2）
+        // 非数字（旧标识已关闭）：同样拒绝
+        assert!(find_login(&conn, "张三").is_err());
+        assert!(find_login(&conn, "13800000001").is_err());
+        // 越界：直接判工号不存在（不进 argon2）
         let e = find_login(&conn, &NUMBER_LIMIT.to_string()).unwrap_err();
-        assert!(e.to_string().contains("号码不存在"));
+        assert!(e.to_string().contains("工号不存在"));
 
         // PANGU 0 号走号码登录（此处手工建表，创世种子另行注入）
         let pangu_hash = hash_password("pangu-test").unwrap();

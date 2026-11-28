@@ -39,7 +39,7 @@ pub use resource::{Resource, ResourceId, ResourceKind};
 
 pub use sync::{AdvanceError, BeijingBlock, Block, Changes, MergeError, RawChange};
 
-pub use delta::{ClientMsg, ImportSkipped, ImportUser, ServerMsg, UserView};
+pub use delta::{ClientMsg, IdCardRecord, ImportSkipped, ImportUser, ServerMsg, UserView};
 // 登录标识内核：四类判别 + 身份证 i64 压缩 + 企业邮箱完整地址规范化
 pub use identity::{
     classify_login, normalize_enterprise_email, valid_card, IdCard, LoginKind,

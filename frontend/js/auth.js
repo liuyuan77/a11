@@ -2,10 +2,11 @@
    认证模块 — 登录（默认同源直连；可在折叠的「服务器设置」中指定其他实例）、忘记密码
    ============================================================ */
 
-/* ---------- 号码输入：4 位一组显示（借鉴手机号分段记忆规则） ----------
+/* ---------- 工号输入：4 位一组显示（借鉴手机号分段记忆规则） ----------
    纯数字内容自动按 4 位分组（8501 2345 6789），粘贴/输入均实时格式化；
-   含非数字字符（姓名 / 邮箱等过渡期旧标识）则保持原样不做分组。
-   提交前去掉全部分隔符，服务端只见纯数字。 */
+   提交前去掉全部分隔符，服务端只见纯数字。
+   登录标识已彻底单一化（2026-11-28 定稿）：仅认工号，姓名/邮箱/手机号/身份证
+   旧标识已关闭。 */
 const GROUP_SEP = ' ';
 function groupDigits(raw) {
   const d = raw.replace(/\D/g, '');
@@ -15,10 +16,9 @@ function groupDigits(raw) {
 (function initNumberInput() {
   const el = $('user');
   el.oninput = () => {
-    // 只在「本来就是数字/分隔符」时格式化，避免把旧标识输入打乱
     if (!/^[\d\s\-]*$/.test(el.value)) return;
     const digits = el.value.replace(/\D/g, '');
-    const pos = digits.length; // 光标始终落在末尾（号码从左到右顺序输入）
+    const pos = digits.length; // 光标始终落在末尾（工号从左到右顺序输入）
     el.value = groupDigits(el.value);
     try { el.setSelectionRange(pos ? el.value.length : 0, el.value.length); } catch (_) {}
   };

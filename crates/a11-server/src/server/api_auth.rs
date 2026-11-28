@@ -115,8 +115,8 @@ pub(crate) fn login(
             for (key, _) in &fail_keys {
                 state.note_login_failure(key);
             }
-            state.audit("login_fail", peer_ip, &format!("登录失败（号码或标识不存在）：{input}"));
-            return Err(anyhow!("用户名或密码错误"));
+            state.audit("login_fail", peer_ip, &format!("登录失败（工号不存在）：{input}"));
+            return Err(anyhow!("工号或密码错误"));
         }
     };
     let is_pangu_account = id_raw == 0;
@@ -129,7 +129,7 @@ pub(crate) fn login(
             peer_ip,
             &format!("登录失败：{input}（{}）", if is_pangu_account { "PANGU" } else { real_username.as_str() }),
         );
-        return Err(anyhow!("用户名或密码错误"));
+        return Err(anyhow!("工号或密码错误"));
     }
     for (key, _) in &fail_keys {
         state.clear_login_failure(key);

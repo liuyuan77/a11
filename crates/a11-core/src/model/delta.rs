@@ -32,6 +32,14 @@ pub struct UserView {
 }
 
 /// 用户导入行（花名册解析结果，上传预览与确认导入共用）
+/// 身份证查询结果行（工号关联，仅人事资源接口返回）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IdCardRecord {
+    pub id: String,
+    pub name: String,
+    pub card: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportUser {
     pub name: String,
@@ -105,11 +113,13 @@ pub enum ClientMsg {
         since: String,
         limit: usize,
     },
-    /// admin 修改用户角色
+    /// admin 修改用户角色（user / admin / hr，2026-11-28 起新增人事角色）
     SetRole {
         user_id: String,
         role: String,
     },
+    /// 身份证查询（仅 admin / hr）：敏感数据独立资源，不在全员快照里
+    IdCardQuery {},
     /// PANGU 特殊公民：确认导入花名册用户（仅用户数 < 2 时可用）
     ImportUsers {
         users: Vec<ImportUser>,
@@ -201,6 +211,10 @@ pub enum ServerMsg {
     /// 登录时补发的离线消息批次结束标记
     OfflineDelivered {
         count: usize,
+    },
+    /// 身份证查询结果（仅 admin / hr 可获取；card 为解压后的 18 位号码）
+    IdCards {
+        items: Vec<IdCardRecord>,
     },
     /// 设备握手确认（设备线①）：terminal_id 为设备记录 id（兜底 = Terminal:0）。
     /// status：builtin / pending（新设备，兜底权限）/ confirmed（已认定，可离线）；

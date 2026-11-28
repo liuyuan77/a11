@@ -337,6 +337,13 @@
 .cc-attrs b { font-weight: 600; color: var(--ink); word-break: break-all; }
 /* 号码行：整行可点（点击复制），与登录页 4 位一组同一套显示 */
 .cc-attrs .cc-number { cursor: pointer; }
+
+/* 身份证查阅表（仅 admin / hr 入口可见） */
+.idcard-table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+.idcard-table th, .idcard-table td { border-bottom: 1px solid var(--line); padding: 7px 6px; text-align: left; }
+.idcard-table th { color: var(--muted); font-weight: 600; }
+.idcard-table td { word-break: break-all; }
+.cc-note { color: var(--muted); font-size: 12px; margin-top: 10px; }
 .cc-attrs .cc-number:hover b { color: var(--brand); }
 .cc-attrs .cc-number b { letter-spacing: 1px; font-family: var(--mono, monospace); }
 .cc-actions { display: flex; flex-direction: column; gap: 8px; }

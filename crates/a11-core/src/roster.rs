@@ -552,19 +552,19 @@ pub fn write_users(
             });
             continue;
         }
-        // 身份证压缩成 i64，仅作登录标识；用户 ID 仍由 TimeId 生成
+        // 身份证压缩成 i64，存独立表 id_cards（敏感字段，不与姓名/邮箱同资源）
         let id_card_i64 = if card.is_empty() {
             0
         } else {
             IdCard::parse(&card).map(|c| c.as_i64()).unwrap_or(0)
         };
-        // 与库内已有用户查重：登录名 / 企业邮箱 / 身份证都必须是登录标识
+        // 与库内已有用户查重：登录名 / 企业邮箱 / 身份证
         let dup: Option<String> = conn
             .query_row(
                 "SELECT CASE
                     WHEN EXISTS(SELECT 1 FROM users WHERE username=?1) THEN '登录名'
                     WHEN EXISTS(SELECT 1 FROM users WHERE email=?2 AND email<>'') THEN '企业邮箱'
-                    WHEN ?3<>0 AND EXISTS(SELECT 1 FROM users WHERE id_card_i64=?3) THEN '身份证'
+                    WHEN ?3<>0 AND EXISTS(SELECT 1 FROM id_cards WHERE id_card_i64=?3) THEN '身份证'
                     ELSE NULL END",
                 params![username, email, id_card_i64],
                 |r| r.get(0),
@@ -586,8 +586,8 @@ pub fn write_users(
 
     for (id, username, hash, name, dept, phone, email, id_card_i64) in pending {
         let res = conn.execute(
-            "INSERT INTO users (id,username,password_hash,role,created_at,name,dept,phone,email,id_card_i64) \
-             VALUES (?1,?2,?3,'user',?4,?5,?6,?7,?8,?9)",
+            "INSERT INTO users (id,username,password_hash,role,created_at,name,dept,phone,email) \
+             VALUES (?1,?2,?3,'user',?4,?5,?6,?7,?8)",
             params![
                 id,
                 username,
@@ -596,12 +596,20 @@ pub fn write_users(
                 name,
                 dept,
                 phone,
-                email,
-                id_card_i64
+                email
             ],
         );
         match res {
-            Ok(_) => created += 1,
+            Ok(_) => {
+                created += 1;
+                // 身份证落独立表（剥离出 users，仅人事角色可查阅）
+                if id_card_i64 != 0 {
+                    let _ = conn.execute(
+                        "INSERT OR IGNORE INTO id_cards (user_id, id_card_i64) VALUES (?1, ?2)",
+                        params![id, id_card_i64],
+                    );
+                }
+            }
             // 唯一索引兜底冲突（登录名 / 企业邮箱 / 身份证与已有用户重复）
             Err(_) => skipped_rows.push(ImportSkipped {
                 name: name.clone(),
