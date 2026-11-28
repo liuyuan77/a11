@@ -11,6 +11,7 @@ use anyhow::Result;
 use a11::model::{ClientMsg, ServerMsg};
 
 use crate::api_admin;
+use crate::api_device;
 use crate::api_auth;
 use crate::api_chat;
 use crate::state::{AppState, Session};
@@ -55,6 +56,9 @@ pub(crate) fn handle_msg(
         ClientMsg::PullBlocks { since, limit } => {
             api_chat::pull_blocks(state, session, &since, limit)
         }
+
+        // 设备线：女娲直连握手（免登录，认定状态机）
+        ClientMsg::DeviceHello { .. } => api_device::device_hello(state, &msg, peer_ip),
 
         // 管理
         ClientMsg::SetRole { user_id, role } => {

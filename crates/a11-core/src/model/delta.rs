@@ -114,6 +114,36 @@ pub enum ClientMsg {
     ImportUsers {
         users: Vec<ImportUser>,
     },
+    /// 设备握手（女娲 Rust 直连，设备线①）：上报资产指纹，服务端跑认定状态机。
+    /// 免登录、免 Cookie；machine_guid 为空或 nil 时回落兜底设备 Terminal:0。
+    /// 锚点：machine_guid / system_uuid / device_sn / cpu / macs / disk_serials；
+    /// 核对字段与显示器（monitors）只记审计与统计，不参与认定（用户 2026-11-28 定调）。
+    DeviceHello {
+        machine_guid: String,
+        system_uuid: String,
+        device_sn: String,
+        cpu: String,
+        #[serde(default)]
+        macs: Vec<String>,
+        #[serde(default)]
+        disk_serials: Vec<String>,
+        #[serde(default)]
+        brand_model: String,
+        #[serde(default)]
+        device_kind: String,
+        #[serde(default)]
+        memory: String,
+        #[serde(default)]
+        gpu: String,
+        #[serde(default)]
+        disk_capacity: String,
+        #[serde(default)]
+        os_version: String,
+        #[serde(default)]
+        os_install_time: String,
+        #[serde(default)]
+        monitors: String,
+    },
 }
 
 /// 服务端 -> 客户端
@@ -171,6 +201,18 @@ pub enum ServerMsg {
     /// 登录时补发的离线消息批次结束标记
     OfflineDelivered {
         count: usize,
+    },
+    /// 设备握手确认（设备线①）：terminal_id 为设备记录 id（兜底 = Terminal:0）。
+    /// status：builtin / pending（新设备，兜底权限）/ confirmed（已认定，可离线）；
+    /// review = true 表示同机待核实（MachineGuid 变了但硬件锚点吻合，重装系统），
+    /// 权限不衰减（用户定调：异常不自动断权，处理权在 IT）。
+    DeviceAck {
+        terminal_id: String,
+        status: String,
+        #[serde(default)]
+        review: bool,
+        #[serde(default)]
+        offline_allowed: bool,
     },
 }
 

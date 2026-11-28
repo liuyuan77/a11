@@ -1,0 +1,305 @@
+//! 设备认定（设备线①）：指纹规范化与锚点比对纯逻辑。
+//!
+//! 资产核对模型（用户 2026-11-28 定调）三层：
+//! - **主锚点**（认定依据，软件重装不动或变化即重装信号）：
+//!   MachineGuid / System UUID / 设备SN / CPU / MAC 集 / 硬盘序列号集
+//! - **资产核对字段**（变化只记审计不动作）：品牌型号 / 设备形态 / 内存 /
+//!   显卡 / 硬盘容量 / 操作系统版本 / 系统安装时间
+//! - **软件辅助项**（永不参与认定）：显示器（读取不稳定，仅设备统计参考）
+//!
+//! 状态机（`device_hello`）：
+//! - MachineGuid 命中 = 正常（核对字段变化记审计，锚点变化置待核实）
+//! - MachineGuid 不中但锚点吻合 = 同机待核实（重装系统，权限不衰减）
+//! - 锚点大面积不吻合 = 新设备（pending，兜底权限）
+//! **异常不自动断权，处理权在 IT**：review 只是标记，confirmed 权限保持。
+
+/// 兜底设备 id（IdKind::Terminal = 0x0001 + time 位全 0），
+/// 与 PANGU（User:0）同构的系统内置记录，全库一条、不属任何人。
+pub const TERMINAL_FALLBACK_ID: i64 = 1i64 << 48; // 281474976710656
+
+/// 设备状态（terminals.status）
+pub const STATUS_BUILTIN: &str = "builtin"; // 兜底记录（Terminal:0）
+pub const STATUS_PENDING: &str = "pending"; // 新设备，兜底权限（同浏览器）
+pub const STATUS_CONFIRMED: &str = "confirmed"; // 已认定，可解锁离线
+
+// ============================================================
+// 指纹规范化
+// ============================================================
+
+/// GUID / UUID 规范化：小写去空格；占位值（全 0 / 全 F / 哨兵）一律视为空。
+///
+/// 采集端已把无效 UUID 归一为 nil；这里再兜底一次全 0 / 全 F / 哨兵形态，
+/// 防止旧客户端直接传字符串。大小写不敏感（Windows 注册表常见大写）。
+pub fn normalize_guid(s: &str) -> String {
+    let t = s.trim().to_lowercase();
+    if t.is_empty() {
+        return String::new();
+    }
+    let hex: String = t.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    if hex.len() != 32 {
+        return String::new(); // 非标准 UUID 形态，视为缺失
+    }
+    if hex.chars().all(|c| c == '0') || hex.chars().all(|c| c == 'f') {
+        return String::new();
+    }
+    if t == "03000200-0400-0500-0006-000700080009" {
+        return String::new(); // SMBIOS 哨兵值
+    }
+    t
+}
+
+/// 序列号规范化：大写去空格（MAC / 硬盘 SN / 设备SN 比对用）。
+pub fn normalize_serial(s: &str) -> String {
+    s.trim().to_uppercase()
+}
+
+/// MAC 列表规范化：统一 `AA-BB-CC-DD-EE-FF` 大写形态，排序去重，逗号连接。
+/// 客户端可能传 `:` 或 `-` 分隔、带大小写；不足/超过 6 字节的项丢弃。
+pub fn normalize_macs(items: &[String]) -> String {
+    let mut out: Vec<String> = items
+        .iter()
+        .filter_map(|s| {
+            let digits: Vec<char> = s
+                .chars()
+                .filter(|c| c.is_ascii_hexdigit())
+                .map(|c| c.to_ascii_uppercase())
+                .collect();
+            if digits.len() != 12 {
+                return None;
+            }
+            Some(format!(
+                "{}{}-{}{}-{}{}-{}{}-{}{}-{}{}",
+                digits[0], digits[1], digits[2], digits[3], digits[4], digits[5],
+                digits[6], digits[7], digits[8], digits[9], digits[10], digits[11]
+            ))
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out.join(",")
+}
+
+/// 序列号集合规范化：大写排序去重，逗号连接。
+pub fn normalize_serials(items: &[String]) -> String {
+    let mut out: Vec<String> = items
+        .iter()
+        .map(|s| normalize_serial(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    out.sort();
+    out.dedup();
+    out.join(",")
+}
+
+// ============================================================
+// 锚点比对
+// ============================================================
+
+/// 已入库（或新上报）的六条主锚点（已规范化）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Anchors {
+    pub machine_guid: String,
+    pub system_uuid: String,
+    pub device_sn: String,
+    pub cpu: String,
+    pub mac_set: String,
+    pub disk_serial_set: String,
+}
+
+impl Anchors {
+    /// 各字段先规范化再存入；集合字段按逗号拆分后逐项规范化。
+    pub fn new(
+        machine_guid: &str,
+        system_uuid: &str,
+        device_sn: &str,
+        cpu: &str,
+        mac_set: &str,
+        disk_serial_set: &str,
+    ) -> Self {
+        let list = |s: &str| -> Vec<String> {
+            s.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
+        };
+        Self {
+            machine_guid: normalize_guid(machine_guid),
+            system_uuid: normalize_guid(system_uuid),
+            device_sn: normalize_serial(device_sn),
+            cpu: cpu.trim().to_string(),
+            mac_set: normalize_macs(&list(mac_set)),
+            disk_serial_set: normalize_serials(&list(disk_serial_set)),
+        }
+    }
+
+    /// 除 MachineGuid 外的锚点是否非空可用（兜底判断质量用）
+    fn is_blank(s: &str) -> bool {
+        s.trim().is_empty()
+    }
+}
+
+/// 锚点差异清单：stored（库内）与 fp（本次上报）不一致的主锚点字段名。
+///
+/// `machine_guid` 只在重装路径比较（Known 路径 MachineGuid 必然相等）。
+pub fn anchor_changes(stored: &Anchors, fp: &Anchors) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if !Anchors::is_blank(&stored.system_uuid)
+        && !Anchors::is_blank(&fp.system_uuid)
+        && stored.system_uuid != fp.system_uuid
+    {
+        out.push("system_uuid");
+    }
+    if !Anchors::is_blank(&stored.device_sn)
+        && !Anchors::is_blank(&fp.device_sn)
+        && stored.device_sn != fp.device_sn
+    {
+        out.push("device_sn");
+    }
+    if !Anchors::is_blank(&stored.cpu) && !Anchors::is_blank(&fp.cpu) && stored.cpu != fp.cpu {
+        out.push("cpu");
+    }
+    if !Anchors::is_blank(&stored.mac_set)
+        && !Anchors::is_blank(&fp.mac_set)
+        && stored.mac_set != fp.mac_set
+    {
+        out.push("mac_set");
+    }
+    if !Anchors::is_blank(&stored.disk_serial_set)
+        && !Anchors::is_blank(&fp.disk_serial_set)
+        && stored.disk_serial_set != fp.disk_serial_set
+    {
+        out.push("disk_serial_set");
+    }
+    out
+}
+
+/// MachineGuid 之外：两份锚点是否「同一台机器」。
+///
+/// 规则（用户定调：锚点吻合 = 同机待核实，权限不衰减）：
+/// - **强匹配**：System UUID 相等 或 设备SN 相等（二者重装都不变）
+/// - **弱匹配**：CPU / MAC 集 / 硬盘序列号集中 ≥ 2 项吻合
+/// 空（未采集到）的项不参与比对，避免误判。
+pub fn anchors_likely_same(stored: &Anchors, fp: &Anchors) -> bool {
+    if !Anchors::is_blank(&stored.system_uuid)
+        && !Anchors::is_blank(&fp.system_uuid)
+        && stored.system_uuid == fp.system_uuid
+    {
+        return true;
+    }
+    if !Anchors::is_blank(&stored.device_sn)
+        && !Anchors::is_blank(&fp.device_sn)
+        && stored.device_sn == fp.device_sn
+    {
+        return true;
+    }
+    let mut weak = 0;
+    if !Anchors::is_blank(&stored.cpu)
+        && !Anchors::is_blank(&fp.cpu)
+        && stored.cpu == fp.cpu
+    {
+        weak += 1;
+    }
+    if !Anchors::is_blank(&stored.mac_set)
+        && !Anchors::is_blank(&fp.mac_set)
+        && stored.mac_set == fp.mac_set
+    {
+        weak += 1;
+    }
+    if !Anchors::is_blank(&stored.disk_serial_set)
+        && !Anchors::is_blank(&fp.disk_serial_set)
+        && stored.disk_serial_set == fp.disk_serial_set
+    {
+        weak += 1;
+    }
+    weak >= 2
+}
+
+// ============================================================
+// 测试
+// ============================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UUID_A: &str = "a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d";
+    const UUID_A_UP: &str = "A1B2C3D4-E5F6-4A5B-8C9D-0E1F2A3B4C5D";
+
+    #[test]
+    fn normalize_guid_rules() {
+        assert_eq!(normalize_guid(UUID_A_UP), UUID_A);
+        assert_eq!(normalize_guid(&format!("  {} ", UUID_A)), UUID_A);
+        assert_eq!(normalize_guid(""), ""); // 空 → 缺失（走兜底）
+        assert_eq!(normalize_guid("00000000-0000-0000-0000-000000000000"), "");
+        assert_eq!(normalize_guid("not-a-uuid"), "");
+        assert_eq!(normalize_guid("03000200-0400-0500-0006-000700080009"), "");
+    }
+
+    #[test]
+    fn normalize_macs_rules() {
+        assert_eq!(
+            normalize_macs(&["aa:bb:cc:dd:ee:ff".into(), "11-22-33-44-55-66".into()]),
+            "11-22-33-44-55-66,AA-BB-CC-DD-EE-FF"
+        );
+        // 重复去重
+        assert_eq!(
+            normalize_macs(&["AA-BB-CC-DD-EE-FF".into(), "aa:bb:cc:dd:ee:ff".into()]),
+            "AA-BB-CC-DD-EE-FF"
+        );
+        // 残缺项丢弃
+        assert_eq!(normalize_macs(&["AA-BB-CC".into()]), "");
+        assert_eq!(normalize_macs(&[]), "");
+    }
+
+    #[test]
+    fn normalize_serials_rules() {
+        assert_eq!(
+            normalize_serials(&[" s1n ".into(), "S2N".into(), "s1n".into()]),
+            "S1N,S2N"
+        );
+    }
+
+    #[test]
+    fn anchor_changes_detected() {
+        let stored = Anchors::new("g1", UUID_A, "SN1", "i5-5200U", "AA-BB-CC-DD-EE-FF", "DSK1");
+        let same = Anchors::new("g1", UUID_A_UP, "sn1", "i5-5200U", "aa:bb:cc:dd:ee:ff", "dsk1");
+        assert!(anchor_changes(&stored, &same).is_empty()); // 大小写差异不算变化
+
+        let diff = Anchors::new("g1", UUID_A, "SN9", "i7-12700K", "AA-BB-CC-DD-EE-FF", "DSK1");
+        assert_eq!(anchor_changes(&stored, &diff), vec!["device_sn", "cpu"]);
+    }
+
+    #[test]
+    fn anchors_likely_same_rules() {
+        // 强匹配：System UUID 相等
+        let s = Anchors::new("g1", UUID_A, "SN1", "cpuA", "AA-BB-CC-DD-EE-FF", "D1");
+        let f = Anchors::new("g2", UUID_A, "SN2", "cpuB", "11-22-33-44-55-66", "D2");
+        assert!(anchors_likely_same(&s, &f));
+
+        // 强匹配：设备SN 相等
+        let f = Anchors::new("g2", "", "sn1", "cpuB", "11-22-33-44-55-66", "D2");
+        assert!(anchors_likely_same(&s, &f));
+
+        // 弱匹配：cpu + mac 两项吻合
+        let f = Anchors::new("g2", "", "SN2", "cpuA", "aa:bb:cc:dd:ee:ff", "D2");
+        assert!(anchors_likely_same(&s, &f));
+
+        // 单项弱匹配不足
+        let f = Anchors::new("g2", "", "SN2", "cpuA", "11-22-33-44-55-66", "D2");
+        assert!(!anchors_likely_same(&s, &f));
+
+        // 全空锚点不误判
+        let blank = Anchors::default();
+        assert!(!anchors_likely_same(&s, &blank));
+        assert!(!anchors_likely_same(&blank, &blank));
+    }
+
+    #[test]
+    fn fallback_id_encoding() {
+        // Terminal:0 = kind 0x0001 + time 0
+        use crate::model::{Id, IdKind};
+        use crate::util::to_wire;
+        let raw = 1i64 << 48;
+        let id = Id::<0>::from_raw(raw);
+        assert_eq!(id.kind(), Some(IdKind::Terminal));
+        assert_eq!(id.time_bits(), 0);
+        assert_eq!(to_wire(raw), "281474976710656");
+    }
+}

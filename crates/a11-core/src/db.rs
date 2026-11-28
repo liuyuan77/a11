@@ -58,7 +58,33 @@ const SCHEMA: &str = "PRAGMA journal_mode=WAL;
              message_id INTEGER NOT NULL,
              PRIMARY KEY (user_id, message_id)
          );
-         CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conv_id, created_at);";
+         CREATE TABLE IF NOT EXISTS terminals (
+             id INTEGER PRIMARY KEY,
+             -- 主锚点（认定依据，见 device.rs）：MachineGuid / System UUID / SN / CPU / MAC 集 / 硬盘序列号集
+             machine_guid TEXT NOT NULL DEFAULT '',
+             system_uuid TEXT NOT NULL DEFAULT '',
+             device_sn TEXT NOT NULL DEFAULT '',
+             cpu TEXT NOT NULL DEFAULT '',
+             mac_set TEXT NOT NULL DEFAULT '',
+             disk_serial_set TEXT NOT NULL DEFAULT '',
+             -- 资产核对字段（变化只记审计不动作）
+             brand_model TEXT NOT NULL DEFAULT '',
+             device_kind TEXT NOT NULL DEFAULT '',
+             memory TEXT NOT NULL DEFAULT '',
+             gpu TEXT NOT NULL DEFAULT '',
+             disk_capacity TEXT NOT NULL DEFAULT '',
+             os_version TEXT NOT NULL DEFAULT '',
+             os_install_time TEXT NOT NULL DEFAULT '',
+             -- 软件辅助项（显示器读取不稳定，仅设备统计参考，永不参与认定）
+             monitors TEXT NOT NULL DEFAULT '',
+             status TEXT NOT NULL DEFAULT 'pending',  -- builtin / pending / confirmed
+             review INTEGER NOT NULL DEFAULT 0,       -- 1 = 同机待核实（重装/锚点变化），权限不衰减
+             first_seen TEXT NOT NULL DEFAULT '',
+             last_hello TEXT NOT NULL DEFAULT '',
+             audit TEXT NOT NULL DEFAULT '[]'         -- JSON 数组：差异与事件记录（IT 核实依据）
+         );
+         CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conv_id, created_at);
+         CREATE INDEX IF NOT EXISTS idx_terminals_guid ON terminals(machine_guid) WHERE machine_guid<>'';";
 
 /// 旧版本使用 uuid TEXT id；检测到大版本变更时把历史数据重映射为 i64 Id。
 fn migrate_legacy(conn: &Connection, ids: &mut BeijingTimeId) -> Result<()> {
@@ -256,6 +282,15 @@ pub fn init_db_at(db_path: &str, ids: &mut BeijingTimeId) -> Result<Connection> 
         )?;
         println!("[初始化] 已注入创世账号 PANGU（id=0，创世期拥有者，需首次改密）");
     }
+
+    // 兜底设备 Terminal:0（与 PANGU 同构的系统内置记录，全库一条、不属任何人）：
+    // 浏览器与未确认设备的 device_id 都用它，不采指纹（用户 2026-11-28 定调）。
+    conn.execute(
+        "INSERT OR IGNORE INTO terminals (id, machine_guid, status, first_seen) \
+         VALUES (?1, '', 'builtin', ?2)",
+        params![crate::device::TERMINAL_FALLBACK_ID, now()],
+    )?;
+
     Ok(conn)
 }
 
