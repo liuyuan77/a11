@@ -315,7 +315,7 @@ const Workbench = {
            ${items.map(it => `<tr><td>${esc(it.name || '—')}</td><td>${esc(this.groupNumber(it.id))}</td><td>${esc(it.card)}</td></tr>`).join('')}
            </tbody></table>
            <p class="cc-note">共 ${items.length} 条 · 仅限管理员 / 人事查阅，每次查阅均写入审计日志</p>`
-        : '<p class="cc-note">库中暂无身份证记录（由盘古导入花名册时写入）</p>';
+        : '<p class="cc-note">库中暂无身份证记录（由 pangu 导入花名册时写入）</p>';
     } catch (e) {
       $('idcard-body').innerHTML = `<p class="cc-note">${esc(String(e))}</p>`;
     }

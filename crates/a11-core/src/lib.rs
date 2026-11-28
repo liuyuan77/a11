@@ -24,5 +24,5 @@ pub use model::time;
 // 兼容旧协议路径：既有 a11::protocol::X 引用继续可用
 pub use model as protocol;
 
-// 依赖重导出：下游（盘古等）直接用 a11::rusqlite，避免版本漂移
+// 依赖重导出：下游（pangu 等）直接用 a11::rusqlite，避免版本漂移
 pub use rusqlite;

@@ -1,4 +1,4 @@
-//! 女娲（nvwa）：a11 的本地桌面套壳。
+//! nvwa：a11 的本地桌面套壳。
 //!
 //! # 定位
 //!
@@ -13,7 +13,7 @@
 //!   Secure）由 WebView2 管理，语义与普通浏览器一致；
 //! - 自签证书（内网 HTTPS）可在设置中开启「信任自签证书」，
 //!   通过 WebView2 启动参数 `--ignore-certificate-errors` 放行；
-//! - 设置窗口是女娲唯一的本地页面（dist/），其余全部来自服务器。
+//! - 设置窗口是 nvwa 唯一的本地页面（dist/），其余全部来自服务器。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -104,7 +104,7 @@ fn open_main(app: &AppHandle) -> Result<(), String> {
     let url = Url::parse(&s.server_url)
         .map_err(|e| format!("设置的地址无效（{}）：{e}", s.server_url))?;
     let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-        .title("女娲 · A11 综合通讯平台")
+        .title("nvwa · A11 综合通讯平台")
         .inner_size(1180.0, 780.0)
         .min_inner_size(900.0, 600.0);
     if s.trust_self_signed {
@@ -117,7 +117,7 @@ fn open_main(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// 打开（或聚焦）设置窗口：女娲唯一的本地页面。
+/// 打开（或聚焦）设置窗口：nvwa 唯一的本地页面。
 fn open_settings_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("settings") {
         let _ = w.show();
@@ -125,7 +125,7 @@ fn open_settings_window(app: &AppHandle) {
         return;
     }
     let _ = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))
-        .title("女娲 · 服务器设置")
+        .title("nvwa · 服务器设置")
         .inner_size(440.0, 320.0)
         .resizable(false)
         .build();
@@ -192,26 +192,26 @@ fn main() {
             if settings.server_url.is_empty() {
                 open_settings_window(app.handle());
             } else if let Err(e) = open_main(app.handle()) {
-                eprintln!("[女娲] 打开主窗口失败：{e}");
+                eprintln!("[nvwa] 打开主窗口失败：{e}");
                 open_settings_window(app.handle());
             }
 
             // 托盘：随时改服务器地址 / 重新打开 / 退出
             let open_item =
-                MenuItem::with_id(app, "open-main", "打开女娲", true, None::<&str>)?;
+                MenuItem::with_id(app, "open-main", "打开 nvwa", true, None::<&str>)?;
             let settings_item =
                 MenuItem::with_id(app, "open-settings", "服务器设置…", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open_item, &settings_item, &quit_item])?;
             TrayIconBuilder::with_id("nvwa-tray")
                 .icon(solid_icon())
-                .tooltip("女娲 · A11")
+                .tooltip("nvwa · A11")
                 .menu(&menu)
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open-main" => {
                         if let Err(e) = open_main(app) {
-                            eprintln!("[女娲] {e}");
+                            eprintln!("[nvwa] {e}");
                         }
                     }
                     "open-settings" => open_settings_window(app),
@@ -223,5 +223,5 @@ fn main() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("女娲启动失败");
+        .expect("nvwa 启动失败");
 }

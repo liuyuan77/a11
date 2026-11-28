@@ -2,7 +2,7 @@
 name = "nvwa"
 version.workspace = true
 edition.workspace = true
-description = "女娲：本地桌面套壳（WebView 直连服务器，前端完全复用）"
+description = "nvwa：本地桌面套壳（WebView 直连服务器，前端完全复用）"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

@@ -1,7 +1,7 @@
 //! 管理：改角色、身份证查阅（人事资源）。
 //!
-//! 花名册导入已从服务端剥离：解析与校验在鸿蒙（a11-core::roster），
-//! 入库走「盘古」本地初始化工具，server 不再依赖 xlsx 解析。
+//! 花名册导入已从服务端剥离：解析与校验在 hongmeng（a11-core::roster），
+//! 入库走 pangu 本地初始化工具，server 不再依赖 xlsx 解析。
 
 use anyhow::{anyhow, Result};
 use rusqlite::params;

@@ -1,4 +1,4 @@
-/* 女娲 · 设置页脚本：读写本地设置并打开主窗口（服务器前端） */
+/* nvwa · 设置页脚本：读写本地设置并打开主窗口（服务器前端） */
 const { invoke } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
 

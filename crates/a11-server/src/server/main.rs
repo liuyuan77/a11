@@ -9,8 +9,8 @@
 //!   响应为 `{"ok":true,"responses":[ServerMsg...]}` 或 `{"ok":false,"error":"..."}`
 //! - `GET /api/events` —— 事件轮询：返回该会话积压的 `[ServerMsg...]`
 //!
-//! 花名册导入不在服务端：解析校验在鸿蒙（a11-core::roster），入库走
-//! 「盘古」本地初始化工具（crates/pangu）。
+//! 花名册导入不在服务端：解析校验在 hongmeng（a11-core::roster），入库走
+//! pangu 本地初始化工具（crates/pangu）。
 //!
 //! # 文件分工（按阅读次序）
 //!

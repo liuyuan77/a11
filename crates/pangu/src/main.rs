@@ -1,4 +1,4 @@
-//! 盘古开天：a11 数据库本地初始化工具（egui GUI）。
+//! pangu：a11 数据库本地初始化工具（egui GUI）。
 //!
 //! 流程（宁少勿错，与网页版导入同一套规则）：
 //!
@@ -25,7 +25,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([960.0, 680.0])
-            .with_title("盘古 · a11 数据库初始化"),
+            .with_title("pangu · a11 数据库初始化"),
         ..Default::default()
     };
     eframe::run_native("pangu", options, Box::new(|cc| {
@@ -289,7 +289,7 @@ impl eframe::App for PanguApp {
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.heading("盘古 · a11 数据库初始化");
+                ui.heading("pangu · a11 数据库初始化");
                 ui.separator();
                 ui.label("选花名册 → 预览 → 选库位置 → 开天");
             });

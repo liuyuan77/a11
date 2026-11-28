@@ -124,7 +124,7 @@ pub enum ClientMsg {
     ImportUsers {
         users: Vec<ImportUser>,
     },
-    /// 设备握手（女娲 Rust 直连，设备线①）：上报资产指纹，服务端跑认定状态机。
+    /// 设备握手（nvwa Rust 直连，设备线①）：上报资产指纹，服务端跑认定状态机。
     /// 免登录、免 Cookie；machine_guid 为空或 nil 时回落兜底设备 Terminal:0。
     /// 锚点：machine_guid / system_uuid / device_sn / cpu / macs / disk_serials；
     /// 核对字段与显示器（monitors）只记审计与统计，不参与认定（用户 2026-11-28 定调）。

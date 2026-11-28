@@ -57,7 +57,7 @@ pub(crate) fn handle_msg(
             api_chat::pull_blocks(state, session, &since, limit)
         }
 
-        // 设备线：女娲直连握手（免登录，认定状态机）
+        // 设备线：nvwa 直连握手（免登录，认定状态机）
         ClientMsg::DeviceHello { .. } => api_device::device_hello(state, &msg, peer_ip),
 
         // 管理
@@ -66,9 +66,9 @@ pub(crate) fn handle_msg(
         }
         // 身份证查阅：仅 admin / hr（敏感数据独立资源，查阅写审计）
         ClientMsg::IdCardQuery {} => api_admin::idcard_query(state, session),
-        // 花名册导入已剥离到「盘古」本地初始化工具（宁少勿错的校验在那边做）
+        // 花名册导入已剥离到 pangu 本地初始化工具（宁少勿错的校验在那边做）
         ClientMsg::ImportUsers { .. } => {
-            Err(anyhow::anyhow!("用户导入入口已关闭，请使用盘古初始化工具建库导入"))
+            Err(anyhow::anyhow!("用户导入入口已关闭，请使用 pangu 初始化工具建库导入"))
         }
     }
 }

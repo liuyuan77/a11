@@ -221,7 +221,7 @@ pub fn init_db(ids: &mut BeijingTimeId) -> Result<Connection> {
 }
 
 /// 按指定路径打开/新建数据库：迁移旧库、建表、补列、注入创世种子。
-/// 盘古（初始化工具）用这个入口让用户自选保存位置。
+/// pangu（初始化工具）用这个入口让用户自选保存位置。
 pub fn init_db_at(db_path: &str, ids: &mut BeijingTimeId) -> Result<Connection> {
     if !std::path::Path::new(db_path).exists() {
         println!("[初始化] 数据库不存在，新建 {db_path}");
