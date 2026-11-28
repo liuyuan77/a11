@@ -190,6 +190,20 @@ fn logout_via_main(app: &AppHandle) {
     }
 }
 
+/// 关闭某个窗口时是否应真正退出进程（可单测的纯判定）。
+///
+/// - `main`：主窗口关闭一律退出，避免登录后只隐藏成「幽灵进程」；
+/// - `settings`：仅当没有主窗口（首次配置 / 未连接）时退出；
+///   否则只是保存设置后关闭设置窗，放行；
+/// - 其它窗口：放行。
+fn should_exit_on_close(label: &str, main_exists: bool) -> bool {
+    match label {
+        "main" => true,
+        "settings" => !main_exists,
+        _ => false,
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -204,12 +218,8 @@ fn main() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle();
-                let should_exit = match window.label() {
-                    "main" => true,
-                    "settings" => app.get_webview_window("main").is_none(),
-                    _ => false,
-                };
-                if should_exit {
+                let main_exists = app.get_webview_window("main").is_some();
+                if should_exit_on_close(window.label(), main_exists) {
                     api.prevent_close();
                     app.exit(0);
                 }
@@ -260,4 +270,35 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("nvwa 启动失败");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_exit_on_close;
+
+    /// 退出案例 1：主窗口点 X 必须退出（无论主窗口对象是否仍在枚举里）。
+    #[test]
+    fn close_main_always_exits() {
+        assert!(should_exit_on_close("main", true));
+        assert!(should_exit_on_close("main", false));
+    }
+
+    /// 退出案例 2：设置窗 + 主窗口存在 → 放行（保存设置后关设置窗是正常操作，不能误杀）。
+    #[test]
+    fn close_settings_with_main_keeps_running() {
+        assert!(!should_exit_on_close("settings", true));
+    }
+
+    /// 退出案例 3：设置窗 + 无主窗口（首次配置 / 未连接）→ 退出。
+    #[test]
+    fn close_settings_without_main_exits() {
+        assert!(should_exit_on_close("settings", false));
+    }
+
+    /// 退出案例 4：未知窗口放行，不误伤。
+    #[test]
+    fn close_unknown_label_keeps_running() {
+        assert!(!should_exit_on_close("other", true));
+        assert!(!should_exit_on_close("other", false));
+    }
 }
