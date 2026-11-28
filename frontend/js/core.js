@@ -135,7 +135,6 @@ const S = {
   tool: 'chat',
   unread: {},
   // 来自 Ready 的登录引导状态：mustChangePwd 未清前不得进入主界面
-  needsEnroll: false,
   mustChangePwd: false
 };
 
@@ -155,9 +154,8 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({
 
 const userById = id => S.users.find(u => u.id === id);
 
-/** 企业通讯录展示名：优先真实姓名，旧数据 / 注册用户回退登录名。
-    username 是手机号等登录名，不应直接显示在界面上。 */
-const displayName = u => (u && (u.name || u.username)) || '?';
+/** 企业通讯录展示名：真实姓名（登录只用工号，不再有登录名字段） */
+const displayName = u => (u && u.name) || '?';
 
 const convName = c => {
   if (c.name) return c.name;

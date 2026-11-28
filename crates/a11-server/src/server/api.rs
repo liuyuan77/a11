@@ -14,7 +14,7 @@ use crate::api_admin;
 use crate::api_device;
 use crate::api_auth;
 use crate::api_chat;
-use crate::db::{must_change_pwd, PANGU_USERNAME};
+use crate::db::must_change_pwd;
 use crate::query::{conversations_snapshot, users_snapshot};
 use crate::state::{AppState, Session};
 use crate::util::to_raw;
@@ -29,11 +29,8 @@ pub(crate) fn handle_msg(
 ) -> Result<Vec<ServerMsg>> {
     match msg {
         // 账号
-        ClientMsg::Register { username, password } => {
-            api_auth::register(state, &username, &password)
-        }
-        ClientMsg::Login { username, password } => {
-            api_auth::login(state, token, session, &username, &password, peer_ip)
+        ClientMsg::Login { id, password } => {
+            api_auth::login(state, token, session, &id, &password, peer_ip)
         }
         ClientMsg::Logout => api_auth::logout(state, token, session),
         ClientMsg::Resume => resume(state, session),
@@ -77,7 +74,7 @@ pub(crate) fn handle_msg(
 
 /// 页面刷新后的会话恢复：凭 Cookie 对应的会话判断登录态。
 ///
-/// 已登录 → 重新下发一份与登录时相同的 Ready（用户/会话快照 + 创世引导标志），
+/// 已登录 → 重新下发一份与登录时相同的 Ready（用户/会话快照 + 改密标志），
 /// 前端据此恢复工作台；未登录 → 返回错误，前端静默停留在登录页。
 /// 这里不重新绑定会话、不清除失败计数、也不写登录审计，纯读操作。
 fn resume(state: &AppState, session: &Arc<Session>) -> Result<Vec<ServerMsg>> {
@@ -92,8 +89,6 @@ fn resume(state: &AppState, session: &Arc<Session>) -> Result<Vec<ServerMsg>> {
         .ok_or_else(|| anyhow!("登录用户已不存在，请重新登录"))?;
     let conversations = conversations_snapshot(state, &uid)?;
 
-    // 与 login 保持同一判定：创世账号且库中仍只有 PANGU 一人时进入单人录入引导。
-    let needs_enroll = me.username == PANGU_USERNAME && users.len() < 2;
     let must_change = {
         let raw = to_raw(&uid)?;
         let db = state.db.lock().unwrap();
@@ -104,7 +99,6 @@ fn resume(state: &AppState, session: &Arc<Session>) -> Result<Vec<ServerMsg>> {
         me,
         users,
         conversations,
-        needs_enroll,
         must_change_password: must_change,
     }])
 }

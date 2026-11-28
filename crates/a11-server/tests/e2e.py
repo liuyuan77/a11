@@ -7,7 +7,7 @@
 
 服务端为纯 HTTP：静态网页 + /api/cmd（命令）+ /api/events（事件轮询），
 本测试用 urllib + Cookie 模拟浏览器会话，覆盖：
-注册、登录、角色权限、私聊复用、群聊、消息收发、离线缓存补发、
+单人录入、登录、角色权限、私聊复用、群聊、消息收发、离线缓存补发、
 历史分页、增量 Block 同步、静态网页服务。
 """
 import http.cookiejar
@@ -90,9 +90,9 @@ class Client:
             f"[{self.name}] 等待事件 {evt} 超时; pending={[m.get('evt') for m in self.pending]}")
 
 
-def login_resp(client, username, password):
+def login_resp(client, uid, password):
     """登录并把 ready 响应返回（响应里直接带离线消息与补发标记）。"""
-    responses = client.call("login", username=username, password=password)
+    responses = client.call("login", id=uid, password=password)
     for m in responses:
         if m.get("evt") == "ready":
             return m
@@ -110,34 +110,41 @@ def main():
     admin, alice, bob, carol = (Client("admin"), Client("alice" + SUF),
                                 Client("bob" + SUF), Client("carol" + SUF))
 
-    # ---------- 1) 注册 ----------
-    for c, u in ((alice, "alice" + SUF), (bob, "bob" + SUF), (carol, "carol" + SUF)):
-        resps = c.call("register", username=u, password="password1")
-        assert any(m["evt"] == "ok" for m in resps), f"{u} 注册响应异常"
-    dup = admin.call_err("register", username="alice" + SUF, password="password1")
-    assert "已存在" in dup, f"重复注册应报已存在: {dup}"
-    short = admin.call_err("register", username="dave", password="123")
-    assert "6 位" in short, f"短密码应被拒绝: {short}"
-    reserved = admin.call_err("register", username="PANGU", password="password1")
-    assert "保留" in reserved, f"PANGU 保留名应被拒绝: {reserved}"
-    reserved2 = admin.call_err("register", username="pangu", password="password1")
-    assert "保留" in reserved2, f"pangu 大小写变体应被拒绝: {reserved2}"
-    print("[1] 注册与校验通过（含 PANGU 保留名拒绝）")
+    # ---------- 1) admin 登录 + 单人录入三人（注册命令已删除，登录只用工号） ----------
+    # 独立临时库由调用方保证干净（见 README）；PANGU 首登需改密。
+    admin_ready = login_resp(admin, "0", "admin123")
+    if admin_ready.get("must_change_password"):
+        admin.call("change_password", old_password="admin123", new_password="e2e_admin_pwd")
+        admin_ready = admin.call("resume")[0]
+    assert admin_ready["me"]["role"] == "admin"
+
+    # 每个测试用户用唯一手机号 / 邮箱 / 身份证，保证可在同一库重复执行
+    def enroll(name, phone_tail, email_local, idcard):
+        r = admin.call("create_user", name=name, dept="测试部",
+                       phone=phone_tail, email=email_local + "@edri.cn", id_card=idcard)
+        created = next(m for m in r if m["evt"] == "user_created")
+        return created["user"]["id"], created["initial_password"]
+
+    # 身份证校验码须合法：用固定合法尾号 + 不同顺序码
+    alice_uid, alice_pwd = enroll("爱丽丝" + SUF, "13800000001", "alice" + SUF, "110101199003076632")
+    bob_uid, bob_pwd = enroll("鲍勃" + SUF, "13800000002", "bob" + SUF, "110101199003076640")
+    carol_uid, carol_pwd = enroll("卡罗尔" + SUF, "13800000003", "carol" + SUF, "110101199003076659")
+    print("[1] admin 登录 + 单人录入三人通过")
 
     # ---------- 2) 登录 ----------
-    ready = login_resp(alice, "alice" + SUF, "password1")
-    assert ready["me"]["username"] == "alice" + SUF and ready["me"]["role"] == "user"
-    bad = alice.api("login", username="alice" + SUF, password="wrong-password")
+    ready = login_resp(alice, alice_uid, alice_pwd)
+    assert ready["me"]["name"] == "爱丽丝" + SUF and ready["me"]["role"] == "user"
+    bad = alice.api("login", id=alice_uid, password="wrong-password")
     assert not bad["ok"] and "错误" in bad.get("error", "")
-    login_resp(bob, "bob" + SUF, "password1")
-    login_resp(carol, "carol" + SUF, "password1")
-    admin_ready = login_resp(admin, "PANGU","admin123")
+    login_resp(bob, bob_uid, bob_pwd)
+    login_resp(carol, carol_uid, carol_pwd)
+    admin_ready = login_resp(admin, "0", "e2e_admin_pwd")
     assert admin_ready["me"]["role"] == "admin"
-    print("[2] 登录与错误密码拒绝通过")
+    print("[2] 工号登录与错误密码拒绝通过")
 
     # ---------- 3) 权限：普通用户建群被拒 ----------
-    users = {u["username"]: u for u in admin_ready["users"]}
-    ua, ub, uc = users["alice" + SUF], users["bob" + SUF], users["carol" + SUF]
+    users = {u["name"]: u for u in admin_ready["users"]}
+    ua, ub, uc = (users["爱丽丝" + SUF], users["鲍勃" + SUF], users["卡罗尔" + SUF])
     err = carol.call_err("create_conversation", name="团建",
                          member_ids=[ua["id"], ub["id"]])
     assert "仅管理员" in err, f"普通用户建群应被拒: {err}"
@@ -180,7 +187,7 @@ def main():
     for text in ("离线一", "离线二"):
         alice.call("send_message", conv_id=pc["id"], content=text)
     time.sleep(0.3)
-    responses = carol.api("login", username="carol" + SUF, password="password1")
+    responses = carol.api("login", id=carol_uid, password=carol_pwd)
     assert responses["ok"], f"carol 再登录失败: {responses.get('error')}"
     resps = responses["responses"]
     offline_msgs = [m["message"] for m in resps if m.get("evt") == "message"]
@@ -201,9 +208,9 @@ def main():
             evt = carol.expect("users")
         except AssertionError as e:
             raise AssertionError(
-                f"角色广播未生效; 已消费={[next((u['role'] for u in m.get('users',[]) if u['username'] == 'carol' + SUF), '-') for m in consumed]} | {e}")
+                f"角色广播未生效; 已消费={[next((u['role'] for u in m.get('users',[]) if u['name'] == '卡罗尔' + SUF), '-') for m in consumed]} | {e}")
         consumed.append(evt)
-        if next(u for u in evt["users"] if u["username"] == "carol" + SUF)["role"] == "admin":
+        if next(u for u in evt["users"] if u["name"] == "卡罗尔" + SUF)["role"] == "admin":
             break
         assert time.time() < deadline, f"角色广播未生效; 已消费={consumed}"
     forbidden = alice.call_err("set_role", user_id=ub["id"], role="admin")

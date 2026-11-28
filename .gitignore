@@ -33,3 +33,6 @@ __pycache__/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# WorkBuddy 会话内部数据
+.workbuddy/

@@ -93,19 +93,13 @@ pub fn validate_row(
     Ok((phone, email, card))
 }
 
-/// 由录入字段推导登录名与初始密码（登录名仅作兼容展示，真正标识用户的是工号 id）
+/// 由录入字段推导初始密码（登录只用工号 id，不再生成登录名）
 ///
-/// - 登录名：手机号（11 位纯数字）优先，否则用姓名
 /// - 初始密码：有效身份证后 6 位优先，否则手机号后 6 位
 /// - 提示串用于界面展示（如「缺身份证」），不阻塞录入
-pub fn build_account(name: &str, phone: &str, id_card: &str) -> (String, String, String) {
+pub fn build_account(_name: &str, phone: &str, id_card: &str) -> (String, String) {
     let digits = clean_phone(phone);
     let digits = if phone_ok(&digits) { digits } else { String::new() };
-    let username = if !digits.is_empty() {
-        digits.clone()
-    } else {
-        name.trim().replace(' ', "")
-    };
 
     let card = valid_card(id_card);
     let password = if let Some(c) = &card {
@@ -116,16 +110,14 @@ pub fn build_account(name: &str, phone: &str, id_card: &str) -> (String, String,
         String::new()
     };
 
-    let warning = if username.is_empty() {
-        "缺少姓名与手机号".to_string()
-    } else if password.is_empty() {
+    let warning = if password.is_empty() {
         "缺少有效身份证或手机号，无法生成初始密码".to_string()
     } else if card.is_none() {
-        "缺身份证，只能用手机号 / 企业邮箱登录（兼容展示）".to_string()
+        "缺身份证，只能用手机号后 6 位作初始密码".to_string()
     } else {
         String::new()
     };
-    (username, password, warning)
+    (password, warning)
 }
 
 #[cfg(test)]
@@ -156,12 +148,10 @@ mod tests {
 
     #[test]
     fn account_from_card_and_phone() {
-        let (u, p, w) = build_account("张三", "13800000001", "110101199003076632");
-        assert_eq!(u, "13800000001");
+        let (p, w) = build_account("张三", "13800000001", "110101199003076632");
         assert_eq!(p, "076632");
         assert!(w.is_empty());
-        let (u, p, w) = build_account("李四", "13900000002", "");
-        assert_eq!(u, "13900000002");
+        let (p, w) = build_account("李四", "13900000002", "");
         assert_eq!(p, "000002");
         assert!(w.contains("缺身份证"));
     }

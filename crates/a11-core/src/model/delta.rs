@@ -8,24 +8,17 @@ use serde::{Deserialize, Serialize};
 
 use super::entities::{Message, ServerConversation, WireBlock};
 
-/// 线上用户视图（保留 username / role / online 以兼容前端登录与权限展示）。
+/// 线上用户视图：登录只用工号 id，界面一律用 `name` 展示。
 ///
-/// `name` / `dept` / `phone` 是企业通讯录字段（花名册导入时写入）：
-/// - `username` 是登录名（手机号优先），**不是展示名**；界面一律用 `name` 展示。
-/// - `dept` 是多级部门路径，用 " / " 分隔，如「设计部 / 设计一所 / 结构组」。
-/// 企业通讯录字段带 serde default，兼容旧库 / 旧客户端的空缺。
+/// `name` / `dept` / `phone` / `email` 是企业通讯录字段（人事库同步 / 项目录入）。
+/// `dept` 是多级部门路径，用 " / " 分隔，如「设计部 / 设计一所 / 结构组」。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserView {
     pub id: String,
-    pub username: String,
-    #[serde(default)]
     pub name: String,
-    #[serde(default)]
     pub dept: String,
-    #[serde(default)]
     pub phone: String,
-    /// 企业邮箱完整地址（花名册 K 列，如 wanglei2@edri.cn），也是四类登录标识之一
-    #[serde(default)]
+    /// 企业邮箱完整地址（花名册 K 列，如 wanglei2@edri.cn）
     pub email: String,
     pub role: String,
     pub online: bool,
@@ -49,8 +42,6 @@ pub struct ImportUser {
     /// 花名册 K 列：企业邮箱完整地址（服务端按规则规范化后入库）
     #[serde(default)]
     pub email: String,
-    /// 推导出的登录名（仅作兼容展示，真正标识用户的是工号 id）
-    pub username: String,
     /// 推导出的初始密码
     pub password: String,
     /// 解析警告（为空表示可正常导入）
@@ -74,12 +65,9 @@ pub struct ImportSkipped {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum ClientMsg {
-    Register {
-        username: String,
-        password: String,
-    },
+    /// 工号登录：id 为工号十进制串
     Login {
-        username: String,
+        id: String,
         password: String,
     },
     Logout,
@@ -167,15 +155,12 @@ pub enum ClientMsg {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "evt", rename_all = "snake_case")]
 pub enum ServerMsg {
-    /// 登录/注册成功，携带初始快照
+    /// 登录成功，携带初始快照
     Ready {
         me: UserView,
         users: Vec<UserView>,
         conversations: Vec<ServerConversation>,
-        /// PANGU 登录且服务端仅 PANGU 一个用户时为 true：网页跳转单人信息录入界面
-        #[serde(default)]
-        needs_enroll: bool,
-        /// 首次登录必须改密（创世账号初始密码公开）：前端应弹出不可跳过的改密框
+        /// 首次登录必须改密（所有账号初始密码均可推导）：前端弹出不可跳过的改密框
         #[serde(default)]
         must_change_password: bool,
     },

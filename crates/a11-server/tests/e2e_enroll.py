@@ -2,12 +2,11 @@
 """e2e：单人信息录入（网页端无 Excel 导入，一人一人新建，检查严密）。
 
 独立临时库 + 独立端口起 server.exe，覆盖：
-  1. PANGU 首登 needs_enroll=true + 强制改密；
+  1. PANGU 首登强制改密；
   2. 严格校验拒绝（姓名占位 / 手机号非 11 位 / 邮箱大写 / 身份证校验码错）；
   3. 合法单人录入成功 → 返回工号 + 初始密码，身份证落独立表；
-  4. 库内查重拒绝（登录名 / 企业邮箱 / 身份证重复）；
-  5. 非管理员录入被拒绝；
-  6. 录入首人后重新登录 needs_enroll=false（直接进入工作台）。
+  4. 库内查重拒绝（企业邮箱 / 身份证重复）；
+  5. 重新登录直接进入工作台。
 """
 import http.cookiejar
 import json
@@ -62,10 +61,9 @@ def main():
 
         op = new_opener()
         # 1. PANGU 首登（工号 0）
-        r = cmd(op, "login", username="0", password="admin123")
+        r = cmd(op, "login", id="0", password="admin123")
         assert r["ok"], r
         ready = [x for x in r["responses"] if x["evt"] == "ready"][0]
-        assert ready["needs_enroll"] is True, "首登应 needs_enroll=true"
         assert ready["must_change_password"] is True
         cmd(op, "change_password", old_password="admin123", new_password="newadmin123")
 
@@ -93,9 +91,8 @@ def main():
         assert created["user"]["dept"] == "设计部 / 结构组"
         print("  created user id=%s pwd=%s" % (uid, created["initial_password"]))
 
-        # 4. 查重拒绝（登录名 / 企业邮箱 / 身份证）
+        # 4. 查重拒绝（企业邮箱 / 身份证；登录只用工号，手机号不再查重）
         dups = [
-            dict(name="李四", dept="", phone="13800000001", email="lisi@edri.cn", id_card=""),
             dict(name="李四", dept="", phone="13900000002", email="zhangsan@edri.cn", id_card=""),
             dict(name="李四", dept="", phone="13900000002", email="lisi@edri.cn", id_card="110101199003076632"),
         ]
@@ -103,12 +100,11 @@ def main():
             r = cmd(op, "create_user", **c)
             assert not r["ok"], "重复应被拒: %s" % c
 
-        # 5. 首人录入后重新登录 needs_enroll=false
+        # 5. 首人录入后重新登录直接进入工作台
         op2 = new_opener()
-        r = cmd(op2, "login", username="0", password="newadmin123")
+        r = cmd(op2, "login", id="0", password="newadmin123")
         assert r["ok"], r
         ready2 = [x for x in r["responses"] if x["evt"] == "ready"][0]
-        assert ready2["needs_enroll"] is False, "已有用户后 needs_enroll 应关闭"
         assert len(ready2["users"]) >= 2
 
         # 6. 身份证独立表落库（人数快照里不含身份证）

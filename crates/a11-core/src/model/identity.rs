@@ -327,64 +327,6 @@ pub fn normalize_enterprise_email(s: &str) -> Option<String> {
 }
 
 // ============================================================
-// 登录标识分类
-// ============================================================
-
-/// 四类登录标识
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LoginKind {
-    /// 姓名：汉字（可能后带字母或数值）；或外国人姓名（首字母大写的字母）
-    Name,
-    /// 企业邮箱：完整地址 `xxx@edri.cn`（小写）
-    Email,
-    /// 手机号：11 位全数字
-    Phone,
-    /// 身份证号：18 位，前 17 位数字，末位数字或 X
-    IdCard,
-}
-
-impl LoginKind {
-    pub const fn label(self) -> &'static str {
-        match self {
-            LoginKind::Name => "姓名",
-            LoginKind::Email => "企业邮箱",
-            LoginKind::Phone => "手机号",
-            LoginKind::IdCard => "身份证号",
-        }
-    }
-}
-
-/// 按形态判别登录标识类型。
-///
-/// 判别顺序：企业邮箱(含 `@`) → 身份证号(18) → 手机号(11) → 姓名(含非 ASCII / 大写字母开头) → 其他小写串。
-/// 含 `@` 优先，避免大写开头的地址被误判成外国人姓名。
-/// 保留名 `PANGU` 会被判为「姓名」，服务端另有 username 精确匹配兜底。
-pub fn classify_login(s: &str) -> LoginKind {
-    let t = s.trim();
-    let b = t.as_bytes();
-
-    if t.contains('@') {
-        return LoginKind::Email;
-    }
-    if b.len() == 18
-        && b[..17].iter().all(u8::is_ascii_digit)
-        && (b[17].is_ascii_digit() || b[17] == b'X' || b[17] == b'x')
-    {
-        return LoginKind::IdCard;
-    }
-    if b.len() == 11 && b.iter().all(u8::is_ascii_digit) {
-        return LoginKind::Phone;
-    }
-    if !t.is_ascii() {
-        return LoginKind::Name; // 汉字姓名（可后带字母或数值）
-    }
-    if b.first().is_some_and(u8::is_ascii_uppercase) {
-        return LoginKind::Name; // 外国人姓名：首字母大写
-    }
-    LoginKind::Email
-}
-
-// ============================================================
 // 测试
 // ============================================================
 
@@ -481,22 +423,5 @@ mod tests {
         assert_eq!(normalize_enterprise_email("zhangsan"), None);
         assert_eq!(normalize_enterprise_email("2zhangsan@edri.cn"), None);
         assert_eq!(normalize_enterprise_email("zhangsan@edri"), None);
-    }
-
-    #[test]
-    fn classify_four_kinds() {
-        assert_eq!(classify_login("13800000001"), LoginKind::Phone);
-        assert_eq!(classify_login("110101199003076632"), LoginKind::IdCard);
-        assert_eq!(classify_login("11010119900307663x"), LoginKind::IdCard);
-        assert_eq!(classify_login("张三"), LoginKind::Name);
-        assert_eq!(classify_login("张三2"), LoginKind::Name); // 重名后缀
-        assert_eq!(classify_login("张三A"), LoginKind::Name);
-        assert_eq!(classify_login("John"), LoginKind::Name); // 外国人姓名
-        assert_eq!(classify_login("zhangsan"), LoginKind::Email); // 兼容旧前缀形态
-        assert_eq!(classify_login("lisi2"), LoginKind::Email);
-        assert_eq!(classify_login("zhangsan@edri.cn"), LoginKind::Email);
-        assert_eq!(classify_login("wanglei2@edri.cn"), LoginKind::Email);
-        assert_eq!(classify_login("QULC@edri.cn"), LoginKind::Email); // 含 @ 优先于大写姓名
-        assert_eq!(classify_login("PANGU"), LoginKind::Name); // 由 username 兜底
     }
 }

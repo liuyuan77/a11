@@ -12,7 +12,7 @@ use std::sync::Arc;
 use a11::model::{IdCardRecord, ServerMsg, UserView};
 use a11::model::{IdCard, IdKind};
 
-use crate::db::{can_view_idcards, is_admin, role_of, PANGU_USERNAME};
+use crate::db::{can_view_idcards, is_admin, role_of};
 use crate::state::{broadcast_users, AppState, Session};
 use crate::util::{hash_password, now, to_raw, to_wire};
 
@@ -99,11 +99,9 @@ pub(crate) fn idcard_query(
 ///
 /// 与 pangu 批量导入共用 a11::enroll 的严格校验（姓名 / 手机号 11 位 /
 /// 企业邮箱完整地址 / 身份证 GB11643 校验码），并在写入前与库内已有用户
-/// 查重（登录名 / 企业邮箱 / 身份证）。身份证压缩后落独立表 id_cards，
-/// 不进 users、不进全员快照；初始密码 argon2 哈希，工号由全局 Id 生成器分配。
-///
-/// 成功回传 `UserCreated`（含工号与初始密码）供录入人线下转交本人；PANGU
-/// 创世期首例录入后，下次登录 `needs_enroll` 自动关闭，直接进入工作台。
+/// 查重（企业邮箱 / 身份证）。身份证压缩后落独立表 id_cards，
+/// 不进 users、不进全员快照；初始密码 argon2 哈希，工号由全局 Id 生成器分配，
+/// 首次登录强制改密。成功回传 `UserCreated`（含工号与初始密码）供录入人线下转交本人。
 pub(crate) fn create_user(
     state: &AppState,
     session: &Arc<Session>,
@@ -127,14 +125,9 @@ pub(crate) fn create_user(
     // 严格校验（与 pangu 导入同一套规则），任一处不合规整行拒绝。
     let (phone, email, card) = a11::enroll::validate_row(name, phone, email, id_card)
         .map_err(|e| anyhow!(e.to_string()))?;
-    let (username, initial_password, warning) =
-        a11::enroll::build_account(name, &phone, &card);
-    if username.is_empty()
-        || initial_password.is_empty()
-        || username.eq_ignore_ascii_case(PANGU_USERNAME)
-        || username.len() > 24
-    {
-        return Err(anyhow!("推导出的登录名 / 初始密码不可用（{username}）"));
+    let (initial_password, warning) = a11::enroll::build_account(name, &phone, &card);
+    if initial_password.is_empty() {
+        return Err(anyhow!("无法推导初始密码"));
     }
 
     // 身份证压缩为 i64（0 表示缺失），存独立表。
@@ -144,17 +137,16 @@ pub(crate) fn create_user(
         IdCard::parse(&card).map(|c| c.as_i64()).unwrap_or(0)
     };
 
-    // 库内查重：登录名 / 企业邮箱 / 身份证，与已有用户冲突即拒绝（宁少勿错）。
+    // 库内查重：企业邮箱 / 身份证，与已有用户冲突即拒绝（宁少勿错）。
     {
         let db = state.db.lock().unwrap();
         let dup: Option<String> = db
             .query_row(
                 "SELECT CASE
-                    WHEN EXISTS(SELECT 1 FROM users WHERE username=?1) THEN '登录名'
-                    WHEN EXISTS(SELECT 1 FROM users WHERE email=?2 AND email<>'') THEN '企业邮箱'
-                    WHEN ?3<>0 AND EXISTS(SELECT 1 FROM id_cards WHERE id_card_i64=?3) THEN '身份证'
+                    WHEN EXISTS(SELECT 1 FROM users WHERE email=?1 AND email<>'') THEN '企业邮箱'
+                    WHEN ?2<>0 AND EXISTS(SELECT 1 FROM id_cards WHERE id_card_i64=?2) THEN '身份证'
                     ELSE NULL END",
-                params![username, email, id_card_i64],
+                params![email, id_card_i64],
                 |r| r.get(0),
             )
             .unwrap_or(None);
@@ -171,13 +163,13 @@ pub(crate) fn create_user(
         let mut db = state.db.lock().unwrap();
         let tx = db.transaction()?;
         tx.execute(
-            "INSERT INTO users (id,username,password_hash,role,created_at,name,dept,phone,email) \
-             VALUES (?1,?2,?3,'user',?4,?5,?6,?7,?8)",
-            params![id_raw, username, hash, now(), name.trim(), dept.trim(), phone, email],
+            "INSERT INTO users (id,password_hash,role,created_at,name,dept,phone,email,must_change_pwd) \
+             VALUES (?1,?2,'user',?3,?4,?5,?6,?7,1)",
+            params![id_raw, hash, now(), name.trim(), dept.trim(), phone, email],
         )
         .map_err(|e| {
             if e.to_string().contains("UNIQUE") {
-                anyhow!("与已有用户重复（登录名 / 企业邮箱），未录入")
+                anyhow!("与已有用户重复（企业邮箱），未录入")
             } else {
                 anyhow!("写入失败: {e}")
             }
@@ -194,13 +186,12 @@ pub(crate) fn create_user(
     state.audit(
         "create_user",
         &me,
-        &format!("单人录入：{}（工号 {id_wire}，姓名 {}）", username, name.trim()),
+        &format!("单人录入：工号 {id_wire}，姓名 {}", name.trim()),
     );
     broadcast_users(state);
 
     let user = UserView {
         id: id_wire,
-        username,
         name: name.trim().to_string(),
         dept: dept.trim().to_string(),
         phone,

@@ -14,15 +14,13 @@ use crate::util::{hash_password, now, to_wire};
 
 /// 默认数据库路径；可用环境变量 A11_DB 覆盖（便于独立测试实例）
 pub const DB_PATH: &str = "a11_server.db";
-/// 创世种子（见 PANGU 设计文档）
+/// 创世种子（见 PANGU 设计文档）：只以 id 识别，不再有登录名
 pub const PANGU_ID: i64 = 0;
-pub const PANGU_USERNAME: &str = "PANGU";
 
 /// 新 schema：所有 id 列均为 INTEGER（领域 Id 的原始 i64）。
 const SCHEMA: &str = "PRAGMA journal_mode=WAL;
          CREATE TABLE IF NOT EXISTS users (
              id INTEGER PRIMARY KEY,
-             username TEXT UNIQUE NOT NULL,
              password_hash TEXT NOT NULL,
              role TEXT NOT NULL,
              created_at TEXT NOT NULL,
@@ -104,10 +102,10 @@ fn migrate_legacy(conn: &Connection, ids: &mut BeijingTimeId) -> Result<()> {
     println!("[迁移] 检测到旧版 TEXT id 架构，正在升级为 i64 Id ...");
 
     // 先把旧数据全部读入内存（按 uuid 字符串）
-    let users: Vec<(String, String, String, String, String)> = {
-        let mut s = conn.prepare("SELECT id,username,password_hash,role,created_at FROM users")?;
+    let users: Vec<(String, String, String, String)> = {
+        let mut s = conn.prepare("SELECT id,password_hash,role,created_at FROM users")?;
         s.query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?
     };
@@ -138,7 +136,7 @@ fn migrate_legacy(conn: &Connection, ids: &mut BeijingTimeId) -> Result<()> {
 
     // 为每条旧记录分配新的领域 id
     let mut umap: HashMap<String, i64> = HashMap::new();
-    for (old, _, _, _, _) in &users {
+    for (old, _, _, _) in &users {
         umap.insert(old.clone(), ids.next_id(IdKind::User).as_i64());
     }
     let mut gmap: HashMap<String, i64> = HashMap::new();
@@ -163,16 +161,12 @@ fn migrate_legacy(conn: &Connection, ids: &mut BeijingTimeId) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
 
     let tx = conn.unchecked_transaction()?;
-    for (_, username, hash, role, created) in &users {
-        // 旧数据顺序与 umap 插入顺序一致，用 username 反查其原始 uuid
-        let old = users
-            .iter()
-            .find(|(id, u, _, _, _)| u == username && umap.contains_key(id))
-            .map(|(id, _, _, _, _)| id.clone());
-        let raw = old.and_then(|o| umap.get(&o).copied()).unwrap_or(0);
+    for (idx, (_, hash, role, created)) in users.iter().enumerate() {
+        // 旧数据顺序与 umap 插入顺序一致，按序号反查其原始 uuid
+        let raw = umap.get(&users[idx].0).copied().unwrap_or(0);
         tx.execute(
-            "INSERT INTO users (id,username,password_hash,role,created_at) VALUES (?1,?2,?3,?4,?5)",
-            params![raw, username, hash, role, created],
+            "INSERT INTO users (id,password_hash,role,created_at) VALUES (?1,?2,?3,?4)",
+            params![raw, hash, role, created],
         )?;
     }
     for (old, name, created) in &groups {
@@ -246,14 +240,11 @@ pub fn init_db_at(db_path: &str, ids: &mut BeijingTimeId) -> Result<Connection> 
         if !existing.iter().any(|c| c == col) {
             conn.execute(ddl, [])?;
             println!("[迁移] users 表已补充字段 {col}");
-            // 旧库里的 PANGU 初始密码是硬编码的，补列时一并标记为「首次登录必须改密」。
+            // 全员统一首次改密：补列时把所有存量账号标记为必须改密，
             // 只在这一次补列时设置：已改过密的库列已存在，不会被重置。
             if col == "must_change_pwd" {
-                conn.execute(
-                    "UPDATE users SET must_change_pwd=1 WHERE username=?1",
-                    params![PANGU_USERNAME],
-                )?;
-                println!("[迁移] 已标记创世账号 PANGU 需首次改密");
+                conn.execute("UPDATE users SET must_change_pwd=1", [])?;
+                println!("[迁移] 已标记全部账号需首次改密");
             }
         }
     }
@@ -279,6 +270,35 @@ pub fn init_db_at(db_path: &str, ids: &mut BeijingTimeId) -> Result<Connection> 
         println!("[迁移] 身份证已剥离至独立表 id_cards（users.id_card_i64 已删除）");
     }
 
+    // username 剥离（2026-11-29 定稿）：登录只用工号 id，登录名列不再保留。
+    // username 带 UNIQUE 约束，SQLite 不能直接 DROP COLUMN，重建 users 表。
+    let has_username_col = conn
+        .prepare("PRAGMA table_info(users)")?
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<std::result::Result<Vec<String>, _>>()?
+        .iter()
+        .any(|c| c == "username");
+    if has_username_col {
+        conn.execute_batch(
+            "ALTER TABLE users RENAME TO users_old;
+             CREATE TABLE users (
+                 id INTEGER PRIMARY KEY,
+                 password_hash TEXT NOT NULL,
+                 role TEXT NOT NULL,
+                 created_at TEXT NOT NULL,
+                 name TEXT NOT NULL DEFAULT '',
+                 dept TEXT NOT NULL DEFAULT '',
+                 phone TEXT NOT NULL DEFAULT '',
+                 email TEXT NOT NULL DEFAULT '',
+                 must_change_pwd INTEGER NOT NULL DEFAULT 0
+             );
+             INSERT INTO users (id,password_hash,role,created_at,name,dept,phone,email,must_change_pwd)
+                 SELECT id,password_hash,role,created_at,name,dept,phone,email,must_change_pwd FROM users_old;
+             DROP TABLE users_old;",
+        )?;
+        println!("[迁移] username 列已剥离（登录只用工号 id）");
+    }
+
     // 可唯一登录标识的部分唯一索引（0 不参与，允许多人缺失该标识）。
     // 必须在补列之后执行，否则旧库上会因列不存在而失败。
     conn.execute_batch(
@@ -287,23 +307,22 @@ pub fn init_db_at(db_path: &str, ids: &mut BeijingTimeId) -> Result<Connection> 
     )?;
 
     // 创世种子 PANGU（见 PANGU 设计文档）：
-    // 主体 ID = 0（IdKind::User + time 0，领域内核 Id::PANGU），
-    // 用户名 PANGU（全大写保留名，注册禁用），硬编码初始密码（存哈希），数据库可改。
-    // 创世期它是唯一拥有者（映射为 admin 角色）；正轨期与普通用户平级。
-    // 无论新旧库，保证 PANGU 记录存在（托管/应急/特殊公民等生命周期待后续迭代）。
+    // 主体 ID = 0（IdKind::User + time 0，领域内核 Id::PANGU），不再有登录名。
+    // 硬编码初始密码（存哈希），首次登录强制改密；创世期映射 admin，正轨期与普通用户平级。
+    // 无论新旧库，保证 PANGU 记录存在。
     let has_pangu: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM users WHERE username=?1",
-        params![PANGU_USERNAME],
+        "SELECT COUNT(*) FROM users WHERE id=?1",
+        params![PANGU_ID],
         |r| r.get(0),
     )?;
     if has_pangu == 0 {
         let hash = hash_password("admin123")?;
         conn.execute(
-            "INSERT OR IGNORE INTO users (id,username,password_hash,role,created_at,name,must_change_pwd) \
-             VALUES (?1,?2,?3,'admin',?4,'PANGU',1)",
-            params![PANGU_ID, PANGU_USERNAME, hash, now()],
+            "INSERT OR IGNORE INTO users (id,password_hash,role,created_at,name,must_change_pwd) \
+             VALUES (?1,?2,'admin',?3,'PANGU',1)",
+            params![PANGU_ID, hash, now()],
         )?;
-        println!("[初始化] 已注入创世账号 PANGU（id=0，创世期拥有者，需首次改密）");
+        println!("[初始化] 已注入创世账号 PANGU（id=0，需首次改密）");
     }
 
     // 兜底设备 Terminal:0（与 PANGU 同构的系统内置记录，全库一条、不属任何人）：
@@ -322,7 +341,7 @@ pub fn role_of(db: &Connection, uid: i64) -> Result<String> {
     Ok(s)
 }
 
-/// 该用户是否仍被要求首次改密（创世账号 PANGU 初始密码是公开的，必须改）。
+/// 该用户是否仍被要求首次改密（所有账号初始密码均可推导，必须改）。
 pub fn must_change_pwd(db: &Connection, uid: i64) -> Result<bool> {
     let v: i64 = db.query_row(
         "SELECT must_change_pwd FROM users WHERE id=?1",
@@ -336,15 +355,11 @@ pub fn is_admin(role: &str) -> bool {
     role == "admin"
 }
 
-pub fn username_of(db: &Connection, uid: i64) -> Result<String> {
-    Ok(db.query_row("SELECT username FROM users WHERE id=?1", params![uid], |r| r.get(0))?)
-}
-
-/// 登录行：id / username / password_hash / name / dept / phone / email
-pub type LoginRow = (i64, String, String, String, String, String, String);
+/// 登录行：id / password_hash / name / dept / phone / email
+pub type LoginRow = (i64, String, String, String, String, String);
 
 const LOGIN_COLS: &str =
-    "SELECT id, username, password_hash, name, dept, phone, email FROM users";
+    "SELECT id, password_hash, name, dept, phone, email FROM users";
 
 fn query_login_rows(
     db: &Connection,
@@ -361,7 +376,6 @@ fn query_login_rows(
             r.get::<_, String>(3)?,
             r.get::<_, String>(4)?,
             r.get::<_, String>(5)?,
-            r.get::<_, String>(6)?,
         ))
     })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -465,8 +479,8 @@ mod tests {
         let hash = hash_password("secret1").unwrap();
         let uid = ids.next_id(IdKind::User).as_i64();
         conn.execute(
-            "INSERT INTO users (id,username,password_hash,role,created_at,name) VALUES (?1,?2,?3,?4,?5,?6)",
-            rusqlite::params![uid, "zhangsan", hash, "user", "2026-01-01", "张三"],
+            "INSERT INTO users (id,password_hash,role,created_at,name) VALUES (?1,?2,?3,?4,?5)",
+            rusqlite::params![uid, hash, "user", "2026-01-01", "张三"],
         )
         .unwrap();
 
@@ -486,7 +500,7 @@ mod tests {
         // PANGU 0 号走号码登录（此处手工建表，创世种子另行注入）
         let pangu_hash = hash_password("pangu-test").unwrap();
         conn.execute(
-            "INSERT INTO users (id,username,password_hash,role,created_at,name) VALUES (0,'PANGU',?1,'admin','2026-01-01','盘古')",
+            "INSERT INTO users (id,password_hash,role,created_at,name) VALUES (0,?1,'admin','2026-01-01','盘古')",
             rusqlite::params![pangu_hash],
         )
         .unwrap();

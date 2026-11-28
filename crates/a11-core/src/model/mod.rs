@@ -40,11 +40,8 @@ pub use resource::{Resource, ResourceId, ResourceKind};
 pub use sync::{AdvanceError, BeijingBlock, Block, Changes, MergeError, RawChange};
 
 pub use delta::{ClientMsg, IdCardRecord, ImportSkipped, ImportUser, ServerMsg, UserView};
-// 登录标识内核：四类判别 + 身份证 i64 压缩 + 企业邮箱完整地址规范化
-pub use identity::{
-    classify_login, normalize_enterprise_email, valid_card, IdCard, LoginKind,
-    HUMAN_THRESHOLD,
-};
+// 身份内核：身份证 i64 压缩 + 企业邮箱完整地址规范化
+pub use identity::{normalize_enterprise_email, valid_card, IdCard, HUMAN_THRESHOLD};
 // 兼容别名：既有 server/client 仍以 UserInfo 指代线上用户视图
 pub use delta::UserView as UserInfo;
 pub use entities::{

@@ -13,12 +13,12 @@ use a11::model::{
 use crate::state::AppState;
 use crate::util::{now, to_raw, to_wire};
 
-/// 全量用户列表（含在线标记），按登录名排序。
+/// 全量用户列表（含在线标记），按真实姓名排序。
 pub(crate) fn users_snapshot(state: &AppState) -> Result<Vec<UserInfo>> {
     let db = state.db.lock().unwrap();
     let online = state.online.lock().unwrap();
     let mut stmt = db.prepare(
-        "SELECT id, username, role, name, dept, phone, email FROM users ORDER BY username",
+        "SELECT id, role, name, dept, phone, email FROM users ORDER BY name",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok((
@@ -28,17 +28,15 @@ pub(crate) fn users_snapshot(state: &AppState) -> Result<Vec<UserInfo>> {
             r.get::<_, String>(3)?,
             r.get::<_, String>(4)?,
             r.get::<_, String>(5)?,
-            r.get::<_, String>(6)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (id_raw, username, role_s, name, dept, phone, email) = row?;
+        let (id_raw, role_s, name, dept, phone, email) = row?;
         let id = to_wire(id_raw);
         out.push(UserInfo {
             online: online.contains_key(&id),
             id,
-            username,
             name,
             dept,
             phone,

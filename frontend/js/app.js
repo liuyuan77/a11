@@ -12,10 +12,9 @@ function handleEvent(e) {
       S.convs = e.conversations;
       hideBoot();
       $('auth').style.display = 'none';
-      S.needsEnroll = !!e.needs_enroll;
       S.mustChangePwd = !!e.must_change_password;
       if (S.mustChangePwd) {
-        // 创世账号初始密码公开：先强制改密，改完由 auth.js 的提交按钮调用 enterWorkbench 继续
+        // 所有账号初始密码可推导：先强制改密，改完由 auth.js 调用 enterWorkbench 继续
         showChangePwd();
         break;
       }
@@ -85,15 +84,8 @@ function handleEvent(e) {
   }
 }
 
-/** 认证完成（含强制改密）后进入主界面，或创世期进入单人信息录入引导 */
+/** 认证完成（含强制改密）后进入主界面 */
 function enterWorkbench() {
-  if (S.needsEnroll) {
-    // PANGU 创世期：库中仅自己，进入单人信息录入界面（网页端没有 Excel 导入）
-    $('app').style.display = 'none';
-    showEnrollView();
-    toast('创世引导：请逐个录入第一批成员', 'ok');
-    return;
-  }
   // 必须显式设成 block：CSS 里 #app 默认 display:none，
   // 若只清空内联样式会回落到 CSS 的 none，主界面将一片空白。
   $('app').style.display = 'block';

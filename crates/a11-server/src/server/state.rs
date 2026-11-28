@@ -85,7 +85,7 @@ pub(crate) struct AppState {
     pub(crate) ids: Arc<Mutex<BeijingTimeId>>,
     /// 安全配置（环境变量）
     pub(crate) config: SecurityConfig,
-    /// 登录失败计数：key = "ip|username"
+    /// 登录失败计数：key = "ip|工号"（另有 num: / ip: 全局键）
     login_fails: Arc<Mutex<HashMap<String, LoginFail>>>,
     /// 审计日志（打开失败时为 None，不影响主流程）
     audit: Option<AuditLog>,

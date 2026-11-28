@@ -216,9 +216,9 @@ pub fn parse_roster(bytes: &[u8]) -> Result<(Vec<RosterUser>, Vec<ImportSkipped>
             ));
             continue;
         }
-        let (username, password, warning) = build_account(&row.name, &phone, &card);
-        if username.is_empty() || password.is_empty() {
-            skipped.push(skip_of(row, "无法推导登录名或初始密码"));
+        let (password, warning) = build_account(&row.name, &phone, &card);
+        if password.is_empty() {
+            skipped.push(skip_of(row, "无法推导初始密码"));
             continue;
         }
         users.push(RosterUser {
@@ -227,7 +227,6 @@ pub fn parse_roster(bytes: &[u8]) -> Result<(Vec<RosterUser>, Vec<ImportSkipped>
             id_card: card,
             dept: row.dept.clone(),
             email,
-            username,
             password,
             warning,
         });
@@ -277,13 +276,11 @@ mod tests {
 
     #[test]
     fn account_from_card_and_phone() {
-        let (u, p, w) = build_account("张三", "13800000001", "110101199003076632");
-        assert_eq!(u, "13800000001");
+        let (p, w) = build_account("张三", "13800000001", "110101199003076632");
         assert_eq!(p, "076632");
         assert!(w.is_empty());
         // 身份证空 / 不合规 → 用手机号后 6 位，并提示缺身份证
-        let (u, p, w) = build_account("李四", "13900000002", "");
-        assert_eq!(u, "13900000002");
+        let (p, w) = build_account("李四", "13900000002", "");
         assert_eq!(p, "000002");
         assert!(w.contains("缺身份证"));
     }
@@ -362,7 +359,7 @@ mod tests {
                     .contains(&u.name.as_str())),
             "边界行不应出现在清单中"
         );
-        assert!(users.iter().all(|u| !u.username.is_empty() && !u.password.is_empty()));
+        assert!(users.iter().all(|u| !u.password.is_empty()));
         assert!(users.iter().any(|u| u.dept.starts_with("市场部")));
 
         // 未导入清单必须带可读原因，方便「人员录入」补录
@@ -409,13 +406,12 @@ pub fn write_users(
     use rusqlite::params;
     use crate::model::{IdCard, IdKind};
     use crate::util::hash_password;
-    use crate::db::PANGU_USERNAME;
 
     let mut created = 0usize;
     let mut skipped_rows: Vec<ImportSkipped> = Vec::new();
 
-    // 待写入行：(id, username, hash, name, dept, phone, email, id_card_i64)
-    let mut pending: Vec<(i64, String, String, String, String, String, String, i64)> = Vec::new();
+    // 待写入行：(id, hash, name, dept, phone, email, id_card_i64)
+    let mut pending: Vec<(i64, String, String, String, String, String, i64)> = Vec::new();
     for u in users {
         // 防御篡改：按与解析阶段完全相同的严格规则复核
         let (phone, email, card) = match validate_row(&u.name, &u.phone, &u.email, &u.id_card) {
@@ -430,18 +426,14 @@ pub fn write_users(
                 continue;
             }
         };
-        // 不信任预览表里的 username/password，按花名册原始字段重新推导
-        let (username, password, _) = build_account(&u.name, &phone, &card);
-        if username.is_empty()
-            || password.is_empty()
-            || username.eq_ignore_ascii_case(PANGU_USERNAME)
-            || username.len() > 24
-        {
+        // 不信任预览表里的密码，按花名册原始字段重新推导
+        let (password, _) = build_account(&u.name, &phone, &card);
+        if password.is_empty() {
             skipped_rows.push(ImportSkipped {
                 name: u.name.clone(),
                 phone: phone.clone(),
                 dept: u.dept.clone(),
-                reason: format!("登录名不可用（{username}）"),
+                reason: "无法推导初始密码".to_string(),
             });
             continue;
         }
@@ -451,15 +443,14 @@ pub fn write_users(
         } else {
             IdCard::parse(&card).map(|c| c.as_i64()).unwrap_or(0)
         };
-        // 与库内已有用户查重：登录名 / 企业邮箱 / 身份证
+        // 与库内已有用户查重：企业邮箱 / 身份证（登录只用工号，无需登录名查重）
         let dup: Option<String> = conn
             .query_row(
                 "SELECT CASE
-                    WHEN EXISTS(SELECT 1 FROM users WHERE username=?1) THEN '登录名'
-                    WHEN EXISTS(SELECT 1 FROM users WHERE email=?2 AND email<>'') THEN '企业邮箱'
-                    WHEN ?3<>0 AND EXISTS(SELECT 1 FROM id_cards WHERE id_card_i64=?3) THEN '身份证'
+                    WHEN EXISTS(SELECT 1 FROM users WHERE email=?1 AND email<>'') THEN '企业邮箱'
+                    WHEN ?2<>0 AND EXISTS(SELECT 1 FROM id_cards WHERE id_card_i64=?2) THEN '身份证'
                     ELSE NULL END",
-                params![username, email, id_card_i64],
+                params![email, id_card_i64],
                 |r| r.get(0),
             )
             .unwrap_or(None);
@@ -474,16 +465,15 @@ pub fn write_users(
         }
         let hash = hash_password(&password)?;
         let id = ids.next_id(IdKind::User).as_i64();
-        pending.push((id, username, hash, u.name.clone(), u.dept.clone(), phone, email, id_card_i64));
+        pending.push((id, hash, u.name.clone(), u.dept.clone(), phone, email, id_card_i64));
     }
 
-    for (id, username, hash, name, dept, phone, email, id_card_i64) in pending {
+    for (id, hash, name, dept, phone, email, id_card_i64) in pending {
         let res = conn.execute(
-            "INSERT INTO users (id,username,password_hash,role,created_at,name,dept,phone,email) \
-             VALUES (?1,?2,?3,'user',?4,?5,?6,?7,?8)",
+            "INSERT INTO users (id,password_hash,role,created_at,name,dept,phone,email,must_change_pwd) \
+             VALUES (?1,?2,'user',?3,?4,?5,?6,?7,1)",
             params![
                 id,
-                username,
                 hash,
                 crate::util::now(),
                 name,
@@ -503,12 +493,12 @@ pub fn write_users(
                     );
                 }
             }
-            // 唯一索引兜底冲突（登录名 / 企业邮箱 / 身份证与已有用户重复）
+            // 唯一索引兜底冲突（企业邮箱 / 身份证与已有用户重复）
             Err(_) => skipped_rows.push(ImportSkipped {
                 name: name.clone(),
                 phone: phone.clone(),
                 dept: dept.clone(),
-                reason: "写入冲突（登录名 / 企业邮箱 / 身份证与已有用户重复）".to_string(),
+                reason: "写入冲突（企业邮箱 / 身份证与已有用户重复）".to_string(),
             }),
         }
     }

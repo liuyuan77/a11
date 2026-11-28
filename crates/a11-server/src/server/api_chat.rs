@@ -13,7 +13,7 @@ use a11::model::{
     ServerConversation as Conversation, ServerMsg, WireBlock,
 };
 
-use crate::db::{is_admin, role_of, username_of};
+use crate::db::{is_admin, role_of};
 use crate::query::{conversations_snapshot, create_conv, users_snapshot};
 use crate::state::{send_to, AppState, Session};
 use crate::util::{now, row_to_message, to_raw, to_wire};
@@ -149,7 +149,12 @@ pub(crate) fn send_message(
         let members = stmt
             .query_map(params![conv_raw], |r| r.get::<_, i64>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        (members, username_of(&db, me_raw)?)
+        let sender_name: String = db.query_row(
+            "SELECT name FROM users WHERE id=?1",
+            params![me_raw],
+            |r| r.get(0),
+        )?;
+        (members, sender_name)
     };
 
     let id = state.new_id(IdKind::Resource);
