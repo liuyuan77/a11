@@ -31,7 +31,6 @@ pub struct UserView {
     pub online: bool,
 }
 
-/// 用户导入行（花名册解析结果，上传预览与确认导入共用）
 /// 身份证查询结果行（工号关联，仅人事资源接口返回）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IdCardRecord {
@@ -40,16 +39,17 @@ pub struct IdCardRecord {
     pub card: String,
 }
 
+/// 花名册导入行（仅 pangu 本地初始化工具使用；与网页版无关）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportUser {
     pub name: String,
     pub phone: String,
     pub id_card: String,
     pub dept: String,
-    /// 花名册 K 列：企业邮箱完整地址（登录标识；服务端按规则规范化后入库）
+    /// 花名册 K 列：企业邮箱完整地址（服务端按规则规范化后入库）
     #[serde(default)]
     pub email: String,
-    /// 推导出的登录名（手机号优先，仅作兼容展示，真正标识用户的是 id）
+    /// 推导出的登录名（仅作兼容展示，真正标识用户的是工号 id）
     pub username: String,
     /// 推导出的初始密码
     pub password: String,
@@ -58,10 +58,7 @@ pub struct ImportUser {
     pub warning: String,
 }
 
-/// 未导入行（一次性导入时宁少勿错，落选人员后续用「人员录入」逐个补录）
-///
-/// `reason` 为中文原因（如「企业邮箱为 / 占位（边缘人员）」），
-/// 与姓名 / 部门 / 手机号一起展示，方便人工补录时对照。
+/// 未导入行（pangu 批量导入宁少勿错落选，供人工单人录入对照）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportSkipped {
     #[serde(default)]
@@ -120,9 +117,16 @@ pub enum ClientMsg {
     },
     /// 身份证查询（仅 admin / hr）：敏感数据独立资源，不在全员快照里
     IdCardQuery {},
-    /// PANGU 特殊公民：确认导入花名册用户（仅用户数 < 2 时可用）
-    ImportUsers {
-        users: Vec<ImportUser>,
+    /// 单人录入（仅 admin）：一个人一个人新建，走 enroll 严格校验 + 库内查重。
+    /// 花名册批量导入只属于 pangu 本地工具，网页端没有 Excel 导入入口。
+    CreateUser {
+        name: String,
+        #[serde(default)]
+        dept: String,
+        phone: String,
+        email: String,
+        #[serde(default)]
+        id_card: String,
     },
     /// 设备握手（nvwa Rust 直连，设备线①）：上报资产指纹，服务端跑认定状态机。
     /// 免登录、免 Cookie；machine_guid 为空或 nil 时回落兜底设备 Terminal:0。
@@ -165,9 +169,9 @@ pub enum ServerMsg {
         me: UserView,
         users: Vec<UserView>,
         conversations: Vec<ServerConversation>,
-        /// PANGU 登录且服务端仅 PANGU 一个用户时为 true：网页跳转用户导入界面
+        /// PANGU 登录且服务端仅 PANGU 一个用户时为 true：网页跳转单人信息录入界面
         #[serde(default)]
-        needs_import: bool,
+        needs_enroll: bool,
         /// 首次登录必须改密（创世账号初始密码公开）：前端应弹出不可跳过的改密框
         #[serde(default)]
         must_change_password: bool,
@@ -201,12 +205,13 @@ pub enum ServerMsg {
         blocks: Vec<WireBlock>,
         has_more: bool,
     },
-    /// 用户导入完成（skipped_rows 列出未写入的行及原因，便于人工补录）
-    ImportDone {
-        created: usize,
-        skipped: usize,
+    /// 单人录入完成：回传新建用户（含工号 id）与初始密码，供录入人线下转交。
+    /// 身份证不进此结构（独立敏感资源，仅 admin/hr 经 id_card_query 查阅）。
+    UserCreated {
+        user: UserView,
+        initial_password: String,
         #[serde(default)]
-        skipped_rows: Vec<ImportSkipped>,
+        warning: String,
     },
     /// 登录时补发的离线消息批次结束标记
     OfflineDelivered {

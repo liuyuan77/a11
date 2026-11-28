@@ -66,9 +66,7 @@ pub(crate) fn handle_msg(
         }
         // 身份证查阅：仅 admin / hr（敏感数据独立资源，查阅写审计）
         ClientMsg::IdCardQuery {} => api_admin::idcard_query(state, session),
-        // 花名册导入已剥离到 pangu 本地初始化工具（宁少勿错的校验在那边做）
-        ClientMsg::ImportUsers { .. } => {
-            Err(anyhow::anyhow!("用户导入入口已关闭，请使用 pangu 初始化工具建库导入"))
-        }
+        // 单人信息录入（仅 admin）：网页端没有 Excel 导入，一个人一个人新建并检查严密
+        ClientMsg::CreateUser { .. } => api_admin::create_user(state, session, &msg),
     }
 }

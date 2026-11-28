@@ -125,7 +125,7 @@ async function submitChangePwd() {
     $('pwd-mask').style.display = 'none';
     S.mustChangePwd = false;
     toast('密码修改成功', 'ok');
-    // 改完继续原本的登录引导（创世导入 / 主界面），逻辑在 app.js 的 enterWorkbench
+    // 改完继续原本的登录引导（创世单人录入 / 主界面），逻辑在 app.js 的 enterWorkbench
     if (typeof enterWorkbench === 'function') enterWorkbench();
   } catch (e) {
     toast(e, 'err');

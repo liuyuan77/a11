@@ -8,9 +8,11 @@ pub mod model;
 
 pub mod db;
 pub mod device;
+pub mod enroll;
 pub mod util;
 
-// 花名册 xlsx 解析与严格校验（仅初始化工具启用，server 不带 calamine）
+// 花名册 xlsx 解析（仅初始化工具启用，server 不带 calamine）。
+// 严格校验与账号推导已下沉到始终编译的 `enroll`，pangu 与 server 共用。
 #[cfg(feature = "roster")]
 pub mod roster;
 

@@ -19,10 +19,10 @@
 </script>
 
 <!-- 样式：主题令牌与通用组件 → 各视图模块 -->
-<link rel="stylesheet" href="css/theme.css?v=15">
-<link rel="stylesheet" href="css/auth.css?v=15">
-<link rel="stylesheet" href="css/app.css?v=15">
-<link rel="stylesheet" href="css/import.css?v=15">
+<link rel="stylesheet" href="css/theme.css?v=16">
+<link rel="stylesheet" href="css/auth.css?v=16">
+<link rel="stylesheet" href="css/app.css?v=16">
+<link rel="stylesheet" href="css/enroll.css?v=16">
 </head>
 <body>
 
@@ -118,58 +118,43 @@
   </div>
 </div>
 
-<!-- ========== PANGU 用户导入视图（非常规界面） ========== -->
-<div id="import-view">
-  <div class="import-card">
-    <div class="import-head">
+<!-- ========== 用户信息录入视图（无需 Excel；一人一人新建，检查严密） ==========
+     网页端没有 Excel 导入界面：花名册批量导入只属于 pangu 本地初始化工具。
+     PANGU 首次登录（库中仅自己）时进入本视图；管理员也可在通讯录点「录入人员」进入。 -->
+<div id="enroll-view">
+  <div class="enroll-card">
+    <div class="enroll-head">
       <div class="logo"><svg class="logo-mark" viewBox="0 0 40 40" role="img" aria-label="A11"><use href="#brand-a11"/></svg></div>
-      <div class="import-title">用户导入</div>
-      <div class="import-sub">创世引导 · 服务端目前仅有 PANGU，请上传「花名册」Excel 建立第一批真实用户</div>
+      <div class="enroll-title">用户信息录入</div>
+      <div class="enroll-sub">一人一人新建，检查严密。花名册批量初始化请用 pangu 工具（保存到固定路径），网页端没有 Excel 导入。</div>
     </div>
 
-    <div class="import-step">
-      <span class="step-no">1</span>
-      <span>选择花名册文件（.xlsx，sheet 名「花名册」；B/C/D 为部门，E 姓名、G 身份证、J 电话、K 企业邮箱完整地址）</span>
-    </div>
-    <div class="import-upload">
-      <input type="file" id="import-file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
-      <button class="btn btn-primary" id="import-parse">解析预览</button>
-      <span class="import-file-name" id="import-file-name"></span>
+    <div class="enroll-note">
+      <b>宁少勿错</b>：姓名须含汉字/字母、手机号 11 位数字、企业邮箱为小写完整地址、身份证填了须过校验码；与库中已有用户重复（登录名 / 企业邮箱 / 身份证）一律拒绝。录入成功后请把<b>工号</b>与<b>初始密码</b>线下转交本人。
     </div>
 
-    <div class="import-step">
-      <span class="step-no">2</span>
-      <span>核对用户清单，确认后写入服务器用户库</span>
-      <span class="import-count" id="import-count"></span>
-    </div>
-    <div class="import-note">
-      <b>导入只执行一次</b>（确认后入口永久关闭），因此宁少勿错：姓名异常、手机号非 11 位、企业邮箱为空 / <b>/</b> 占位 / 含大写 / 格式不合规、身份证校验码不通过，以及企业邮箱 · 手机号 · 身份证在表内重复的行，<b>一律整行不导入</b>，列在下方「未导入人员」表中待补录。
-    </div>
-    <div class="import-table-wrap">
-      <table class="import-table">
-        <thead><tr><th>姓名</th><th>部门</th><th>手机号</th><th>企业邮箱</th><th>登录名</th><th>初始密码</th><th>提示</th></tr></thead>
-        <tbody id="import-rows"></tbody>
-      </table>
-      <div class="import-empty" id="import-empty">尚未解析文件</div>
+    <div class="enroll-form">
+      <div class="field"><label>姓名</label><input id="enroll-name" placeholder="请输入真实姓名" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label>部门</label><input id="enroll-dept" placeholder="可选，多级用 / 分隔，如 设计部 / 结构组" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label>手机号</label><input id="enroll-phone" placeholder="11 位数字" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label>企业邮箱</label><input id="enroll-email" placeholder="完整地址，如 zhangsan@edri.cn，须小写" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label>身份证</label><input id="enroll-idcard" placeholder="可选；填了须通过校验码（仅人事可查）" autocomplete="off" spellcheck="false"></div>
+      <div class="enroll-error" id="enroll-error" style="display:none"></div>
+      <button class="btn btn-primary" id="enroll-submit">录入此人</button>
     </div>
 
-    <div class="import-step">
-      <span class="step-no">3</span>
-      <span>未导入人员（核对后凭此清单用「人员录入」逐个补录）</span>
-      <span class="import-count" id="import-skip-count"></span>
-      <button class="btn btn-sm" id="import-copy-skip" style="display:none">复制清单</button>
+    <div class="enroll-result" id="enroll-result" style="display:none">
+      <div class="er-title">✔ 录入成功</div>
+      <div class="er-row"><span>姓名</span><b id="er-name"></b></div>
+      <div class="er-row er-important"><span>工号</span><b id="er-id"></b><button class="btn-link" id="er-copy-id" type="button">复制</button></div>
+      <div class="er-row er-important"><span>初始密码</span><b id="er-pwd"></b><button class="btn-link" id="er-copy-pwd" type="button">复制</button></div>
+      <div class="er-warn" id="er-warn" style="display:none"></div>
+      <p class="er-hint">请将工号与初始密码线下转交本人；身份证等敏感信息仅人事角色可查阅。</p>
     </div>
-    <div class="import-table-wrap" id="import-skip-wrap" style="display:none">
-      <table class="import-table">
-        <thead><tr><th>姓名</th><th>部门</th><th>手机号</th><th>未导入原因</th></tr></thead>
-        <tbody id="import-skip-rows"></tbody>
-      </table>
-    </div>
-    <div class="import-empty" id="import-skip-empty">暂无未导入人员</div>
 
-    <div class="import-actions">
-      <button class="btn btn-ghost" id="import-logout">退出登录</button>
-      <button class="btn btn-primary" id="import-confirm" disabled>确认导入</button>
+    <div class="enroll-actions">
+      <button class="btn btn-ghost" id="enroll-logout">退出登录</button>
+      <button class="btn btn-primary" id="enroll-done">进入工作台</button>
     </div>
   </div>
 </div>
@@ -229,6 +214,7 @@
         <div class="panel-head">
           <span class="panel-title">通讯录</span>
           <span class="panel-count" id="contacts-count"></span>
+          <button class="btn-link" id="btn-enroll" type="button" style="display:none">录入人员</button>
           <button class="btn-link" id="btn-idcards" type="button" style="display:none">身份证</button>
           <button class="btn-link btn-toggle-contacts" id="btn-toggle-contacts" type="button">隐藏通讯录</button>
         </div>
@@ -348,11 +334,11 @@
 <div id="toast"></div>
 
 <!-- 脚本：核心层 → 业务模块 → 工作台 → 入口（顺序不可颠倒） -->
-<script src="js/core.js?v=15"></script>
-<script src="js/auth.js?v=15"></script>
-<script src="js/chat.js?v=15"></script>
-<script src="js/import.js?v=15"></script>
-<script src="js/workbench.js?v=15"></script>
-<script src="js/app.js?v=15"></script>
+<script src="js/core.js?v=16"></script>
+<script src="js/auth.js?v=16"></script>
+<script src="js/chat.js?v=16"></script>
+<script src="js/enroll.js?v=16"></script>
+<script src="js/workbench.js?v=16"></script>
+<script src="js/app.js?v=16"></script>
 </body>
 </html>

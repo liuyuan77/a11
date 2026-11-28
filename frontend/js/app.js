@@ -11,7 +11,7 @@ function handleEvent(e) {
       S.users = e.users;
       S.convs = e.conversations;
       $('auth').style.display = 'none';
-      S.needsImport = !!e.needs_import;
+      S.needsEnroll = !!e.needs_enroll;
       S.mustChangePwd = !!e.must_change_password;
       if (S.mustChangePwd) {
         // 创世账号初始密码公开：先强制改密，改完由 auth.js 的提交按钮调用 enterWorkbench 继续
@@ -84,13 +84,13 @@ function handleEvent(e) {
   }
 }
 
-/** 认证完成（含强制改密）后进入主界面，或创世期进入花名册导入引导 */
+/** 认证完成（含强制改密）后进入主界面，或创世期进入单人信息录入引导 */
 function enterWorkbench() {
-  if (S.needsImport) {
-    // PANGU 特殊公民：服务端仅 PANGU，进入非常规用户导入界面
+  if (S.needsEnroll) {
+    // PANGU 创世期：库中仅自己，进入单人信息录入界面（网页端没有 Excel 导入）
     $('app').style.display = 'none';
-    showImportView();
-    toast('创世引导：请上传花名册建立第一批用户', 'ok');
+    showEnrollView();
+    toast('创世引导：请逐个录入第一批成员', 'ok');
     return;
   }
   // 必须显式设成 block：CSS 里 #app 默认 display:none，

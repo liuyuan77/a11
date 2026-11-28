@@ -1,6 +1,6 @@
 //! 账号：注册、登录、登出。
 //!
-//! 登录标识由 [`crate::db::find_login`] 解析（姓名 / 企业邮箱 / 手机号 / 身份证 / 用户名），
+//! 登录标识由 [`crate::db::find_login`] 解析（工号 = 用户 id 本身），
 //! 本模块只负责校验密码、绑定会话、组装 Ready 与离线消息补发。
 
 use std::sync::Arc;
@@ -154,8 +154,9 @@ pub(crate) fn login(
 
     let users = users_snapshot(state)?;
     let conversations = conversations_snapshot(state, &id)?;
-    // PANGU 特殊公民：服务端仅 PANGU 一个用户时，引导网页进入花名册导入界面
-    let needs_import = real_username == PANGU_USERNAME && users.len() < 2;
+    // PANGU 特殊公民：服务端仅 PANGU 一个用户时，引导网页进入单人信息录入界面
+    // （Excel 花名册导入只属于 pangu 本地工具，网页端没有导入界面）
+    let needs_enroll = real_username == PANGU_USERNAME && users.len() < 2;
     out.push(ServerMsg::Ready {
         me: UserInfo {
             id: id.clone(),
@@ -169,7 +170,7 @@ pub(crate) fn login(
         },
         users,
         conversations,
-        needs_import,
+        needs_enroll,
         must_change_password: must_change,
     });
 

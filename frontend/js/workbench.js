@@ -39,6 +39,10 @@ const Workbench = {
     if (toggle) toggle.onclick = () => this.toggleHidden();
     const idcBtn = $('btn-idcards');
     if (idcBtn) idcBtn.onclick = () => this.showIdCards();
+    const enrollBtn = $('btn-enroll');
+    if (enrollBtn) enrollBtn.onclick = () => {
+      if (typeof showEnrollView === 'function') showEnrollView();
+    };
     this.switchTool('chat');
   },
 
@@ -163,6 +167,9 @@ const Workbench = {
     // 身份证查阅入口：仅 admin / hr 可见（服务端二次校验 + 审计）
     const idc = $('btn-idcards');
     if (idc) idc.style.display = (S.me.role === 'admin' || S.me.role === 'hr') ? '' : 'none';
+    // 单人录入入口：仅 admin 可见（花名册批量导入只属于 pangu 工具）
+    const enrollBtn = $('btn-enroll');
+    if (enrollBtn) enrollBtn.style.display = S.me.role === 'admin' ? '' : 'none';
 
     if (this.hidden) {
       box.innerHTML = `<div class="contacts-hidden">
@@ -315,7 +322,7 @@ const Workbench = {
            ${items.map(it => `<tr><td>${esc(it.name || '—')}</td><td>${esc(this.groupNumber(it.id))}</td><td>${esc(it.card)}</td></tr>`).join('')}
            </tbody></table>
            <p class="cc-note">共 ${items.length} 条 · 仅限管理员 / 人事查阅，每次查阅均写入审计日志</p>`
-        : '<p class="cc-note">库中暂无身份证记录（由 pangu 导入花名册时写入）</p>';
+        : '<p class="cc-note">库中暂无身份证记录（由 pangu 导入花名册或管理员单人录入时写入）</p>';
     } catch (e) {
       $('idcard-body').innerHTML = `<p class="cc-note">${esc(String(e))}</p>`;
     }

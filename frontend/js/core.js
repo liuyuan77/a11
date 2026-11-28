@@ -135,7 +135,7 @@ const S = {
   tool: 'chat',
   unread: {},
   // 来自 Ready 的登录引导状态：mustChangePwd 未清前不得进入主界面
-  needsImport: false,
+  needsEnroll: false,
   mustChangePwd: false
 };
 
