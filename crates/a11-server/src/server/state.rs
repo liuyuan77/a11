@@ -196,10 +196,12 @@ impl AppState {
 
     /// 登录限流检查：连续失败达到阈值后锁定一段时间。
     /// 返回 Ok 表示允许尝试，Err 携带中文提示。
-    pub(crate) fn check_login_allowed(&self, key: &str) -> Result<()> {
+    /// 阈值由调用方给定（号码直登双层限流：0 号从严 3 次、普通号 5 次、
+    /// IP 层全局阈值防扫号，见 `api_auth::login`）。
+    pub(crate) fn check_login_allowed_max(&self, key: &str, max: usize) -> Result<()> {
         let fails = self.login_fails.lock().unwrap();
         if let Some(rec) = fails.get(key) {
-            if rec.count >= self.config.login_max_fail {
+            if rec.count >= max {
                 let remain = self.config.login_lock.saturating_sub(rec.first_at.elapsed());
                 if !remain.is_zero() {
                     return Err(anyhow!(

@@ -2,12 +2,34 @@
    认证模块 — 登录（默认同源直连；可在折叠的「服务器设置」中指定其他实例）、忘记密码
    ============================================================ */
 
+/* ---------- 号码输入：4 位一组显示（借鉴手机号分段记忆规则） ----------
+   纯数字内容自动按 4 位分组（8501 2345 6789），粘贴/输入均实时格式化；
+   含非数字字符（姓名 / 邮箱等过渡期旧标识）则保持原样不做分组。
+   提交前去掉全部分隔符，服务端只见纯数字。 */
+const GROUP_SEP = ' ';
+function groupDigits(raw) {
+  const d = raw.replace(/\D/g, '');
+  if (d.length <= 4) return d;
+  return d.replace(/(\d{4})(?=\d)/g, '$1' + GROUP_SEP);
+}
+(function initNumberInput() {
+  const el = $('user');
+  el.oninput = () => {
+    // 只在「本来就是数字/分隔符」时格式化，避免把旧标识输入打乱
+    if (!/^[\d\s\-]*$/.test(el.value)) return;
+    const digits = el.value.replace(/\D/g, '');
+    const pos = digits.length; // 光标始终落在末尾（号码从左到右顺序输入）
+    el.value = groupDigits(el.value);
+    try { el.setSelectionRange(pos ? el.value.length : 0, el.value.length); } catch (_) {}
+  };
+})();
+
 $('btn-login').onclick = async () => {
   try {
     // 应用并持久化折叠区里的服务器地址；留空 = 同源直连当前服务器
     setApiBase($('server').value);
     await invokeEvents('login', {
-      username: $('user').value.trim(),
+      username: $('user').value.replace(/[\s\-]/g, '').trim(),
       password: $('pass').value
     });
     // 成功后由 app.js 的 ready 事件切换界面
@@ -16,6 +38,9 @@ $('btn-login').onclick = async () => {
   }
 };
 
+$('user').onkeydown = e => {
+  if (e.key === 'Enter') { e.preventDefault(); $('btn-login').click(); }
+};
 $('pass').onkeydown = e => {
   if (e.key === 'Enter') { e.preventDefault(); $('btn-login').click(); }
 };

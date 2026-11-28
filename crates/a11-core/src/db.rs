@@ -309,16 +309,66 @@ fn query_login_rows(
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
-/// 按四类登录标识定位用户。
+/// 号码直登（2026-11-28 定稿）：号码 = 用户 id 本身（kind=0x0000 + 48 位毫秒）。
 ///
-/// 标识用户的是 `id`（TimeId 生成）；姓名 / 企业邮箱 / 手机号 / 身份证号只是映射到 id 的键：
-/// - 手机号保持字符串，直接查 `phone TEXT`（便于 `LIKE` 查找，不压缩）
-/// - 企业邮箱用完整地址（大小写不敏感），查 `email TEXT`
-/// - 身份证号压缩成 i64 查 `id_card_i64`（**仅作登录标识，不用于 ID**）
-/// - 姓名可能重名，命中多条直接拒绝（提示改用唯一标识）
-/// - 最后用 `username` 精确匹配兜底（PANGU 保留名、注册用户、旧库账号）
+/// 合法号码范围 `0 ≤ n < [`NUMBER_LIMIT`]`；越界（非数字 / 负数 / 超界）直接判
+/// 「号码不存在」，不进入 argon2 校验（`api_auth::login` 对未命中统一处理）。
+/// PANGU = 0 也走号码登录，创世期特权由角色体现，登录路径无特殊分支。
+pub const NUMBER_LIMIT: u64 = 1u64 << 48;
+
+/// 把登录输入解析为号码：纯十进制数字（可含前导零）→ u64；其余 → None。
+///
+/// 位数上限取 20 位：超过 NUMBER_LIMIT 的都会被调用方判越界，同时防解析溢出。
+pub fn parse_login_number(input: &str) -> Option<u64> {
+    let t = input.trim();
+    if t.is_empty() || t.len() > 20 || !t.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    t.parse::<u64>().ok()
+}
+
+/// 号码显示格式：4 位一组、空格分隔（借鉴手机号的分段记忆规则）。
+///
+/// 当前号码为 12 位 → `8501 2345 6789`；0 号（PANGU）与 ≤4 位号码原样显示。
+pub fn group_digits(s: &str) -> String {
+    let d: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+    if d.len() <= 4 {
+        return d;
+    }
+    d.as_bytes()
+        .chunks(4)
+        .map(|c| std::str::from_utf8(c).unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 按登录标识定位用户（号码直登为主路径，四类旧标识保留作过渡兼容）。
+///
+/// 标识用户的是 `id`（TimeId 生成）；查找顺序：
+/// 1. **号码直登**：纯数字且 < 2^48 → 直查主键 `id=?1`（主键查询，O(log n)）；
+///    越界直接返回「号码不存在」（调用方不进 argon2）。未命中落入旧路径兜底
+///    （11 位数字可能是手机号，是过渡期的合法登录标识）。
+/// 2. 四类旧标识（过渡兼容，窗口期后关闭）：
+///    - 手机号保持字符串，直接查 `phone TEXT`（便于 `LIKE` 查找，不压缩）
+///    - 企业邮箱用完整地址（大小写不敏感），查 `email TEXT`
+///    - 身份证号压缩成 i64 查 `id_card_i64`（**仅作登录标识，不用于 ID**）
+///    - 姓名可能重名，命中多条直接拒绝（提示改用唯一标识）
+/// 3. 最后用 `username` 精确匹配兜底（PANGU 保留名、注册用户、旧库账号）
 pub fn find_login(db: &Connection, input: &str) -> Result<LoginRow> {
     let input = input.trim();
+
+    // 号码直登（主路径）
+    if let Some(n) = parse_login_number(input) {
+        if n >= NUMBER_LIMIT {
+            return Err(anyhow!("号码不存在"));
+        }
+        let rows = query_login_rows(db, "id=?1", rusqlite::types::Value::Integer(n as i64))?;
+        if let Some(row) = rows.into_iter().next() {
+            return Ok(row);
+        }
+        // 号码未命中：不直接拒绝——过渡期 11 位数字可能是手机号，落入旧路径
+    }
+
     let kind = classify_login(input);
     let rows = match kind {
         LoginKind::Phone => query_login_rows(
@@ -368,4 +418,69 @@ pub fn find_login(db: &Connection, input: &str) -> Result<LoginRow> {
 /// 该用户 ID 是否为创世种子 PANGU（线上 id 形态比较）。
 pub fn is_pangu(uid: &str) -> bool {
     uid == to_wire(PANGU_ID)
+}
+
+// ============================================================
+// 测试：号码直登
+// ============================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::hash_password;
+
+    #[test]
+    fn parse_login_number_basic() {
+        assert_eq!(parse_login_number("850123456789"), Some(850_123_456_789));
+        assert_eq!(parse_login_number(" 0 "), Some(0));
+        assert_eq!(parse_login_number("000000000000"), Some(0)); // 前导零
+        assert_eq!(parse_login_number(""), None);
+        assert_eq!(parse_login_number("-1"), None);
+        assert_eq!(parse_login_number("8501 2345 6789"), None); // 含空格不算纯数字
+        assert_eq!(parse_login_number("abc"), None);
+        // 超长数字串不解析（防溢出），交由调用方按"不存在"处理
+        assert_eq!(parse_login_number(&"9".repeat(21)), None);
+    }
+
+    #[test]
+    fn group_digits_format() {
+        assert_eq!(group_digits("850123456789"), "8501 2345 6789");
+        assert_eq!(group_digits("12345678"), "1234 5678");
+        assert_eq!(group_digits("1234"), "1234");
+        assert_eq!(group_digits("0"), "0");
+    }
+
+    #[test]
+    fn find_login_by_number() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let mut ids = BeijingTimeId::new(1);
+        let hash = hash_password("secret1").unwrap();
+        let uid = ids.next_id(IdKind::User).as_i64();
+        conn.execute(
+            "INSERT INTO users (id,username,password_hash,role,created_at,name) VALUES (?1,?2,?3,?4,?5,?6)",
+            rusqlite::params![uid, "zhangsan", hash, "user", "2026-01-01", "张三"],
+        )
+        .unwrap();
+
+        // 号码 = id 本身
+        let row = find_login(&conn, &uid.to_string()).unwrap();
+        assert_eq!(row.0, uid);
+
+        // 不存在但未越界：错误（过渡期可能落到手机号/username 兜底）
+        assert!(find_login(&conn, "111111111111").is_err());
+        // 越界：直接判号码不存在（不进 argon2）
+        let e = find_login(&conn, &NUMBER_LIMIT.to_string()).unwrap_err();
+        assert!(e.to_string().contains("号码不存在"));
+
+        // PANGU 0 号走号码登录（此处手工建表，创世种子另行注入）
+        let pangu_hash = hash_password("pangu-test").unwrap();
+        conn.execute(
+            "INSERT INTO users (id,username,password_hash,role,created_at,name) VALUES (0,'PANGU',?1,'admin','2026-01-01','盘古')",
+            rusqlite::params![pangu_hash],
+        )
+        .unwrap();
+        let p = find_login(&conn, "0").unwrap();
+        assert_eq!(p.0, PANGU_ID);
+    }
 }

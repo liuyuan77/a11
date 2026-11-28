@@ -34,6 +34,59 @@ fn main() -> eframe::Result {
     }))
 }
 
+/// CSV 字段转义：含逗号 / 引号 / 换行的字段用引号包裹（内部引号翻倍）。
+fn csv_field(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// 导出「姓名-号码」对照 CSV（登录改号码直登后的配套，供打印 / 工牌）。
+///
+/// 落在数据库同目录，文件名带时间戳避免覆盖；UTF-8 BOM 保证 Excel 直接打开不乱码。
+/// 列：姓名 / 号码（纯数字）/ 分组显示（4 位一组）。PANGU（0 号）是系统账号不列入。
+fn export_number_csv(conn: &a11::rusqlite::Connection, db_path: &str) -> anyhow::Result<String> {
+    use a11::db::group_digits;
+    use a11::model::BeijingDateTime;
+    use std::fmt::Write as _;
+
+    let mut stmt = conn.prepare(
+        "SELECT name, id FROM users WHERE id != 0 ORDER BY id",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+
+    let now = BeijingDateTime::now();
+    let stem = std::path::Path::new(db_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("a11_server")
+        .to_string();
+    let path = format!(
+        "{}-号码对照-{}.csv",
+        stem,
+        now.to_date_string().replace('-', "")
+    );
+
+    let mut out = String::from("\u{FEFF}姓名,号码,分组显示\n");
+    for (name, id) in &rows {
+        let _ = writeln!(
+            out,
+            "{},{},{}",
+            csv_field(name),
+            id,
+            group_digits(&id.to_string())
+        );
+    }
+    std::fs::write(&path, out.as_bytes())?;
+    Ok(path)
+}
+
 /// egui 内置字体不含汉字，加载系统中文字体（找到第一个存在的就用）。
 fn load_cjk_fonts(ctx: &egui::Context) {
     const CANDIDATES: &[&str] = &[
@@ -60,10 +113,10 @@ fn load_cjk_fonts(ctx: &egui::Context) {
     eprintln!("[警告] 未找到系统中文字体，界面中文可能显示为方框");
 }
 
-/// 后台导入任务的进度消息。
+/// 后台导入任务的进度消息。Done 携带（写入数, 落选数, 号码对照表路径）。
 enum Progress {
     Log(String),
-    Done(Result<(usize, usize), String>),
+    Done(Result<(usize, usize, Option<String>), String>),
 }
 
 #[derive(Default)]
@@ -84,8 +137,8 @@ struct PanguApp {
     busy: bool,
     rx: Option<Receiver<Progress>>,
     logs: Vec<String>,
-    /// 导入结果 (写入数, 落选数)
-    done: Option<(usize, usize)>,
+    /// 导入结果 (写入数, 落选数, 对照表路径)
+    done: Option<(usize, usize, Option<String>)>,
 }
 
 impl PanguApp {
@@ -161,7 +214,7 @@ impl PanguApp {
             let send = |m: Progress| {
                 let _ = tx.send(m);
             };
-            let run = || -> anyhow::Result<(usize, usize)> {
+            let run = || -> anyhow::Result<(usize, usize, Option<String>)> {
                 if std::path::Path::new(&db_path).exists() {
                     send(Progress::Log(format!("[警告] 目标库已存在，将被打开复用（不删除已有数据）：{db_path}")));
                 }
@@ -174,7 +227,22 @@ impl PanguApp {
                     "[写入] 成功 {created} 人，落选 {} 行（原因见预览表）",
                     skipped.len()
                 )));
-                Ok((created, skipped.len()))
+                // 导出「姓名-号码」对照 CSV（供打印 / 工牌，登录改号码直登后的配套）
+                let csv = if created > 0 {
+                    match export_number_csv(&conn, &db_path) {
+                        Ok(p) => {
+                            send(Progress::Log(format!("[导出] 姓名-号码对照表：{p}")));
+                            Some(p)
+                        }
+                        Err(e) => {
+                            send(Progress::Log(format!("[导出] 对照表失败：{e:#}")));
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                Ok((created, skipped.len(), csv))
             };
             match run() {
                 Ok(r) => send(Progress::Done(Ok(r))),
@@ -193,8 +261,8 @@ impl PanguApp {
                 Progress::Done(res) => {
                     finished = true;
                     match res {
-                        Ok((created, skipped)) => {
-                            self.done = Some((created, skipped));
+                        Ok((created, skipped, csv)) => {
+                            self.done = Some((created, skipped, csv));
                             self.log(format!("[完成] 共写入 {created} 个用户，落选 {skipped} 行"));
                         }
                         Err(e) => self.log(format!("[失败] {e}")),
@@ -332,12 +400,18 @@ impl eframe::App for PanguApp {
                     ui.label(egui::RichText::new("（先选花名册）").weak());
                 }
             });
-            if let Some((created, skipped)) = self.done {
+            if let Some((created, skipped, csv)) = self.done.clone() {
                 ui.add_space(8.0);
                 ui.colored_label(
                     egui::Color32::LIGHT_GREEN,
                     format!("✔ 完成：写入 {created} 人，落选 {skipped} 行"),
                 );
+                if let Some(p) = &csv {
+                    ui.colored_label(
+                        egui::Color32::LIGHT_BLUE,
+                        format!("📄 号码对照表：{p}"),
+                    );
+                }
                 ui.label(
                     "把生成的库文件放到 server.exe 同目录（命名 a11_server.db）或设 A11_DB 指向它，即可启动服务端。",
                 );

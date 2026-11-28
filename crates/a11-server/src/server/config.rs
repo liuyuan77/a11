@@ -12,7 +12,9 @@
 //! | `A11_PUBLIC_SCHEME` | `http` | 对外协议，`https` 时启用 Cookie Secure + HSTS（反向代理场景用） |
 //! | `A11_ALLOWED_ORIGINS` | 空 | 允许的跨源 Origin（逗号分隔）；空则拒绝所有跨源 |
 //! | `A11_SESSION_HOURS` | 24 | 会话空闲过期时长（小时） |
-//! | `A11_LOGIN_MAX_FAIL` | 5 | 登录失败次数阈值 |
+//! | `A11_LOGIN_MAX_FAIL` | 5 | 登录失败次数阈值（普通号码，按号码计数） |
+//! | `A11_PANGU_LOGIN_MAX_FAIL` | 3 | 0 号（PANGU）失败阈值：创世期它是最值钱账号且 0 人尽皆知，从严 |
+//! | `A11_IP_LOGIN_MAX_FAIL` | 20 | IP 层全局失败阈值：防换号扫号（同一 IP 累计所有登录失败） |
 //! | `A11_LOGIN_LOCK_MINUTES` | 15 | 触发限流后的锁定时长（分钟） |
 //! | `A11_AUDIT_LOG` | `a11_audit.log` | 审计日志文件路径 |
 
@@ -40,8 +42,12 @@ pub(crate) struct SecurityConfig {
     pub allowed_origins: Vec<String>,
     /// 会话空闲过期时长
     pub session_ttl: Duration,
-    /// 登录失败次数阈值
+    /// 登录失败次数阈值（普通号码，按号码计数）
     pub login_max_fail: usize,
+    /// 0 号（PANGU）失败阈值（从严）
+    pub pangu_login_max_fail: usize,
+    /// IP 层全局失败阈值（防扫号）
+    pub ip_login_max_fail: usize,
     /// 限流锁定时长
     pub login_lock: Duration,
     /// 审计日志路径
@@ -82,6 +88,8 @@ impl SecurityConfig {
             allowed_origins,
             session_ttl: Duration::from_secs(env_usize("A11_SESSION_HOURS", 24) as u64 * 3600),
             login_max_fail: env_usize("A11_LOGIN_MAX_FAIL", 5),
+            pangu_login_max_fail: env_usize("A11_PANGU_LOGIN_MAX_FAIL", 3),
+            ip_login_max_fail: env_usize("A11_IP_LOGIN_MAX_FAIL", 20),
             login_lock: Duration::from_secs(
                 env_usize("A11_LOGIN_LOCK_MINUTES", 15) as u64 * 60,
             ),

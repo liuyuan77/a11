@@ -235,6 +235,20 @@ const Workbench = {
     toast(this.hidden ? '通讯录已隐藏' : '通讯录已显示', 'ok');
   },
 
+  /* ---------- 号码显示：4 位一组（与登录页同一套分段记忆规则） ---------- */
+  groupNumber(id) {
+    const d = String(id).replace(/\D/g, '');
+    return d.length <= 4 ? d : d.replace(/(\d{4})(?=\d)/g, '$1 ');
+  },
+
+  /** 复制号码（纯数字，供粘贴登录） */
+  async copyNumber(id) {
+    try {
+      await navigator.clipboard.writeText(String(id));
+      toast(`号码 ${this.groupNumber(id)} 已复制`, 'ok');
+    } catch (e) { toast('复制失败，请手动选择复制', 'err'); }
+  },
+
   /* ---------- 个人属性窗口（资料卡） ---------- */
   showContact(uid) {
     if (!S.me) return;
@@ -244,6 +258,7 @@ const Workbench = {
     const isAdmin = u.role === 'admin';
     const canRole = S.me.role === 'admin' && u.id !== S.me.id;
     const dept = String(u.dept || '').replace(/\s*\/\s*/g, ' › ') || '未分配部门';
+    const numStr = this.groupNumber(u.id);
     $('view-contacts').innerHTML = `
       <div class="contact-card">
         <div class="avatar">${esc(initial(displayName(u)))}</div>
@@ -252,6 +267,7 @@ const Workbench = {
         <div class="cc-attrs">
           <div><span>姓名</span><b>${esc(u.name || '—')}</b></div>
           <div><span>部门</span><b>${esc(dept)}</b></div>
+          <div class="cc-number" id="cc-number" title="点击复制号码（纯数字）"><span>号码</span><b>${esc(numStr)}</b></div>
           <div><span>登录名</span><b>${esc(u.username)}</b></div>
           <div><span>手机号</span><b>${esc(u.phone || '—')}</b></div>
           <div><span>企业邮箱</span><b>${esc(u.email || '—')}</b></div>
@@ -262,6 +278,8 @@ const Workbench = {
           ${u.id === S.me.id ? '' : '<button class="btn btn-primary" id="contact-send" type="button">发消息</button>'}
         </div>
       </div>`;
+    const numRow = $('cc-number');
+    if (numRow) numRow.onclick = () => this.copyNumber(u.id);
     const send = $('contact-send');
     if (send) send.onclick = () => this.startChatWith(uid);
     const roleBtn = $('contact-role');

@@ -52,6 +52,15 @@ pub(crate) fn register(
 }
 
 /// 登录：校验密码 → 绑定会话 → 下发 Ready（含用户/会话快照）+ 离线消息。
+///
+/// 登录标识 = 号码（id 本身，2026-11-28 定稿）；纯数字输入走主键直查，
+/// 四类旧标识（姓名/邮箱/手机/身份证）保留作过渡兼容，窗口期后关闭。
+///
+/// 限流双层挂号码（键全局生效，与 IP 无关）：
+/// - 0 号（PANGU）从严：`pangu_login_max_fail`（默认 3）次失败即锁
+/// - 普通号：`login_max_fail`（默认 5）次
+/// - IP 层全局：`ip_login_max_fail`（默认 20）次，防换号扫号
+/// 旧标识登录沿用原 "ip|标识" 键。PANGU 登录写审计加醒目标记。
 pub(crate) fn login(
     state: &AppState,
     token: &str,
@@ -60,34 +69,81 @@ pub(crate) fn login(
     password: &str,
     peer_ip: &str,
 ) -> Result<Vec<ServerMsg>> {
-    // 登录限流：按 "ip|用户名" 计数，防暴力破解。
-    let fail_key = format!("{peer_ip}|{username}");
-    if let Err(e) = state.check_login_allowed(&fail_key) {
-        state.audit("login_blocked", peer_ip, &format!("尝试登录 {username}：{e}"));
-        return Err(e);
+    use a11::db::{parse_login_number, NUMBER_LIMIT};
+
+    let input = username.trim();
+    let number = parse_login_number(input);
+
+    // 限流键清单：(key, 失败阈值)
+    let mut fail_keys: Vec<(String, usize)> = vec![(
+        format!("{peer_ip}|{input}"),
+        state.config.login_max_fail,
+    )];
+    if let Some(n) = number {
+        if n < NUMBER_LIMIT {
+            let per_num_max = if n == 0 {
+                state.config.pangu_login_max_fail
+            } else {
+                state.config.login_max_fail
+            };
+            fail_keys.push((format!("num:{n}"), per_num_max));
+        }
+    }
+    // IP 层全局阈值：所有键里最严的一个，防扫号
+    fail_keys.push((
+        format!("ip:{peer_ip}"),
+        state.config.ip_login_max_fail,
+    ));
+
+    for (key, max) in &fail_keys {
+        if let Err(e) = state.check_login_allowed_max(key, *max) {
+            state.audit("login_blocked", peer_ip, &format!("尝试登录 {input}：{e}"));
+            return Err(e);
+        }
     }
 
     let mut out = Vec::new();
-    // 用户不存在也计一次失败并给出与密码错误相同的提示，避免用户名枚举。
+    // 用户不存在也计一次失败并给出与密码错误相同的提示，避免号码枚举；
+    // 越界号码在 find_login 内直接拒绝，不进入 argon2。
     let found = {
         let db = state.db.lock().unwrap();
-        find_login(&db, username)
+        find_login(&db, input)
     };
     let (id_raw, real_username, hash, my_name, my_dept, my_phone, my_email) = match found {
         Ok(row) => row,
         Err(_) => {
-            state.note_login_failure(&fail_key);
-            state.audit("login_fail", peer_ip, &format!("登录失败（用户不存在）：{username}"));
+            for (key, _) in &fail_keys {
+                state.note_login_failure(key);
+            }
+            state.audit("login_fail", peer_ip, &format!("登录失败（号码或标识不存在）：{input}"));
             return Err(anyhow!("用户名或密码错误"));
         }
     };
+    let is_pangu_account = id_raw == 0;
     if !verify_password(password, &hash) {
-        state.note_login_failure(&fail_key);
-        state.audit("login_fail", peer_ip, &format!("登录失败：{username}"));
+        for (key, _) in &fail_keys {
+            state.note_login_failure(key);
+        }
+        state.audit(
+            "login_fail",
+            peer_ip,
+            &format!("登录失败：{input}（{}）", if is_pangu_account { "PANGU" } else { real_username.as_str() }),
+        );
         return Err(anyhow!("用户名或密码错误"));
     }
-    state.clear_login_failure(&fail_key);
-    state.audit("login_ok", peer_ip, &format!("登录成功：{real_username}"));
+    for (key, _) in &fail_keys {
+        state.clear_login_failure(key);
+    }
+    // PANGU（号码 0）登录写醒目审计：创世期它是最值钱账号
+    if is_pangu_account {
+        state.audit(
+            "login_ok",
+            peer_ip,
+            "★★ 登录成功：PANGU（创世种子，号码 0）★★",
+        );
+    } else {
+        state.audit("login_ok", peer_ip, &format!("登录成功：{real_username}"));
+    }
     let (role, must_change) = {
         let db = state.db.lock().unwrap();
         (role_of(&db, id_raw)?, must_change_pwd(&db, id_raw)?)
