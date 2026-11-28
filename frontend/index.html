@@ -19,10 +19,10 @@
 </script>
 
 <!-- 样式：主题令牌与通用组件 → 各视图模块 -->
-<link rel="stylesheet" href="css/theme.css?v=20">
-<link rel="stylesheet" href="css/auth.css?v=20">
-<link rel="stylesheet" href="css/app.css?v=20">
-<link rel="stylesheet" href="css/enroll.css?v=20">
+<link rel="stylesheet" href="css/theme.css?v=21">
+<link rel="stylesheet" href="css/auth.css?v=21">
+<link rel="stylesheet" href="css/app.css?v=21">
+<link rel="stylesheet" href="css/enroll.css?v=21">
 </head>
 <body>
 
@@ -76,6 +76,13 @@
       <path d="M7.5 13.8h3M7.5 17.2h6"/>
     </g>
   </symbol>
+  <symbol id="ico-key" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="8.5" cy="10" r="4"/>
+      <path d="M11.5 13l7 7M15.5 17l2-2M17.5 19l2-2"/>
+    </g>
+  </symbol>
+
   <symbol id="ico-logout" viewBox="0 0 24 24">
     <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       <path d="M10 4.5H6.5A2.5 2.5 0 0 0 4 7v10a2.5 2.5 0 0 0 2.5 2.5H10"/>
@@ -195,6 +202,10 @@
         <div class="rail-me">
           <span class="me-name" id="me-name"></span>
         </div>
+        <button class="rail-btn" id="btn-change-pwd" title="修改密码" aria-label="修改密码">
+          <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-key"/></svg>
+          <span class="rail-txt">改密</span>
+        </button>
         <button class="rail-btn rail-logout" id="btn-logout" title="退出登录" aria-label="退出登录">
           <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-logout"/></svg>
           <span class="rail-txt">退出</span>
@@ -317,17 +328,18 @@
   </div>
 </div>
 
-<!-- 创世账号首次登录强制改密：无取消按钮、不响应遮罩/ESC，改完才放行 -->
+<!-- 用户主动修改密码：由工具列「改密」打开，随时可取消，不阻断使用 -->
 <div class="mask" id="pwd-mask">
   <div class="modal" style="width:380px">
-    <h3>首次登录 · 必须修改密码</h3>
+    <h3>修改密码</h3>
     <p class="desc" style="line-height:1.7;margin-bottom:14px">
-      创世账号的初始密码是公开的。为保障系统安全，请先修改密码，之后才能继续使用。
+      请输入当前密码与新密码，修改后立即生效，下次登录请使用新密码。
     </p>
     <div class="field"><label>当前密码</label><input type="password" id="pwd-old" placeholder="请输入当前密码" autocomplete="current-password"></div>
     <div class="field"><label>新密码</label><input type="password" id="pwd-new" placeholder="至少 6 位" autocomplete="new-password"></div>
     <div class="field"><label>确认新密码</label><input type="password" id="pwd-new2" placeholder="再次输入新密码" autocomplete="new-password"></div>
     <div class="modal-actions">
+      <button class="btn btn-ghost" id="pwd-cancel" type="button">取消</button>
       <button class="btn btn-primary" id="pwd-ok">确认修改</button>
     </div>
   </div>
@@ -336,11 +348,11 @@
 <div id="toast"></div>
 
 <!-- 脚本：核心层 → 业务模块 → 工作台 → 入口（顺序不可颠倒） -->
-<script src="js/core.js?v=20"></script>
-<script src="js/auth.js?v=20"></script>
-<script src="js/chat.js?v=20"></script>
-<script src="js/enroll.js?v=20"></script>
-<script src="js/workbench.js?v=20"></script>
-<script src="js/app.js?v=20"></script>
+<script src="js/core.js?v=21"></script>
+<script src="js/auth.js?v=21"></script>
+<script src="js/chat.js?v=21"></script>
+<script src="js/enroll.js?v=21"></script>
+<script src="js/workbench.js?v=21"></script>
+<script src="js/app.js?v=21"></script>
 </body>
 </html>

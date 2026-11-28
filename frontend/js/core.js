@@ -133,9 +133,7 @@ const S = {
   blockCursor: '',
   active: null,
   tool: 'chat',
-  unread: {},
-  // 来自 Ready 的登录引导状态：mustChangePwd 未清前不得进入主界面
-  mustChangePwd: false
+  unread: {}
 };
 
 /** base64(payload) -> Message 对象（payload 为 UTF-8 JSON 字节） */

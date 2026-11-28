@@ -154,9 +154,6 @@ pub enum ServerMsg {
         me: UserView,
         users: Vec<UserView>,
         conversations: Vec<ServerConversation>,
-        /// 首次登录必须改密（所有账号初始密码均可推导）：前端弹出不可跳过的改密框
-        #[serde(default)]
-        must_change_password: bool,
     },
     Ok {
         message: String,

@@ -13,7 +13,7 @@ use a11::model::{IdCardRecord, ServerMsg, UserView};
 use a11::model::{IdCard, IdKind};
 
 use crate::state::{broadcast_users, AppState, Session};
-use crate::util::{hash_password, now, to_raw, to_wire};
+use crate::util::{hash_password, to_raw, to_wire};
 
 /// 身份证查阅：敏感数据独立资源（id_cards 表），
 /// 不进全员快照；每次查阅写审计（谁在何时查过）。
@@ -114,9 +114,9 @@ pub(crate) fn create_user(
         let mut db = state.db.lock().unwrap();
         let tx = db.transaction()?;
         tx.execute(
-            "INSERT INTO users (id,password_hash,created_at,name,dept,phone,email,must_change_pwd) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,1)",
-            params![id_raw, hash, now(), name.trim(), dept.trim(), phone, email],
+            "INSERT INTO users (id,password_hash,name,dept,phone,email) \
+             VALUES (?1,?2,?3,?4,?5,?6)",
+            params![id_raw, hash, name.trim(), dept.trim(), phone, email],
         )
         .map_err(|e| {
             if e.to_string().contains("UNIQUE") {

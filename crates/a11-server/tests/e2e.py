@@ -111,11 +111,9 @@ def main():
                                 Client("bob" + SUF), Client("carol" + SUF))
 
     # ---------- 1) admin 登录 + 单人录入三人（注册命令已删除，登录只用工号） ----------
-    # 独立临时库由调用方保证干净（见 README）；PANGU 首登需改密。
+    # 独立临时库由调用方保证干净（见 README）；无强制改密，主动改密验证命令仍可用。
     admin_ready = login_resp(admin, "0", "admin123")
-    if admin_ready.get("must_change_password"):
-        admin.call("change_password", old_password="admin123", new_password="e2e_admin_pwd")
-        admin_ready = admin.call("resume")[0]
+    admin.call("change_password", old_password="admin123", new_password="e2e_admin_pwd")
 
     # 每个测试用户用唯一手机号 / 邮箱 / 身份证，保证可在同一库重复执行
     def enroll(name, phone_tail, email_local, idcard):

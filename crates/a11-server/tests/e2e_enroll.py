@@ -64,7 +64,7 @@ def main():
         r = cmd(op, "login", id="0", password="admin123")
         assert r["ok"], r
         ready = [x for x in r["responses"] if x["evt"] == "ready"][0]
-        assert ready["must_change_password"] is True
+        # 无强制改密标志：主动改密验证 change_password 仍可用
         cmd(op, "change_password", old_password="admin123", new_password="newadmin123")
 
         # 2. 严格校验拒绝

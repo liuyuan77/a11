@@ -470,17 +470,9 @@ pub fn write_users(
 
     for (id, hash, name, dept, phone, email, id_card_i64) in pending {
         let res = conn.execute(
-            "INSERT INTO users (id,password_hash,created_at,name,dept,phone,email,must_change_pwd) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,1)",
-            params![
-                id,
-                hash,
-                crate::util::now(),
-                name,
-                dept,
-                phone,
-                email
-            ],
+            "INSERT INTO users (id,password_hash,name,dept,phone,email) \
+             VALUES (?1,?2,?3,?4,?5,?6)",
+            params![id, hash, name, dept, phone, email],
         );
         match res {
             Ok(_) => {

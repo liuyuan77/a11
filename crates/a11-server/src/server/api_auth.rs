@@ -10,7 +10,7 @@ use rusqlite::params;
 
 use a11::model::{Message, ServerMsg, UserInfo};
 
-use crate::db::{find_login, must_change_pwd};
+use crate::db::find_login;
 use crate::query::{conversations_snapshot, users_snapshot};
 use crate::state::{broadcast_users, AppState, Session};
 use crate::util::{hash_password, row_to_message, to_raw, to_wire, verify_password};
@@ -92,10 +92,6 @@ pub(crate) fn login(
         state.clear_login_failure(key);
     }
     state.audit("login_ok", peer_ip, &format!("登录成功：工号 {input}"));
-    let must_change = {
-        let db = state.db.lock().unwrap();
-        must_change_pwd(&db, id_raw)?
-    };
     let id = to_wire(id_raw);
 
     state.bind_session(token, session, id.clone());
@@ -113,7 +109,6 @@ pub(crate) fn login(
         },
         users,
         conversations,
-        must_change_password: must_change,
     });
 
     // 离线消息补发：作为登录响应直接返回
@@ -158,9 +153,7 @@ pub(crate) fn logout(
 }
 
 /// 修改当前用户密码：须校验当前密码，新密码至少 6 位且不得与旧密码相同。
-///
-/// 成功后清除 `must_change_pwd` 标志（全员首登强制改密）。
-/// 哈希操作放在数据库锁外执行，避免 Argon2 期间阻塞其他请求。
+/// 由用户主动触发（无强制改密标志）；哈希操作放在数据库锁外执行，避免 Argon2 期间阻塞其他请求。
 pub(crate) fn change_password(
     state: &AppState,
     session: &Arc<Session>,
@@ -191,7 +184,7 @@ pub(crate) fn change_password(
     {
         let db = state.db.lock().unwrap();
         db.execute(
-            "UPDATE users SET password_hash=?1, must_change_pwd=0 WHERE id=?2",
+            "UPDATE users SET password_hash=?1 WHERE id=?2",
             params![new_hash, uid_raw],
         )?;
     }

@@ -98,8 +98,8 @@ $('forgot-mask').onclick = e => {
 
 })();
 
-/* ---------- 首次登录强制改密（创世账号 PANGU） ----------
-   弹窗无取消按钮、不响应遮罩点击/ESC，改密成功才由后端清除标志并放行。 */
+/* ---------- 主动修改密码 ----------
+   由工具列「改密」打开，可随时取消；后端不再有强制改密标志。 */
 function showChangePwd() {
   const mask = $('pwd-mask');
   if (!mask) return;
@@ -108,6 +108,11 @@ function showChangePwd() {
   $('pwd-new2').value = '';
   mask.style.display = 'flex';
   setTimeout(() => $('pwd-old').focus(), 0);
+}
+
+function closeChangePwd() {
+  const mask = $('pwd-mask');
+  if (mask) mask.style.display = 'none';
 }
 
 async function submitChangePwd() {
@@ -122,11 +127,8 @@ async function submitChangePwd() {
   btn.disabled = true;
   try {
     await invoke('change_password', { oldPassword: oldPwd, newPassword: newPwd });
-    $('pwd-mask').style.display = 'none';
-    S.mustChangePwd = false;
-    toast('密码修改成功', 'ok');
-    // 改完进入主界面，逻辑在 app.js 的 enterWorkbench
-    if (typeof enterWorkbench === 'function') enterWorkbench();
+    closeChangePwd();
+    toast('密码修改成功，下次登录请使用新密码', 'ok');
   } catch (e) {
     toast(e, 'err');
   } finally {
@@ -135,6 +137,9 @@ async function submitChangePwd() {
 }
 
 $('pwd-ok').onclick = submitChangePwd;
+$('pwd-cancel').onclick = closeChangePwd;
+const changeBtn = $('btn-change-pwd');
+if (changeBtn) changeBtn.onclick = showChangePwd;
 ['pwd-old', 'pwd-new', 'pwd-new2'].forEach(id => {
   $(id).onkeydown = e => {
     if (e.key === 'Enter') { e.preventDefault(); $('pwd-ok').click(); }

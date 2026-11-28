@@ -12,12 +12,6 @@ function handleEvent(e) {
       S.convs = e.conversations;
       hideBoot();
       $('auth').style.display = 'none';
-      S.mustChangePwd = !!e.must_change_password;
-      if (S.mustChangePwd) {
-        // 所有账号初始密码可推导：先强制改密，改完由 auth.js 调用 enterWorkbench 继续
-        showChangePwd();
-        break;
-      }
       enterWorkbench();
       break;
     case 'ok': toast(e.message, 'ok'); break;
@@ -84,7 +78,7 @@ function handleEvent(e) {
   }
 }
 
-/** 认证完成（含强制改密）后进入主界面 */
+/** 认证完成后进入主界面 */
 function enterWorkbench() {
   // 必须显式设成 block：CSS 里 #app 默认 display:none，
   // 若只清空内联样式会回落到 CSS 的 none，主界面将一片空白。
