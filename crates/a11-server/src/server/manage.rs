@@ -23,7 +23,8 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::extract::State;
+use anyhow::Result;
+use axum::extract::{Query, State};
 use axum::http::header::{CACHE_CONTROL, COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
@@ -31,13 +32,15 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use rand::rngs::OsRng;
 use rand::RngCore;
+use rusqlite::Connection;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::watch;
 
 use crate::config::{addr_port, valid_addr, ConfigFile, SecurityConfig};
 use crate::db::find_login;
 use crate::state::AppState;
-use crate::util::verify_password;
+use crate::util::{to_wire, verify_password};
 
 /// 管理会话 cookie（与业务 `a11_sid` 完全隔离；本机回环，不加 Secure）。
 const MGMT_COOKIE: &str = "a11_mgmt";
@@ -90,7 +93,7 @@ impl ManageState {
     }
 }
 
-/// 组装管理口路由：管理页 + 登录 + 状态 + 配置 + 关停 + 工具下载。
+/// 组装管理口路由：管理页 + 登录 + 状态 + 配置 + 关停 + 身份库阅读（只读）。
 pub(crate) fn build_router(state: ManageState) -> Router {
     Router::new()
         .route("/", get(index))
@@ -99,6 +102,9 @@ pub(crate) fn build_router(state: ManageState) -> Router {
         .route("/api/status", get(status))
         .route("/api/config", post(save_config))
         .route("/api/shutdown", post(shutdown_now))
+        .route("/api/identity/overview", get(identity_overview))
+        .route("/api/identity/table", get(identity_table))
+        .route("/api/identity/audit", get(identity_audit))
         .with_state(state)
         .layer(axum::middleware::from_fn(security_mw))
 }
@@ -346,6 +352,351 @@ async fn shutdown_now(State(st): State<ManageState>, headers: HeaderMap) -> Resp
 }
 
 // ============================================================
+// 身份库阅读（回环只读）：用来检查分库/字段/数据的实行情况
+//
+// 设计约束：
+// - 只能读，不能改；所有列显式白名单，password 哈希永不进入任何视图；
+// - 表名与列名均为编译期常量，拼 SQL 无注入面；
+// - 每次阅读都写审计（谁在何时看了哪张表），与业务口身份证查阅同口径；
+// - id 以线上十进制字符串输出，避免浏览器 Number 精度丢失。
+// ============================================================
+
+/// 可读表白名单。label 用于页面标签，headers 与 sql 的列一一对应。
+struct IdentityTable {
+    label: &'static str,
+    headers: &'static [&'static str],
+    sql: &'static str,
+    /// 该列存压缩后的 i64，需解压为 18 位身份证；0 表示未填。
+    decode_card_col: Option<usize>,
+    /// 这些列是领域 id（i64），须转成线上字符串。
+    wire_cols: &'static [usize],
+}
+
+const IDENTITY_TABLE_NAMES: &[&str] = &[
+    "users",
+    "id_cards",
+    "departments",
+    "department_members",
+    "groups",
+    "relations",
+    "terminals",
+];
+
+fn identity_table_spec(name: &str) -> Option<IdentityTable> {
+    Some(match name {
+        "users" => IdentityTable {
+            label: "用户（工号 / 姓名 / 手机 / 邮箱，不含密码哈希）",
+            headers: &["工号", "姓名", "手机", "邮箱"],
+            sql: "SELECT id, name, phone, COALESCE(email,'') FROM users ORDER BY name",
+            decode_card_col: None,
+            wire_cols: &[0],
+        },
+        "id_cards" => IdentityTable {
+            label: "身份证（独立表，按 user_id 关联，不进用户快照）",
+            headers: &["工号", "姓名", "身份证"],
+            sql: "SELECT c.user_id, COALESCE(u.name,''), c.id_card_i64 \
+                  FROM id_cards c LEFT JOIN users u ON u.id = c.user_id ORDER BY u.name",
+            decode_card_col: Some(2),
+            wire_cols: &[0],
+        },
+        "departments" => IdentityTable {
+            label: "部门（parent_id 自含层级）",
+            headers: &["部门号", "名称", "上级部门号"],
+            sql: "SELECT id, name, parent_id FROM departments ORDER BY name",
+            decode_card_col: None,
+            wire_cols: &[0, 2],
+        },
+        "department_members" => IdentityTable {
+            label: "部门成员",
+            headers: &["工号", "部门号"],
+            sql: "SELECT user_id, dept_id FROM department_members ORDER BY dept_id, user_id",
+            decode_card_col: None,
+            wire_cols: &[0, 1],
+        },
+        "groups" => IdentityTable {
+            label: "会话 Group",
+            headers: &["会话号", "名称"],
+            sql: "SELECT id, name FROM groups ORDER BY id DESC",
+            decode_card_col: None,
+            wire_cols: &[0],
+        },
+        "relations" => IdentityTable {
+            label: "会话成员（id=用户，parent=会话）",
+            headers: &["工号", "会话号"],
+            sql: "SELECT id, parent FROM relations ORDER BY parent, id",
+            decode_card_col: None,
+            wire_cols: &[0, 1],
+        },
+        "terminals" => IdentityTable {
+            label: "终端台账（锚点认定 / 资产核对 / 显示器仅统计）",
+            headers: &[
+                "终端号", "MachineGuid", "SystemUUID", "SN", "CPU", "MAC集", "硬盘序列号集",
+                "品牌型号", "类别", "内存", "显卡", "硬盘容量", "系统版本", "安装时间",
+                "显示器(仅统计)", "状态", "待核实", "首见", "末次握手", "审计",
+            ],
+            sql: "SELECT id, machine_guid, system_uuid, terminal_sn, cpu, mac_set, disk_serial_set, \
+                  brand_model, terminal_kind, memory, gpu, disk_capacity, os_version, os_install_time, \
+                  monitors, status, review, first_seen, last_hello, audit FROM terminals ORDER BY id",
+            decode_card_col: None,
+            wire_cols: &[0],
+        },
+        _ => return None,
+    })
+}
+
+/// 期望结构：服务端开库时校验的就是这些表/列，页面把校验结果直接展示出来。
+const EXPECTED_IDENTITY_SCHEMA: &[(&str, &[&str])] = &[
+    ("users", &["id", "password", "name", "phone", "email"]),
+    ("id_cards", &["user_id", "id_card_i64"]),
+    ("departments", &["id", "name", "parent_id"]),
+    ("department_members", &["user_id", "dept_id"]),
+    ("groups", &["id", "name"]),
+    ("relations", &["id", "parent"]),
+    (
+        "terminals",
+        &[
+            "id", "machine_guid", "system_uuid", "terminal_sn", "cpu", "mac_set",
+            "disk_serial_set", "brand_model", "terminal_kind", "memory", "gpu",
+            "disk_capacity", "os_version", "os_install_time", "monitors", "status",
+            "review", "first_seen", "last_hello", "audit",
+        ],
+    ),
+];
+
+/// 已废弃列：服务端开库时会拒绝它们，页面也标红便于核对。
+const LEGACY_USER_COLS: &[&str] = &[
+    "username", "role", "created_at", "must_change_pwd", "id_card_i64", "password_hash", "dept",
+];
+
+/// 总览：实际路径 + 结构核对 + 行数 + 创世种子 + 审计日志状态。
+async fn identity_overview(State(st): State<ManageState>, headers: HeaderMap) -> Response {
+    if !st.authed(&headers) {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录管理口");
+    }
+    let data = match identity_overview_data(&st) {
+        Ok(v) => v,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+    st.app.audit("mgmt_identity_read", "0", "身份库阅读：总览与结构核对");
+    json_ok(json!({ "ok": true, "data": data }))
+}
+
+fn identity_overview_data(st: &ManageState) -> Result<Value> {
+    use rusqlite::params;
+
+    let db_path = a11::db::identity_db_path();
+    let res_path = a11::db::resource_db_path(&db_path).to_string_lossy().into_owned();
+    let db = st.app.db.lock().unwrap();
+
+    let table_names = |schema: &str| -> Result<Vec<String>> {
+        let sql = format!("SELECT name FROM {schema}.sqlite_master WHERE type='table' ORDER BY name");
+        let mut stmt = db.prepare(&sql)?;
+        Ok(stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?)
+    };
+    let main_tables = table_names("main")?;
+    let res_tables = table_names("res")?;
+
+    let mut schema_view = Vec::new();
+    for (table, expected) in EXPECTED_IDENTITY_SCHEMA {
+        let actual: Vec<String> = {
+            let mut stmt = db.prepare(&format!("PRAGMA main.table_info({table})"))?;
+            stmt.query_map([], |r| r.get::<_, String>(1))?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        // 废弃列清单只针对 users：id_card_i64 在 users 是旧列，
+        // 在 id_cards 表本身却是正经列，不能一视同仁判红。
+        let legacy: Vec<String> = if *table == "users" {
+            actual
+                .iter()
+                .filter(|c| LEGACY_USER_COLS.contains(&c.as_str()))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let missing: Vec<String> = expected
+            .iter()
+            .filter(|c| !actual.iter().any(|a| a.as_str() == **c))
+            .map(|s| s.to_string())
+            .collect();
+        let rows: i64 = db
+            .query_row(&format!("SELECT COUNT(*) FROM main.{table}"), [], |r| r.get(0))
+            .unwrap_or(0);
+        let ok = main_tables.iter().any(|t| t == *table) && missing.is_empty() && legacy.is_empty();
+        schema_view.push(json!({
+            "table": table,
+            "expected": expected,
+            "actual": actual,
+            "missing": missing,
+            "legacy": legacy,
+            "rows": rows,
+            "ok": ok,
+        }));
+    }
+
+    let pangu_seed: i64 = db
+        .query_row("SELECT COUNT(*) FROM users WHERE id=0", [], |r| r.get(0))
+        .unwrap_or(0);
+    let fallback: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM terminals WHERE id=?1",
+            params![a11::terminal::TERMINAL_FALLBACK_ID],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    let audit_path = st.app.config.audit_log.clone();
+    let audit_bytes = std::fs::metadata(&audit_path).map(|m| m.len()).unwrap_or(0);
+    let tables: Vec<Value> = IDENTITY_TABLE_NAMES
+        .iter()
+        .map(|name| {
+            let spec = identity_table_spec(name).unwrap();
+            json!({ "name": name, "label": spec.label })
+        })
+        .collect();
+
+    Ok(json!({
+        "identity": {
+            "db": db_path,
+            "resource_db": res_path,
+            "db_exists": std::path::Path::new(&db_path).exists(),
+            "resource_exists": std::path::Path::new(&res_path).exists(),
+            "audit_log": audit_path,
+            "audit_bytes": audit_bytes,
+            "pangu_seed": pangu_seed == 1,
+            "fallback_terminal": fallback >= 1,
+        },
+        "schema": schema_view,
+        "main_tables": main_tables,
+        "resource_tables": res_tables,
+        "tables": tables,
+    }))
+}
+
+#[derive(Deserialize)]
+struct TableQuery {
+    name: String,
+}
+
+/// 单表只读：表名必须在白名单内，列全部显式列出（绝无 password）。
+async fn identity_table(
+    State(st): State<ManageState>,
+    headers: HeaderMap,
+    Query(q): Query<TableQuery>,
+) -> Response {
+    if !st.authed(&headers) {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录管理口");
+    }
+    let Some(spec) = identity_table_spec(&q.name) else {
+        return json_err(StatusCode::BAD_REQUEST, "未知表名（仅可阅读身份库白名单表）");
+    };
+    let (headers, rows) = {
+        let db = st.app.db.lock().unwrap();
+        match read_identity_table(&db, &spec) {
+            Ok(v) => v,
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        }
+    };
+    st.app.audit(
+        "mgmt_identity_read",
+        "0",
+        &format!("身份库阅读：表 {}（{} 行）", q.name, rows.len()),
+    );
+    json_ok(json!({
+        "ok": true,
+        "name": q.name,
+        "label": spec.label,
+        "headers": headers,
+        "rows": rows,
+    }))
+}
+
+fn db_cell(v: rusqlite::types::ValueRef<'_>) -> Value {
+    match v {
+        rusqlite::types::ValueRef::Null => Value::Null,
+        rusqlite::types::ValueRef::Integer(i) => json!(i),
+        rusqlite::types::ValueRef::Real(f) => json!(f),
+        rusqlite::types::ValueRef::Text(t) => json!(String::from_utf8_lossy(t)),
+        rusqlite::types::ValueRef::Blob(_) => json!("<blob>"),
+    }
+}
+
+fn read_identity_table(db: &Connection, spec: &IdentityTable) -> Result<(Vec<String>, Vec<Vec<Value>>)> {
+    let mut stmt = db.prepare(spec.sql)?;
+    let headers: Vec<String> = spec.headers.iter().map(|s| s.to_string()).collect();
+    let ncols = spec.headers.len();
+    let mut mapped = stmt.query_map([], |row| {
+        (0..ncols)
+            .map(|i| Ok(db_cell(row.get_ref(i)?)))
+            .collect::<std::result::Result<Vec<Value>, rusqlite::Error>>()
+    })?;
+    let mut rows = Vec::new();
+    while let Some(row) = mapped.next().transpose()? {
+        let mut cells = row;
+        // 领域 id 一律转字符串，避免 JS Number 精度丢失。
+        for &i in spec.wire_cols {
+            if let Some(v) = cells.get_mut(i) {
+                if let Some(n) = v.as_i64() {
+                    *v = json!(to_wire(n));
+                }
+            }
+        }
+        if let Some(i) = spec.decode_card_col {
+            if let Some(v) = cells.get_mut(i) {
+                if let Some(n) = v.as_i64() {
+                    *v = json!(if n == 0 {
+                        String::new()
+                    } else {
+                        a11::model::IdCard::from_i64(n).to_string()
+                    });
+                }
+            }
+        }
+        rows.push(cells);
+    }
+    Ok((headers, rows))
+}
+
+#[derive(Deserialize)]
+struct AuditQuery {
+    #[serde(default = "default_audit_lines")]
+    lines: usize,
+}
+
+fn default_audit_lines() -> usize {
+    100
+}
+
+/// 审计日志尾部：验证「阅读身份库会留痕」这一实行情况本身。
+async fn identity_audit(
+    State(st): State<ManageState>,
+    headers: HeaderMap,
+    Query(q): Query<AuditQuery>,
+) -> Response {
+    if !st.authed(&headers) {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录管理口");
+    }
+    let n = q.lines.clamp(1, 500);
+    st.app.audit(
+        "mgmt_identity_read",
+        "0",
+        &format!("身份库阅读：审计日志尾部（{n} 行）"),
+    );
+    let path = st.app.config.audit_log.clone();
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let all: Vec<&str> = text.lines().collect();
+    let tail: Vec<&str> = all[all.len().saturating_sub(n)..].to_vec();
+    json_ok(json!({
+        "ok": true,
+        "path": path,
+        "total": all.len(),
+        "lines": tail,
+    }))
+}
+
+// ============================================================
 // 小工具
 // ============================================================
 
@@ -382,5 +733,33 @@ mod tests {
         assert!(matches!(a11::db::parse_login_number("0"), Some(0)));
         assert!(matches!(a11::db::parse_login_number("0000"), Some(0)));
         assert!(!matches!(a11::db::parse_login_number("8501"), Some(0)));
+    }
+
+    #[test]
+    fn identity_whitelist_never_reads_password() {
+        for name in IDENTITY_TABLE_NAMES {
+            let spec = identity_table_spec(name).unwrap();
+            assert!(!spec.sql.contains("password"), "{name} 不得读取 password");
+            assert!(!spec.headers.is_empty(), "{name} 缺少表头");
+        }
+        // 白名单外一律拒绝（含系统表与变体拼写）。
+        for bad in ["sqlite_master", "users_password", "", "id_cards;DROP TABLE users"] {
+            assert!(identity_table_spec(bad).is_none(), "{bad} 不应可读");
+        }
+        // 只有 id_cards 需要解压身份证列。
+        for name in IDENTITY_TABLE_NAMES {
+            let spec = identity_table_spec(name).unwrap();
+            assert_eq!(spec.decode_card_col.is_some(), *name == "id_cards");
+        }
+    }
+
+    #[test]
+    fn expected_schema_covers_all_readable_tables() {
+        for name in IDENTITY_TABLE_NAMES {
+            assert!(
+                EXPECTED_IDENTITY_SCHEMA.iter().any(|(t, _)| t == name),
+                "可读表 {name} 必须有结构核对项"
+            );
+        }
     }
 }

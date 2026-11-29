@@ -114,8 +114,17 @@ fn identity_schema() -> String {
     IDENTITY_SCHEMA.replace("__DEPT_ROOT__", &DEPARTMENT_ROOT_ID.to_string())
 }
 
+/// 身份库实际路径：环境变量 `A11_DB` 优先，否则当前目录默认文件。
+///
+/// 管理口「身份库阅读」与 [`open_db`] 共用同一解析入口，确保页面展示的路径
+/// 就是服务端真正打开的那个文件（避免两处各写一遍逻辑导致展示与实际不一致）。
+pub fn identity_db_path() -> String {
+    std::env::var("A11_DB").unwrap_or_else(|_| DB_PATH.to_string())
+}
+
 /// 资源库路径 = 身份库同目录 `a11_resource.db`（固定文件名，不另设环境变量）。
-fn resource_db_path(identity_path: &str) -> std::path::PathBuf {
+/// 公开给管理口展示实际路径；推导规则仍只此一份。
+pub fn resource_db_path(identity_path: &str) -> std::path::PathBuf {
     let p = std::path::Path::new(identity_path);
     match p.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.join(RESOURCE_DB_FILE),
@@ -271,7 +280,7 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
 /// 服务端入口：按环境变量 `A11_DB`（缺省 `a11_identity.db`）打开既有身份库。
 /// 与旧 `init_db()` 的区别：库不存在时报错退出，绝不自建身份库。
 pub fn open_db() -> Result<Connection> {
-    let db_path = std::env::var("A11_DB").unwrap_or_else(|_| DB_PATH.to_string());
+    let db_path = identity_db_path();
     open_db_at(&db_path)
 }
 
@@ -378,6 +387,18 @@ mod tests {
             .unwrap();
         assert_eq!(default.parse::<i64>().unwrap(), DEPARTMENT_ROOT_ID);
         assert_ne!(default, "0", "根的高位必须是 Department=0x0004");
+    }
+
+    #[test]
+    fn resource_db_path_is_next_to_identity_db() {
+        let dir = std::env::temp_dir().join("a11_path_helper_test");
+        let id = dir.join(DB_PATH);
+        assert_eq!(resource_db_path(id.to_str().unwrap()), dir.join(RESOURCE_DB_FILE));
+        // 相对路径（无父目录）时回落为当前目录的文件名。
+        assert_eq!(
+            resource_db_path(DB_PATH),
+            std::path::PathBuf::from(RESOURCE_DB_FILE)
+        );
     }
 
     #[test]

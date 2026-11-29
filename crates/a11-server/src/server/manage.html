@@ -66,6 +66,30 @@
   .hidden{display:none!important}
   .two-col{display:grid;grid-template-columns:1fr 1fr;gap:12px}
   @media(max-width:560px){.grid,.two-col{grid-template-columns:1fr}}
+  /* 身份库阅读页 */
+  .tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin-bottom:18px}
+  .tab{border:none;background:transparent;padding:10px 16px;font-size:13px;color:var(--muted);
+       cursor:pointer;border-bottom:2px solid transparent;font-weight:600;font-family:inherit}
+  .tab.active{color:var(--brand);border-bottom-color:var(--brand)}
+  .tab:hover{color:var(--ink)}
+  .id-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px 18px}
+  .kv{display:flex;gap:8px;font-size:12px;align-items:flex-start}
+  .kv .k{color:var(--muted);min-width:96px;flex-shrink:0}
+  .kv .v{word-break:break-all}
+  .ok{color:var(--ok);font-weight:600}.bad{color:var(--danger);font-weight:600}
+  .schema-row{display:grid;grid-template-columns:150px 1fr;gap:10px;padding:6px 0;border-bottom:1px dashed var(--line);font-size:12px}
+  .chip-list{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+  .chip{border:1px solid var(--line);background:#f7f9fc;border-radius:20px;padding:6px 12px;
+        font-size:12px;cursor:pointer;color:#4b5364}
+  .chip.active{background:var(--brand-soft);border-color:var(--brand);color:var(--brand);font-weight:600}
+  .tbl-wrap{max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:8px}
+  table.idt{width:100%;border-collapse:collapse;font-size:12px}
+  table.idt th,table.idt td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+  table.idt th{background:#f7f9fc;position:sticky;top:0;font-weight:600;white-space:nowrap}
+  pre.audit{background:#f7f9fc;border:1px solid var(--line);border-radius:8px;padding:12px;
+            font-size:11px;line-height:1.6;max-height:360px;overflow:auto;white-space:pre-wrap;word-break:break-all;
+            font-family:Consolas,Monaco,monospace}
+  @media(max-width:560px){.id-grid,.schema-row{grid-template-columns:1fr}}
   .foot{text-align:center;color:var(--muted);font-size:11px;margin-top:8px}
 </style>
 </head>
@@ -99,6 +123,12 @@
 
   <!-- 主面板 -->
   <div id="panel" class="hidden">
+    <div class="tabs" id="tabs">
+      <button class="tab active" data-tab="main">运行与配置</button>
+      <button class="tab" data-tab="identity">身份库阅读</button>
+    </div>
+
+    <div id="tab-main">
     <div class="card">
       <h2><span class="dot"></span>运行状态</h2>
       <div class="grid">
@@ -145,6 +175,45 @@
       <div class="note">
         <b>优雅关停</b>会先停止接收新请求，等在途请求与数据库写入收尾后再退出进程，
         不会像强制结束进程那样损坏数据库。关停后本管理口也会一起退出，需用 start.bat 重新启动。
+      </div>
+    </div>
+
+    </div><!-- /tab-main -->
+
+    <div id="tab-identity" class="hidden">
+      <div class="card">
+        <h2><span class="dot"></span>身份库阅读（只读 · 每次阅读写审计）</h2>
+        <div class="msg" id="id-msg"></div>
+        <div class="btn-row"><button class="btn btn-ghost" id="btn-id-refresh">刷新总览</button></div>
+        <div class="id-grid" id="id-overview" style="margin-top:14px"></div>
+        <div class="note">这里展示的是服务端<b>实际打开</b>的身份库/资源库文件与运行状态，任何视图均<b>不含密码哈希</b>。仅本机回环可读，每次阅读都写审计日志。</div>
+      </div>
+
+      <div class="card">
+        <h2><span class="dot"></span>结构核对（实行情况）</h2>
+        <div id="id-schema"></div>
+        <div class="note">打勾表示表存在、必需列齐全且无废弃列；这与服务端开库校验用的是同一套清单。Resource 库只放消息与离线队列，不放身份数据。</div>
+      </div>
+
+      <div class="card">
+        <h2><span class="dot"></span>表内容</h2>
+        <div class="chip-list" id="id-tables"></div>
+        <div class="btn-row" style="margin-bottom:10px">
+          <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px">
+            <input type="checkbox" id="id-mask" checked style="width:auto;height:auto"> 身份证打码
+          </label>
+          <button class="btn btn-ghost" id="btn-id-table-refresh">重新载入</button>
+        </div>
+        <div class="tbl-wrap">
+          <table class="idt" id="id-table"><thead></thead><tbody></tbody></table>
+        </div>
+        <div class="note" id="id-table-note"></div>
+      </div>
+
+      <div class="card">
+        <h2><span class="dot"></span>审计日志尾部（验证阅读留痕）</h2>
+        <div class="btn-row"><button class="btn btn-ghost" id="btn-id-audit">刷新审计</button></div>
+        <pre class="audit" id="id-audit" style="margin-top:10px">—</pre>
       </div>
     </div>
 
@@ -270,6 +339,102 @@ $('btn-logout').onclick = async () => {
   $('login-card').classList.remove('hidden');
   $('login-msg').className = 'msg';
 };
+
+// ===== 身份库阅读页 =====
+let idCurrentTable = 'users';
+
+function escHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>\"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]));
+}
+function maskCard(s) {
+  s = String(s || '');
+  return s.length >= 10 ? s.slice(0, 6) + '********' + s.slice(-4) : s;
+}
+
+function switchTab(name) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
+  $('tab-main').classList.toggle('hidden', name !== 'main');
+  $('tab-identity').classList.toggle('hidden', name !== 'identity');
+  if (name === 'identity') loadIdentityOverview();
+}
+document.querySelectorAll('.tab').forEach(t => { t.onclick = () => switchTab(t.dataset.tab); });
+
+async function loadIdentityOverview() {
+  const msg = $('id-msg');
+  msg.className = 'msg';
+  try {
+    const d = await api('/api/identity/overview');
+    const v = d.data, id = v.identity;
+    const pairs = [
+      ['身份库路径', id.db + (id.db_exists ? '  ✓' : '  ✗')],
+      ['资源库路径', id.resource_db + (id.resource_exists ? '  ✓' : '  ✗')],
+      ['审计日志', id.audit_log + '（' + id.audit_bytes + ' 字节）'],
+      ['PANGU 创世账号', id.pangu_seed ? '已注入 ✓' : '缺失 ✗'],
+      ['兜底终端 Terminal:0', id.fallback_terminal ? '已注入 ✓' : '缺失 ✗'],
+      ['身份库表', (v.main_tables || []).join('、')],
+      ['资源库表', (v.resource_tables || []).join('、')],
+    ];
+    $('id-overview').innerHTML = pairs.map(([k, val]) =>
+      '<div class="kv"><span class="k">' + escHtml(k) + '</span><span class="v">' + escHtml(val) + '</span></div>'
+    ).join('');
+
+    $('id-schema').innerHTML = (v.schema || []).map(s => {
+      const head = '<b class="' + (s.ok ? 'ok' : 'bad') + '">' + (s.ok ? '✓' : '✗') + ' ' + escHtml(s.table) + '</b>' +
+        ' <span style="color:var(--muted)">' + s.rows + ' 行</span>';
+      let detail = escHtml((s.actual || []).join(', '));
+      if (s.missing && s.missing.length) detail += ' <b class="bad">缺：' + escHtml(s.missing.join(', ')) + '</b>';
+      if (s.legacy && s.legacy.length) detail += ' <b class="bad">废弃列：' + escHtml(s.legacy.join(', ')) + '</b>';
+      return '<div class="schema-row"><span>' + head + '</span><span>' + detail + '</span></div>';
+    }).join('');
+
+    const tabs = v.tables || [];
+    if (tabs.length && !tabs.some(t => t.name === idCurrentTable)) idCurrentTable = tabs[0].name;
+    $('id-tables').innerHTML = tabs.map(t =>
+      '<button class="chip' + (t.name === idCurrentTable ? ' active' : '') + '" data-t="' + escHtml(t.name) + '">' + escHtml(t.name) + '</button>'
+    ).join('');
+    $('id-tables').querySelectorAll('.chip').forEach(b => {
+      b.onclick = () => {
+        idCurrentTable = b.dataset.t;
+        $('id-tables').querySelectorAll('.chip').forEach(x => x.classList.toggle('active', x === b));
+        loadIdentityTable();
+      };
+    });
+    await loadIdentityTable();
+    await loadIdentityAudit();
+  } catch (e) { showMsg(msg, e.message, 'err'); }
+}
+
+async function loadIdentityTable() {
+  try {
+    const d = await api('/api/identity/table?name=' + encodeURIComponent(idCurrentTable));
+    const doMask = $('id-mask').checked;
+    const cardIdx = d.headers.indexOf('身份证');
+    const rows = d.rows.map(r => r.map((cell, i) => {
+      if (doMask && i === cardIdx && cell) return maskCard(cell);
+      return cell == null ? '' : String(cell);
+    }));
+    const thead = '<tr>' + d.headers.map(h => '<th>' + escHtml(h) + '</th>').join('') + '</tr>';
+    const tbody = rows.length
+      ? rows.map(r => '<tr>' + r.map(c => '<td>' + escHtml(c) + '</td>').join('') + '</tr>').join('')
+      : '<tr><td colspan="' + d.headers.length + '" style="color:var(--muted)">（空表）</td></tr>';
+    const table = $('id-table');
+    table.tHead.innerHTML = thead;
+    table.tBodies[0].innerHTML = tbody;
+    $('id-table-note').textContent = d.label + ' · 共 ' + rows.length + ' 行；工号以文本显示避免浏览器精度丢失，每次读取均写审计。';
+  } catch (e) { showMsg($('id-msg'), e.message, 'err'); }
+}
+
+async function loadIdentityAudit() {
+  try {
+    const d = await api('/api/identity/audit?lines=80');
+    $('id-audit').textContent = d.lines.length ? d.lines.join('\n') : '（审计日志为空）';
+  } catch (e) { $('id-audit').textContent = '读取失败：' + e.message; }
+}
+
+$('btn-id-refresh').onclick = loadIdentityOverview;
+$('btn-id-table-refresh').onclick = loadIdentityTable;
+$('btn-id-audit').onclick = loadIdentityAudit;
+$('id-mask').onchange = loadIdentityTable;
 
 // 启动时探测：已登录则直接进面板
 (async function () {

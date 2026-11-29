@@ -103,6 +103,21 @@ powershell -ExecutionPolicy Bypass -File scripts\sync-release.ps1
 
 脚本在源码 `target/release` 正常编译，再把 `server.exe / pangu.exe / asset.exe` 与 `frontend/` 同步到 `D:\Program Files\a11`，旧 exe 自动加时间戳备份；**不会触碰数据库文件**。首次在新目录建库用 `pangu.exe --init a11_identity.db`。
 
+## 回环管理口（配置 / 关停 / 身份库阅读）
+
+业务口对局域网开放，管理动作不能混在里面：服务端另开一个**只绑 `127.0.0.1`** 的回环管理口，默认 `http://127.0.0.1:42025`，端口可在管理页或 `server.json` 改（`A11_MANAGE_PORT` 优先级更高），业务口地址由 `addr` 决定，两口不能同端口。管理口用 **PANGU（工号 0）+ 业务密码** 登录，会话 cookie 与业务口完全隔离；局域网设备连不上。
+
+管理页分两个页签：
+
+- **运行与配置**：监听地址 / HTTPS / 运行时长 / 用户与在线数；阈值、白名单、审计路径与两口端口写入 `server.json`（下次重启生效，环境变量覆盖项会明确提示）；「优雅关停」经 watch 通道通知 main，等在途请求与数据库写入收尾后再退出。
+- **身份库阅读**：为检查分库实行情况提供的**只读**视图，不提供任何写操作。
+  - 总览展示服务端**实际打开**的身份库/资源库路径、审计日志位置、PANGU 创世种子与兜底终端 `Terminal:0` 是否已注入；
+  - 结构核对按开库校验的同一套清单逐表列出必需列、实际列、缺失列与废弃列（如 `users` 不应再有 `id_card_i64` / `role` / `created_at`）；
+  - 表内容可切换 `users` / `id_cards` / `departments` / `department_members` / `groups` / `relations` / `terminals`，列全部显式白名单，**任何视图都不含 `password` 哈希**；身份证列默认打码，可勾选显示完整号码；id 一律按工号文本输出，避免浏览器精度丢失；
+  - 审计日志尾部可直接查看，验证「每次阅读身份库都写审计」本身已落实。
+
+对应只读接口（均需管理口登录）：`GET /api/identity/overview`、`GET /api/identity/table?name=<白名单表名>`、`GET /api/identity/audit?lines=<1..500>`。每次阅读写一条 `mgmt_identity_read` 审计记录；表名白名单外一律 400。
+
 ## HTTPS 与安全部署
 
 两种 HTTPS 方式，按部署场景二选一：

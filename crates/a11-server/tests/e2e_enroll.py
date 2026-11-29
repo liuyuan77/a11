@@ -50,6 +50,9 @@ def main():
     env = dict(os.environ)
     env["A11_DB"] = db
     env["A11_AUDIT_LOG"] = audit
+    # 管理口用独立端口：默认 42025 可能已被正式运行的服务占用，
+    # 绑定失败会导致 server 进程直接退出（与录入逻辑无关）。
+    env["A11_MANAGE_PORT"] = "43310"
     env.pop("A11_TLS", None)
     proc = subprocess.Popen([SERVER, "127.0.0.1:%d" % PORT], env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
