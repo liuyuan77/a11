@@ -13,6 +13,13 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+/// 让采集用的 PowerShell 静默运行，GUI 程序双击时不闪出控制台窗口。
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 use a11::model::{BeijingTimeId, ClientMsg, IdKind};
 use a11::rusqlite::{params, Connection};
 
@@ -100,6 +107,7 @@ Write-Output "monitors=$mons"
 "#;
     let Ok(out) = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
     else {
         return LocalTerminal::default();
