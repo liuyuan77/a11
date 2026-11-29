@@ -36,8 +36,9 @@ pub struct LocalTerminal {
     /// 逗号分隔的硬盘序列号集
     pub disk_serial_set: String,
     pub brand_model: String,
-    /// 设备形态（中文：笔记本 / 台式机 / 一体机 / 服务器；未知留空）。
+    /// 设备形态（中文：笔记本 / 台式机；未知留空）。
     /// 由机箱类型 SMBIOS ChassisTypes 判定，见 `kind_from_chassis`。
+    /// 一体机按台式机统计——其显示屏在显示器行单列，不在此列重复计。
     pub terminal_kind: String,
     pub memory: String,
     pub gpu: String,
@@ -72,19 +73,20 @@ fn parse_kv(text: &str, d: &mut LocalTerminal) {
     }
 }
 
-/// 机箱类型（SMBIOS ChassisTypes / `Win32_SystemEnclosure.ChassisTypes`）→ 中文设备形态。
+/// 机箱类型（SMBIOS ChassisTypes / `Win32_SystemEnclosure.ChassisTypes`）→ 设备形态。
+/// 只分「笔记本 / 台式机」两类：一体机按其主机形态归台式机，显示屏已在显示器行单列统计。
 /// 取不到或未知返回空串，交由 best-effort 缺项处理。
-/// 映射按 DMTF SMBIOS 规范：笔记本含便携/平板/可翻转，台式机含塔式/迷你/一体以外机箱，
-/// 服务器含各类机架/刀片/扩展机箱；一体机单独成类。
 fn kind_from_chassis(raw: &str) -> String {
     let Ok(code) = raw.trim().parse::<i32>() else {
         return String::new();
     };
     let kind = match code {
-        8 | 9 | 10 | 14 | 30 | 31 | 32 => "笔记本", // Portable/Laptop/Notebook/Sub-Notebook/Tablet/Convertible/Detachable
-        13 => "一体机",                              // All-in-One
-        3 | 4 | 5 | 6 | 7 | 15 | 16 | 24 => "台式机", // Desktop/Low Profile/Pizza Box/Mini Tower/Tower/Space-saving/Lunch Box/Sealed-case
-        17..=23 | 25..=29 | 33..=36 => "服务器",     // Server/rack/blade/expansion chassis
+        // 便携形态：Portable / Laptop / Notebook / Sub-Notebook / Tablet / Convertible / Detachable
+        8 | 9 | 10 | 14 | 30 | 31 | 32 => "笔记本",
+        // 固定形态统一归台式机：桌面/矮式/pizza box/迷你塔/塔式/节省空间/lunch box/
+        // 密封机箱 + All-in-One 一体机 + 各类机架/刀片/服务器机箱
+        3 | 4 | 5 | 6 | 7 | 13 | 15 | 16 | 17..=29 | 33 | 34 => "台式机",
+        // Other / Unknown / 手持 / 扩展坞 / 虚拟机 / 云主机 → 留空
         _ => "",
     };
     kind.to_string()
@@ -441,24 +443,17 @@ mod tests {
         for code in [8, 9, 10, 14, 30, 31, 32] {
             assert_eq!(kind_from_chassis(&code.to_string()), "笔记本", "code={code}");
         }
-        // 一体机
-        assert_eq!(kind_from_chassis("13"), "一体机");
-        // 台式机：桌面 / 矮式 / pizza box / 迷你塔 / 塔式 / 节省空间 / lunch box / 密封机箱
-        for code in [3, 4, 5, 6, 7, 15, 16, 24] {
+        // 台式机：桌面 / 矮式 / pizza box / 迷你塔 / 塔式 / 节省空间 / lunch box /
+        // 密封机箱 / 一体机 / 机架 / 刀片 / 服务器机箱 —— 固定形态统一归台式机
+        for code in [
+            3, 4, 5, 6, 7, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 33, 34,
+        ] {
             assert_eq!(kind_from_chassis(&code.to_string()), "台式机", "code={code}");
         }
-        // 服务器
-        for code in [17, 18, 19, 20, 21, 22, 23, 25, 26, 27, 28, 29, 33, 34, 35, 36] {
-            assert_eq!(kind_from_chassis(&code.to_string()), "服务器", "code={code}");
-        }
-        // 未知 / 非法 / 空 → 留空
-        for raw in ["", "1", "2", "11", "12", "0", "-1", "abc", " 13 "] {
+        // 未知 / 手持 / 扩展坞 / 虚拟机 / 非法 / 空 → 留空
+        for raw in ["", "1", "2", "11", "12", "35", "36", "0", "-1", "abc"] {
             let got = kind_from_chassis(raw);
-            if raw.trim() == "13" {
-                assert_eq!(got, "一体机", "raw={raw}");
-            } else {
-                assert!(got.is_empty(), "raw={raw} got={got}");
-            }
+            assert!(got.is_empty(), "raw={raw} got={got}");
         }
     }
 
@@ -478,8 +473,8 @@ mod tests {
     #[test]
     fn parse_kv_chassis_becomes_chinese_kind() {
         let mut d = LocalTerminal::default();
-        parse_kv("chassis=13\n", &mut d);
-        assert_eq!(d.terminal_kind, "一体机");
+        parse_kv("chassis=13\n", &mut d); // 一体机 → 台式机
+        assert_eq!(d.terminal_kind, "台式机");
         parse_kv("chassis=10\n", &mut d);
         assert_eq!(d.terminal_kind, "笔记本");
         parse_kv("chassis=\n", &mut d);
