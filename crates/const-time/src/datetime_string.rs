@@ -2,6 +2,10 @@
 // datetime_string.rs
 // ============================================================
 
+//! DateTime 的 const 字符串/字节数组转换扩展。
+
+use super::DateTime;
+
 impl<const OFFSET_MS: i64> DateTime<OFFSET_MS> {
     pub const fn to_compact_date(&self) -> Option<[u8; 8]> {
         let (y, m, d) = self.ymd();

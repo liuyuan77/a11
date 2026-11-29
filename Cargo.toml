@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/const-time",
     "crates/a11-core",
     "crates/a11-terminal",
     "crates/a11-server",
@@ -26,6 +27,8 @@ rust_xlsxwriter = "0.68"
 chrono = { version = "0.4", features = ["clock"] }
 rfd = "0.15"
 
+# 独立零依赖时间库（全 const / 时区泛型 / i64 毫秒），已发布至 crates.io
+const-time = { path = "crates/const-time", version = "0.1.0" }
 # 鸿蒙：架构内核（领域模型 / 建库 / 花名册解析），server 与 pangu 共用
 a11-core = { path = "crates/a11-core" }
 # 设备采集核心：pangu / nvwa / asset 共用，只此一份

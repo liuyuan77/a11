@@ -11,7 +11,7 @@ use rusqlite::{params, Connection, OpenFlags};
 
 use crate::model::{BeijingTimeId, DEPARTMENT_ROOT_ID};
 
-use crate::util::{hash_password, now, to_wire};
+use crate::util::{datetime_i64, hash_password, to_wire};
 
 /// 身份库默认路径；可用环境变量 A11_DB 覆盖（便于独立测试实例）。
 /// 身份库含 users/groups/relations/id_cards/terminals，必须由盘古工具创建。
@@ -73,13 +73,13 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              gpu TEXT NOT NULL DEFAULT '',
              disk_capacity TEXT NOT NULL DEFAULT '',
              os_version TEXT NOT NULL DEFAULT '',
-             os_install_time TEXT NOT NULL DEFAULT '',
+             os_install_time INTEGER NOT NULL DEFAULT 0, -- DateTime 内部 i64 毫秒
              -- 软件辅助项（显示器读取不稳定，仅设备统计参考，永不参与认定）
              monitors TEXT NOT NULL DEFAULT '',
              status TEXT NOT NULL DEFAULT 'pending',  -- builtin / pending / confirmed
              review INTEGER NOT NULL DEFAULT 0,       -- 1 = 同机待核实（重装/锚点变化），权限不衰减
-             first_seen TEXT NOT NULL DEFAULT '',
-             last_hello TEXT NOT NULL DEFAULT '',
+             first_seen INTEGER NOT NULL DEFAULT 0,   -- DateTime 内部 i64 毫秒
+             last_hello INTEGER NOT NULL DEFAULT 0,   -- DateTime 内部 i64 毫秒
              audit TEXT NOT NULL DEFAULT '[]'         -- JSON 数组：差异与事件记录（IT 核实依据）
          );
          CREATE INDEX IF NOT EXISTS idx_terminals_guid ON terminals(machine_guid) WHERE machine_guid<>'';";
@@ -237,7 +237,7 @@ pub fn create_db_at(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connectio
     conn.execute(
         "INSERT OR IGNORE INTO terminals (id, machine_guid, status, first_seen) \
          VALUES (?1, '', 'builtin', ?2)",
-        params![crate::terminal::TERMINAL_FALLBACK_ID, now()],
+        params![crate::terminal::TERMINAL_FALLBACK_ID, datetime_i64()],
     )?;
 
     verify_identity(&conn)?;

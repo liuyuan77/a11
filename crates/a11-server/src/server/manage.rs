@@ -41,6 +41,7 @@ use crate::config::{addr_port, valid_addr, ConfigFile, SecurityConfig};
 use crate::db::find_login;
 use crate::state::AppState;
 use crate::util::{to_wire, verify_password};
+use a11::util::{datetime_i64_from_text, datetime_text};
 
 /// 管理会话 cookie（与业务 `a11_sid` 完全隔离；本机回环，不加 Secure）。
 const MGMT_COOKIE: &str = "a11_mgmt";
@@ -395,6 +396,8 @@ struct IdentityTable {
     sql: &'static str,
     /// 该列存压缩后的 i64，需解压为 18 位身份证；0 表示未填。
     decode_card_col: Option<usize>,
+    /// 这些列是 DateTime 内部 i64 毫秒，显示时换算成 `YYYY-MM-DD HH:MM:SS`。
+    time_cols: &'static [usize],
     /// 这些列是领域 id（i64），须转成线上字符串。
     wire_cols: &'static [usize],
 }
@@ -416,6 +419,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             headers: &["工号", "姓名", "手机", "邮箱"],
             sql: "SELECT id, name, phone, COALESCE(email,'') FROM users ORDER BY name",
             decode_card_col: None,
+            time_cols: &[],
             wire_cols: &[0],
         },
         "id_cards" => IdentityTable {
@@ -424,6 +428,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             sql: "SELECT c.user_id, COALESCE(u.name,''), c.id_card_i64 \
                   FROM id_cards c LEFT JOIN users u ON u.id = c.user_id ORDER BY u.name",
             decode_card_col: Some(2),
+            time_cols: &[],
             wire_cols: &[0],
         },
         "departments" => IdentityTable {
@@ -431,6 +436,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             headers: &["部门号", "名称", "上级部门号"],
             sql: "SELECT id, name, parent_id FROM departments ORDER BY name",
             decode_card_col: None,
+            time_cols: &[],
             wire_cols: &[0, 2],
         },
         "department_members" => IdentityTable {
@@ -438,6 +444,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             headers: &["工号", "部门号"],
             sql: "SELECT user_id, dept_id FROM department_members ORDER BY dept_id, user_id",
             decode_card_col: None,
+            time_cols: &[],
             wire_cols: &[0, 1],
         },
         "groups" => IdentityTable {
@@ -445,6 +452,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             headers: &["会话号", "名称"],
             sql: "SELECT id, name FROM groups ORDER BY id DESC",
             decode_card_col: None,
+            time_cols: &[],
             wire_cols: &[0],
         },
         "relations" => IdentityTable {
@@ -452,19 +460,21 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             headers: &["工号", "会话号"],
             sql: "SELECT id, parent FROM relations ORDER BY parent, id",
             decode_card_col: None,
+            time_cols: &[],
             wire_cols: &[0, 1],
         },
         "terminals" => IdentityTable {
             label: "终端台账（锚点认定 / 资产核对 / 显示器仅统计）",
             headers: &[
-                "终端号", "MachineGuid", "SystemUUID", "SN", "CPU", "MAC集", "硬盘序列号集",
-                "品牌型号", "类别", "内存", "显卡", "硬盘容量", "系统版本", "安装时间",
-                "显示器(仅统计)", "状态", "待核实", "首见", "末次握手", "审计",
+                "id", "machine_guid", "system_uuid", "terminal_sn", "cpu", "mac_set", "disk_serial_set",
+                "brand_model", "terminal_kind", "memory", "gpu", "disk_capacity", "os_version", "os_install_time",
+                "monitors", "status", "review", "first_seen", "last_hello", "audit",
             ],
             sql: "SELECT id, machine_guid, system_uuid, terminal_sn, cpu, mac_set, disk_serial_set, \
                   brand_model, terminal_kind, memory, gpu, disk_capacity, os_version, os_install_time, \
                   monitors, status, review, first_seen, last_hello, audit FROM terminals ORDER BY id",
             decode_card_col: None,
+            time_cols: &[13, 17, 18],
             wire_cols: &[0],
         },
         _ => return None,
@@ -662,6 +672,16 @@ fn read_identity_table(db: &Connection, spec: &IdentityTable) -> Result<(Vec<Str
     let mut rows = Vec::new();
     while let Some(row) = mapped.next().transpose()? {
         let mut cells = row;
+        // 时间列存的是内部 i64，页面只展示换算后的可读时间（旧 TEXT 行兼容）。
+        for &i in spec.time_cols {
+            if let Some(v) = cells.get_mut(i) {
+                *v = json!(match v {
+                    Value::Number(n) => n.as_i64().map(datetime_text).unwrap_or_default(),
+                    Value::String(s) => datetime_text(datetime_i64_from_text(s)),
+                    _ => String::new(),
+                });
+            }
+        }
         // 领域 id 一律转字符串，避免 JS Number 精度丢失。
         for &i in spec.wire_cols {
             if let Some(v) = cells.get_mut(i) {

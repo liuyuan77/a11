@@ -1,33 +1,15 @@
-//! 时间库
+//! 时间库（重导出层）
 //!
-//! # 时间类型
+//! 纯时间类型已提取为独立零依赖 crate `const-time`（全 const / 时区泛型 / i64 毫秒）。
+//! 这里统一重导出，保证内核里 `crate::time::{DateTime, Duration, ...}` 引用零改动。
 //!
-//! - [`DateTime`]：时间点（时刻）
-//! - [`Duration`]：精确时长（物理单位）
-//! - [`Period`]：粗略时段（历法单位）
-//! - [`TimeRange`]：时间区间（左闭右开）
-//! - [`Timezone`]：时区
-//!
+//! `TimeId` / `BeijingTimeId` / `BEIJING_OFFSET_MS` 属于 ID 编码体系
+//! （依赖 serde 与 Id/IdKind），仍由本 crate 的 `id` 模块提供。
 
-mod duration;
-mod period;
-mod timezone;
-mod datetime;
-mod range;
-
-
-mod duration_float;
-
-pub use duration::Duration;
-pub use period::Period;
-pub use timezone::Timezone;
-pub use datetime::DateTime;
-pub use range::TimeRange;
-
-pub use datetime::BeijingDateTime;
-pub use datetime::UtcDateTime;
-pub use range::BeijingTimeRange;
-pub use range::UtcTimeRange;
+pub use const_time::{
+    BeijingDateTime, BeijingTimeRange, DateTime, Duration, Period, TimeRange, Timezone,
+    UtcDateTime, UtcTimeRange,
+};
 
 // 供 sync 与 protocol 使用：TimeId 与北京时区偏移的根级重导出
-pub use crate::id::{TimeId, BeijingTimeId, BEIJING_OFFSET_MS};
+pub use crate::id::{BeijingTimeId, TimeId, BEIJING_OFFSET_MS};

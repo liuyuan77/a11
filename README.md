@@ -26,6 +26,7 @@
 - 创世种子 **PANGU**：工号 `0`，由**盘古工具建库时**写入，初始密码硬编码为哈希；权限与普通用户完全一致（无角色字段）
 - 设备台账同样由盘古定义：建库时除兜底 `Terminal:0` 外，采集**当前运行的一台**机器写入 `terminals`（`status=confirmed`）；其他设备暂不补录，后续由桌面壳 `terminal_hello` 登记
 - **设备采集核心独立为 `a11-terminal` 库**，盘古（补录）、nvwa（启动时采集、`terminal_fingerprint` 命令）、`asset`（独立资产盘点工具，原 `pc_ledger`）共用同一份代码；认定规则仍在 `a11::terminal`，采集端只负责取值与组报文；采集用的 PowerShell 子进程带 `CREATE_NO_WINDOW`，图形界面双击不闪控制台（手动命令行调用仍可见）
+- **设备表时间统一**：`terminals.os_install_time` / `first_seen` / `last_hello` 存 `BeijingDateTime` 内部 i64 毫秒（旧 TEXT 行由盘古打开时换算，管理页读时兼容）；盘古台账、管理口终端表、asset 表头一律用英文字段名，时间列显示时换算回 `YYYY-MM-DD HH:MM:SS`
 - 企业邮箱**可选**（花名册 K 列，可留空或 `/` 占位；填了须小写完整地址），不查重、不建唯一索引，只作联系方式；身份证压缩值独立存 `id_cards` 表，经专用接口查阅，不进全员快照
 - **身份库与花名册导入都只在盘古工具**（`pangu.exe`）：服务端不新建身份库文件、不迁移结构、不注入创世账号，避免逻辑形成后门。Excel 解析/批量写库在 pangu 本地完成，逐行严格校验、宁少勿错，不合规行整行拒绝并列出原因；漏掉的人用网页「录入人员」逐个补录，网页没有 Excel 导入
 - 权限全员一致：写权即改权，人人可建群、录入、查阅身份证（无 admin/user/hr 概念）
@@ -229,6 +230,7 @@ HTTP 层基于 **Axum 0.8**（`axum-server 0.7` 提供进程内 rustls，`tower-
 
 - **自有基元排它**：`Id<OFFSET_MS>` 为 i64 位编码（14 位 kind + 48 位时间），负数表示删除；`DateTime<OFFSET_MS>` 以 2000-03-01 本地零点为基准；`Rgba8` / `SignalStatus` / `Marked<T>` 提供颜色与信号状态。
 - **时区泛型**：`BeijingId` / `BeijingDateTime` / `BeijingTimeRange` 等别名走 `Timezone::BEIJING` 常量；`Duration` 为精确毫秒，`Period` 为粗略年月。
+- **时间库独立成 `const-time`**：纯时间类型（`DateTime` / `Duration` / `Period` / `TimeRange` / `Timezone` 及浮点、字符串扩展，79 项测试）已提取为零第三方依赖、全 `const` 的独立 crate（`crates/const-time`，已备发布至 crates.io，包名 `const-time`）；`a11::time` / `a11::model::*` 一律重导出，内核引用零改动。`TimeId` 因依赖 serde 与 Id/IdKind 仍留在 `id` 模块。
 - **主体与关系**：`User` / `Group` / `Terminal`，`Relation` + `RelationSet` 支持多父 DAG（祖先、后代、到根路径、防环）。
 - **资源数据化**：`ResourceKind` 是数据记录而非 Rust enum，`Resource` 的 payload 为 `Vec<u8>`。
 - **区间块同步**：`Block[id,end)` + `Changes(RawChange)`，无显式 ChangeOp，操作由资源 id 符号与块起点比较推断。

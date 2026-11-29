@@ -16,6 +16,7 @@
 // release 作为 Windows GUI 程序发布，双击运行不弹 cmd 窗口（debug 保留控制台便于调试）。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use a11::util::{datetime_i64_from_text, datetime_text};
 use a11_terminal::LocalTerminal;
 use anyhow::{Context, Result};
 use rfd::MessageDialog;
@@ -23,28 +24,28 @@ use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook, Worksh
 
 /// (列名, 列宽) —— 与原版 pc_ledger/src/asset.rs 的 asset_columns() 一致。
 const COLUMNS: [(&str, u16); 22] = [
-    ("序号", 6),
-    ("设备编号", 12),
-    ("设备名称", 15),
-    ("部门", 12),
-    ("责任人", 12),
-    ("品牌及型号", 25),
-    ("CPU", 25),
-    ("内存", 15),
-    ("显卡", 30),
-    ("硬盘容量", 20),
-    ("硬盘序列号", 30),
-    ("MAC地址", 30),
-    ("操作系统及版本", 20),
-    ("操作系统安装时间", 20),
-    ("密级", 10),
-    ("用途", 15),
-    ("放置地点", 20),
-    ("使用情况", 15),
-    ("购机日期（启用日期）", 25),
-    ("设备SN", 25),
-    ("软件ID", 40),
-    ("硬件ID", 40),
+    ("no", 6),
+    ("asset_no", 12),
+    ("device_name", 15),
+    ("department", 12),
+    ("owner", 12),
+    ("brand_model", 25),
+    ("cpu", 25),
+    ("memory", 15),
+    ("gpu", 30),
+    ("disk_capacity", 20),
+    ("disk_serial_set", 30),
+    ("mac_set", 30),
+    ("os_version", 20),
+    ("os_install_time", 20),
+    ("security_level", 10),
+    ("usage", 15),
+    ("location", 20),
+    ("status", 15),
+    ("purchase_date", 25),
+    ("terminal_sn", 25),
+    ("software_id", 40),
+    ("hardware_id", 40),
 ];
 
 /// 单元格标记：红色=缺失/必填，黄色=需复核，白色=正常。
@@ -91,7 +92,7 @@ fn build_rows(d: &LocalTerminal) -> Vec<Vec<(String, Mark)>> {
         marked(list(&d.disk_serial_set)),
         marked(list(&d.mac_set)),
         marked(d.os_version.clone()),
-        marked(d.os_install_time.clone()),
+        marked(datetime_text(datetime_i64_from_text(&d.os_install_time))),
         ("互联网".to_string(), Mark::Normal), // 密级
         ("办公".to_string(), Mark::Normal),   // 用途
         blank(),                  // 放置地点
@@ -110,7 +111,7 @@ fn build_rows(d: &LocalTerminal) -> Vec<Vec<(String, Mark)>> {
         .map(str::trim)
         .filter(|v| !v.is_empty())
     {
-        let mut row = vec![blank(), blank(), ("显示器".to_string(), Mark::Normal)];
+        let mut row = vec![blank(), blank(), ("monitor".to_string(), Mark::Normal)];
         row.extend(std::iter::repeat_n(blank(), 2)); // 部门 / 责任人
         row.push((name.to_string(), Mark::Normal));  // 品牌及型号
         row.extend(std::iter::repeat_n(blank(), 8)); // CPU … 安装时间

@@ -175,8 +175,9 @@ pub struct TerminalBrief {
     pub brand_model: String,
     pub status: String,
     pub review: bool,
-    pub first_seen: String,
-    pub last_hello: String,
+    /// DateTime 内部 i64 毫秒；显示时用 `a11::util::datetime_text` 换算。
+    pub first_seen: i64,
+    pub last_hello: i64,
 }
 
 /// 读出现有设备台账（只读，不建表、不改数据）。
@@ -193,8 +194,8 @@ pub fn list_terminals(conn: &Connection) -> Result<Vec<TerminalBrief>> {
                 brand_model: r.get(2)?,
                 status: r.get(3)?,
                 review: r.get::<_, i64>(4)? != 0,
-                first_seen: r.get(5)?,
-                last_hello: r.get(6)?,
+                first_seen: a11::util::datetime_i64_from_row(r, 5)?,
+                last_hello: a11::util::datetime_i64_from_row(r, 6)?,
             })
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -239,8 +240,10 @@ pub fn seed_local_terminal_with(
         return Ok(None);
     }
     let a = d.anchors();
-    let at = a11::util::now();
+    let at = a11::util::now();              // 审计 JSON 仍用可读时间
+    let at_i64 = a11::util::datetime_i64(); // 表内时间列存内部 i64
     let by = source.replace(['"', '\\'], "");
+    // 前 6 项与最后一项是文本，第 7 项是安装时间的内部 i64。
     let check = (
         d.brand_model.trim(),
         d.terminal_kind.trim(),
@@ -248,7 +251,7 @@ pub fn seed_local_terminal_with(
         d.gpu.trim(),
         d.disk_capacity.trim(),
         d.os_version.trim(),
-        d.os_install_time.trim(),
+        a11::util::datetime_i64_from_text(d.os_install_time.trim()),
         d.monitors.trim(),
     );
 
@@ -288,7 +291,7 @@ pub fn seed_local_terminal_with(
              review=?9, last_hello=?10, audit=?11 WHERE id=?12",
             params![
                 check.0, check.1, check.2, check.3, check.4, check.5, check.6, check.7,
-                new_review, at, push_audit(&old_audit, event), tid,
+                new_review, at_i64, push_audit(&old_audit, event), tid,
             ],
         )?;
         return Ok(Some(if changes.is_empty() {
@@ -331,7 +334,7 @@ pub fn seed_local_terminal_with(
             params![
                 a.machine_guid, a.system_uuid, a.terminal_sn, a.cpu, a.mac_set, a.disk_serial_set,
                 check.0, check.1, check.2, check.3, check.4, check.5, check.6, check.7,
-                at, push_audit(&old_audit, event), tid,
+                at_i64, push_audit(&old_audit, event), tid,
             ],
         )?;
         return Ok(Some(format!(
@@ -367,12 +370,45 @@ pub fn seed_local_terminal_with(
             check.7,
             a11::terminal::STATUS_CONFIRMED,
             0,
-            at,
-            "",
+            at_i64,
+            at_i64,
             audit,
         ],
     )?;
     Ok(Some(format!("本机设备已补录（confirmed，来源={by}）：{}", a.machine_guid)))
+}
+
+/// 把旧库里仍以 TEXT 保存的 `os_install_time` / `first_seen` / `last_hello`
+/// 一次性换算成 DateTime 内部 i64。SQLite 动态 typing，列声明无需 ALTER。
+/// 由盘古在打开/刷新台账时调用；服务端只读兼容由 `datetime_i64_from_row` 兜底。
+pub fn migrate_terminal_times(conn: &Connection) -> Result<usize> {
+    use a11::rusqlite::types::Value;
+    let mut stmt = conn.prepare(
+        "SELECT id, os_install_time, first_seen, last_hello FROM terminals",
+    )?;
+    let rows: Vec<(i64, Value, Value, Value)> = stmt
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(stmt);
+    let mut changed = 0usize;
+    for (id, install, first, last) in rows {
+        let install_i = a11::util::datetime_i64_from_value(&install);
+        let first_i = a11::util::datetime_i64_from_value(&first);
+        let last_i = a11::util::datetime_i64_from_value(&last);
+        if !matches!(install, Value::Integer(_))
+            || !matches!(first, Value::Integer(_))
+            || !matches!(last, Value::Integer(_))
+        {
+            conn.execute(
+                "UPDATE terminals SET os_install_time=?1, first_seen=?2, last_hello=?3 WHERE id=?4",
+                params![install_i, first_i, last_i, id],
+            )?;
+            changed += 1;
+        }
+    }
+    Ok(changed)
 }
 
 #[cfg(test)]
@@ -433,8 +469,8 @@ mod tests {
             "CREATE TABLE terminals (\
              id INTEGER PRIMARY KEY, machine_guid TEXT, system_uuid TEXT, terminal_sn TEXT, \
              cpu TEXT, mac_set TEXT, disk_serial_set TEXT, brand_model TEXT, terminal_kind TEXT, \
-             memory TEXT, gpu TEXT, disk_capacity TEXT, os_version TEXT, os_install_time TEXT, \
-             monitors TEXT, status TEXT, review INTEGER, first_seen TEXT, last_hello TEXT, audit TEXT)",
+             memory TEXT, gpu TEXT, disk_capacity TEXT, os_version TEXT, os_install_time INTEGER, \
+             monitors TEXT, status TEXT, review INTEGER, first_seen INTEGER, last_hello INTEGER, audit TEXT)",
         )
         .unwrap();
         c
@@ -537,5 +573,57 @@ mod tests {
         let rows = list_terminals(&c).unwrap();
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|r| r.status == "confirmed" && !r.review));
+    }
+
+    #[test]
+    fn time_columns_store_internal_i64() {
+        let c = test_conn();
+        let mut ids = BeijingTimeId::new(0);
+        seed_local_terminal_with(&c, &mut ids, "test", &dev(
+            "11111111-1111-1111-1111-111111111111",
+            "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "sn-1",
+            "cpu-1",
+        ))
+        .unwrap();
+        // typeof 返回文本，这里验证三列都已是整数存储，且值可用作 i64。
+        let types: (String, String, String) = c
+            .query_row(
+                "SELECT typeof(os_install_time), typeof(first_seen), typeof(last_hello) FROM terminals",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(types, ("integer".into(), "integer".into(), "integer".into()));
+        let (install, first, last): (i64, i64, i64) = c
+            .query_row(
+                "SELECT os_install_time, first_seen, last_hello FROM terminals",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert!(install >= 0 && first > 0 && last > 0);
+    }
+
+    #[test]
+    fn migrate_legacy_text_times_to_i64() {
+        let c = test_conn();
+        c.execute(
+            "INSERT INTO terminals (id, machine_guid, brand_model, status, review, os_install_time, first_seen, last_hello) \
+             VALUES (1, 'g', '', 'confirmed', 0, '2026-01-01 12:00:00', '2026-01-02 12:00:00', '2026-01-03 12:00:00')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(migrate_terminal_times(&c).unwrap(), 1);
+        let types: (String, String, String) = c
+            .query_row(
+                "SELECT typeof(os_install_time), typeof(first_seen), typeof(last_hello) FROM terminals",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(types, ("integer".into(), "integer".into(), "integer".into()));
+        let rows = list_terminals(&c).unwrap();
+        assert_eq!(a11::util::datetime_text(rows[0].first_seen), "2026-01-02 12:00:00");
     }
 }

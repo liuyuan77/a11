@@ -20,7 +20,7 @@ use a11::terminal::{
 use a11::model::{ClientMsg, ServerMsg};
 
 use crate::state::AppState;
-use crate::util::{now, to_wire};
+use crate::util::{datetime_i64, datetime_i64_from_text, now, to_wire};
 
 /// 把审计事件追加进 terminals.audit（JSON 数组，保留最近 50 条防膨胀）。
 fn push_audit(existing: &str, event: &str) -> String {
@@ -78,7 +78,9 @@ pub(crate) fn terminal_hello(
         os_install_time.trim(),
         monitors.trim(),
     );
-    let now_str = now();
+    let now_str = now();                    // 审计 JSON 仍用可读时间
+    let at_i64 = datetime_i64();            // 表内时间列存内部 i64
+    let install_i64 = datetime_i64_from_text(os_install_time.trim());
 
     // 兜底：MachineGuid 缺失（nil/空/无法解析）→ 兜底设备 Terminal:0
     if fp.machine_guid.is_empty() {
@@ -134,8 +136,8 @@ pub(crate) fn terminal_hello(
              disk_capacity=?5, os_version=?6, os_install_time=?7, monitors=?8, \
              review=?9, last_hello=?10, audit=?11 WHERE id=?12",
             params![
-                check.0, check.1, check.2, check.3, check.4, check.5, check.6, check.7,
-                new_review, now_str, push_audit(&old_audit, &audit_event.to_string()), tid,
+                check.0, check.1, check.2, check.3, check.4, check.5, install_i64, check.7,
+                new_review, at_i64, push_audit(&old_audit, &audit_event.to_string()), tid,
             ],
         )?;
         if !changes.is_empty() {
@@ -239,7 +241,7 @@ pub(crate) fn terminal_hello(
             params![
                 fp.machine_guid, fp.system_uuid, fp.terminal_sn, fp.cpu, fp.mac_set,
                 fp.disk_serial_set, check.0, check.1, check.2, check.3, check.4, check.5,
-                check.6, check.7, now_str, push_audit(&old_audit, &audit_event.to_string()), tid,
+                install_i64, check.7, at_i64, push_audit(&old_audit, &audit_event.to_string()), tid,
             ],
         )?;
         state.audit(
@@ -267,8 +269,8 @@ pub(crate) fn terminal_hello(
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,'pending',0,?16,?16,?17)",
         params![
             tid_raw, fp.machine_guid, fp.system_uuid, fp.terminal_sn, fp.cpu, fp.mac_set,
-            fp.disk_serial_set, check.0, check.1, check.2, check.3, check.4, check.5, check.6,
-            check.7, now_str,
+            fp.disk_serial_set, check.0, check.1, check.2, check.3, check.4, check.5, install_i64,
+            check.7, at_i64,
             serde_json::json!([{ "type": "new_terminal", "at": now_str }]).to_string(),
         ],
     )?;

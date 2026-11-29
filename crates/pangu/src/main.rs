@@ -28,6 +28,7 @@ use eframe::egui;
 use rfd::FileDialog;
 
 use a11::model::BeijingTimeId;
+use a11::util::{datetime_i64_from_text, datetime_text};
 use a11::roster::{parse_roster, write_users, ImportSkipped, RosterUser};
 use a11_terminal::{list_terminals, seed_local_terminal, LocalTerminal, TerminalBrief};
 
@@ -119,6 +120,10 @@ fn cli_device(args: &[String]) -> anyhow::Result<()> {
     );
     let mut ids = BeijingTimeId::new(0);
     let conn = a11::rusqlite::Connection::open(db_path).context("打开身份库失败")?;
+    let migrated = a11_terminal::migrate_terminal_times(&conn)?;
+    if migrated > 0 {
+        println!("[pangu] 已把 {migrated} 条旧设备时间换算为内部 i64");
+    }
     match seed_local_terminal(&conn, &mut ids, "pangu-cli-device")? {
         Some(msg) => println!("[pangu] {msg}"),
         None => println!("[pangu] 本机设备未补录（MachineGuid 缺失）"),
@@ -128,7 +133,12 @@ fn cli_device(args: &[String]) -> anyhow::Result<()> {
     for t in rows {
         println!(
             "  {} | {} | {} | {} | review={} | first_seen={}",
-            t.id, t.machine_guid, t.brand_model, t.status, t.review, t.first_seen
+            t.id,
+            t.machine_guid,
+            t.brand_model,
+            t.status,
+            t.review,
+            datetime_text(t.first_seen)
         );
     }
     Ok(())
@@ -272,6 +282,9 @@ impl PanguApp {
                 return;
             }
         };
+        if let Err(e) = a11_terminal::migrate_terminal_times(&conn) {
+            self.log(format!("[设备] 旧时间换算失败：{e:#}"));
+        }
         if do_seed {
             let mut ids = BeijingTimeId::new(0);
             match seed_local_terminal(&conn, &mut ids, "pangu-gui") {
@@ -512,20 +525,21 @@ impl eframe::App for PanguApp {
             ui.collapsing("本机设备采集（与服务端共用规则）", |ui| {
                 egui::Grid::new("local_dev_grid").striped(true).show(ui, |ui| {
                     let d = &self.local;
-                    ui.label("MachineGuid"); ui.label(&d.machine_guid); ui.end_row();
-                    ui.label("System UUID"); ui.label(&d.system_uuid); ui.end_row();
-                    ui.label("设备SN"); ui.label(&d.terminal_sn); ui.end_row();
-                    ui.label("CPU"); ui.label(&d.cpu); ui.end_row();
-                    ui.label("MAC 集"); ui.label(&d.mac_set); ui.end_row();
-                    ui.label("硬盘序列号"); ui.label(&d.disk_serial_set); ui.end_row();
-                    ui.label("品牌型号"); ui.label(&d.brand_model); ui.end_row();
-                    ui.label("形态"); ui.label(&d.terminal_kind); ui.end_row();
-                    ui.label("内存"); ui.label(&d.memory); ui.end_row();
-                    ui.label("显卡"); ui.label(&d.gpu); ui.end_row();
-                    ui.label("硬盘容量"); ui.label(&d.disk_capacity); ui.end_row();
-                    ui.label("操作系统"); ui.label(&d.os_version); ui.end_row();
-                    ui.label("安装时间"); ui.label(&d.os_install_time); ui.end_row();
-                    ui.label("显示器(仅统计)"); ui.label(&d.monitors); ui.end_row();
+                    ui.label("machine_guid"); ui.label(&d.machine_guid); ui.end_row();
+                    ui.label("system_uuid"); ui.label(&d.system_uuid); ui.end_row();
+                    ui.label("terminal_sn"); ui.label(&d.terminal_sn); ui.end_row();
+                    ui.label("cpu"); ui.label(&d.cpu); ui.end_row();
+                    ui.label("mac_set"); ui.label(&d.mac_set); ui.end_row();
+                    ui.label("disk_serial_set"); ui.label(&d.disk_serial_set); ui.end_row();
+                    ui.label("brand_model"); ui.label(&d.brand_model); ui.end_row();
+                    ui.label("terminal_kind"); ui.label(&d.terminal_kind); ui.end_row();
+                    ui.label("memory"); ui.label(&d.memory); ui.end_row();
+                    ui.label("gpu"); ui.label(&d.gpu); ui.end_row();
+                    ui.label("disk_capacity"); ui.label(&d.disk_capacity); ui.end_row();
+                    ui.label("os_version"); ui.label(&d.os_version); ui.end_row();
+                    ui.label("os_install_time");
+                    ui.label(datetime_text(datetime_i64_from_text(&d.os_install_time))); ui.end_row();
+                    ui.label("monitors"); ui.label(&d.monitors); ui.end_row();
                 });
             });
             ui.collapsing(format!("库内设备台账（{} 条）", self.devices.len()), |ui| {
@@ -533,15 +547,15 @@ impl eframe::App for PanguApp {
                     ui.label(egui::RichText::new("库内暂无设备记录").weak());
                 } else {
                     egui::Grid::new("devices_grid").striped(true).show(ui, |ui| {
-                        ui.strong("工号/ID"); ui.strong("MachineGuid"); ui.strong("品牌型号");
-                        ui.strong("状态"); ui.strong("待核实"); ui.strong("首见"); ui.end_row();
+                        ui.strong("id"); ui.strong("machine_guid"); ui.strong("brand_model");
+                        ui.strong("status"); ui.strong("review"); ui.strong("first_seen"); ui.end_row();
                         for t in &self.devices {
                             ui.label(t.id.to_string());
                             ui.label(&t.machine_guid);
                             ui.label(&t.brand_model);
                             ui.label(&t.status);
-                            ui.label(if t.review { "是" } else { "否" });
-                            ui.label(&t.first_seen);
+                            ui.label(if t.review { "1" } else { "0" });
+                            ui.label(datetime_text(t.first_seen));
                             ui.end_row();
                         }
                     });
@@ -616,7 +630,7 @@ impl eframe::App for PanguApp {
                     }
                 });
                 ui.label(format!(
-                    "本机 MachineGuid：{}",
+                    "machine_guid：{}",
                     if self.local.machine_guid.is_empty() { "未采集到" } else { &self.local.machine_guid }
                 ));
                 ui.label(

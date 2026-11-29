@@ -31,6 +31,71 @@ pub fn now() -> String {
     format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
 }
 
+/// 当前北京时间的项目内部 i64（自 2000-03-01 起的毫秒数）。
+/// 设备表等需要「存 i64、显示时再格式化」的时间列统一用这个值。
+pub fn datetime_i64() -> i64 {
+    crate::model::BeijingDateTime::now()
+        .as_duration()
+        .as_millis()
+}
+
+/// 内部 i64 → `YYYY-MM-DD HH:MM:SS`；0 表示未填，显示为空。
+pub fn datetime_text(raw: i64) -> String {
+    if raw == 0 {
+        return String::new();
+    }
+    use crate::model::{BeijingDateTime, Duration};
+    let dt = BeijingDateTime::from_duration(Duration::from_millis(raw));
+    let (y, mo, d, h, mi, s, _) = dt.ymd_hms();
+    format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
+}
+
+/// 兼容旧 TEXT 时间：既接受 `YYYY-MM-DD HH:MM:SS`，也接受 PowerShell/WMI 的
+/// `YYYYMMDDHHMMSS.mmmmmm+480`；取前 14 位数字就够了。无法解析返回 0。
+pub fn datetime_i64_from_text(text: &str) -> i64 {
+    let digits: String = text
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .take(14)
+        .collect();
+    if digits.len() < 14 {
+        return 0;
+    }
+    let num = |a: usize, b: usize| -> Option<i64> { digits.get(a..b)?.parse().ok() };
+    let (Some(y), Some(mo), Some(d), Some(h), Some(mi), Some(s)) =
+        (num(0, 4), num(4, 6), num(6, 8), num(8, 10), num(10, 12), num(12, 14))
+    else {
+        return 0;
+    };
+    use crate::model::BeijingDateTime;
+    BeijingDateTime::from_ymd(y, mo, d)
+        .h(h)
+        .min(mi)
+        .s(s)
+        .as_duration()
+        .as_millis()
+}
+
+/// 数据库单元格（整数或旧文本）→ 内部 i64。
+pub fn datetime_i64_from_value(v: &crate::rusqlite::types::Value) -> i64 {
+    use crate::rusqlite::types::Value;
+    match v {
+        Value::Integer(n) => *n,
+        Value::Text(s) => datetime_i64_from_text(s),
+        Value::Real(n) => *n as i64,
+        _ => 0,
+    }
+}
+
+/// 数据库行取时间列（兼容旧 TEXT），统一得到内部 i64。
+pub fn datetime_i64_from_row(
+    row: &crate::rusqlite::Row<'_>,
+    idx: usize,
+) -> crate::rusqlite::Result<i64> {
+    Ok(datetime_i64_from_value(&row.get::<_, crate::rusqlite::types::Value>(idx)?))
+}
+
 /// 从领域 Id 的 48 位时间戳还原 `YYYY-MM-DD HH:MM:SS`（与 [`now`] 同格式）。
 /// 用于已去掉 `created_at` 列的表（如 `groups`），协议层继续输出时间。
 pub fn datetime_of_id(raw: i64) -> String {
@@ -70,4 +135,39 @@ pub fn row_to_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
         content: r.get(4)?,
         created_at: r.get(5)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn datetime_text_from_internal_i64() {
+        use crate::model::BeijingDateTime;
+        let raw = BeijingDateTime::from_ymd(2026, 11, 30)
+            .h(0)
+            .min(43)
+            .s(10)
+            .as_duration()
+            .as_millis();
+        assert_eq!(datetime_text(raw), "2026-11-30 00:43:10");
+        assert_eq!(datetime_text(0), "");
+    }
+
+    #[test]
+    fn datetime_i64_parses_legacy_and_wmi_text() {
+        let expected = datetime_i64_from_text("2026-01-01 12:00:00");
+        assert!(expected > 0);
+        assert_eq!(datetime_i64_from_text("20260101120000.000000+480"), expected);
+        assert_eq!(datetime_i64_from_text(""), 0);
+    }
+
+    #[test]
+    fn datetime_i64_from_sql_value_handles_integer_and_text() {
+        use crate::rusqlite::types::Value;
+        let raw = datetime_i64_from_text("2026-01-01 12:00:00");
+        assert_eq!(datetime_i64_from_value(&Value::Integer(raw)), raw);
+        assert_eq!(datetime_i64_from_value(&Value::Text("2026-01-01 12:00:00".into())), raw);
+        assert_eq!(datetime_i64_from_value(&Value::Null), 0);
+    }
 }

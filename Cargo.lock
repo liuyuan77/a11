@@ -10,6 +10,7 @@ dependencies = [
  "argon2",
  "base64 0.22.1",
  "calamine",
+ "const-time",
  "rand 0.8.8",
  "rusqlite",
  "serde",
@@ -342,6 +343,7 @@ dependencies = [
 name = "asset"
 version = "0.1.0"
 dependencies = [
+ "a11-core",
  "a11-terminal",
  "anyhow",
  "chrono",
@@ -1177,6 +1179,10 @@ name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
+
+[[package]]
+name = "const-time"
+version = "0.1.0"
 
 [[package]]
 name = "constant_time_eq"

@@ -151,7 +151,7 @@ impl<const U: i64> From<TimeRange<U>> for [DateTime<U>; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time::{datetime::BeijingDateTime, duration::Duration};
+    use crate::{BeijingDateTime, Duration};
 
     fn dt(ms: i64) -> BeijingDateTime {
         BeijingDateTime::from_duration(Duration::from_millis(ms))

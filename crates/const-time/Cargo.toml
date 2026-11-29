@@ -1,0 +1,19 @@
+[package]
+name = "const-time"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+authors = ["liuyuan77"]
+description = "零依赖、全 const 的日期时间库：编译期时区泛型、毫秒 i64 存储、const 算术与 ISO 格式化"
+documentation = "https://docs.rs/const-time"
+repository = "https://github.com/liuyuan77/a11"
+readme = "README.md"
+license = "MIT"
+keywords = ["time", "datetime", "const", "timezone", "calendar"]
+categories = ["date-and-time"]
+
+[lib]
+name = "const_time"
+path = "src/lib.rs"
+
+[dependencies]
