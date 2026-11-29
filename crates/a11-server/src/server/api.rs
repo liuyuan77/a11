@@ -11,10 +11,10 @@ use anyhow::{anyhow, Result};
 use a11::model::{ClientMsg, ServerMsg};
 
 use crate::api_admin;
-use crate::api_device;
+use crate::api_terminal;
 use crate::api_auth;
 use crate::api_chat;
-use crate::query::{conversations_snapshot, users_snapshot};
+use crate::query::{conversations_snapshot, departments_snapshot, users_snapshot};
 use crate::state::{AppState, Session};
 
 /// 处理单条客户端命令。
@@ -57,7 +57,7 @@ pub(crate) fn handle_msg(
         }
 
         // 设备线：nvwa 直连握手（免登录，认定状态机）
-        ClientMsg::DeviceHello { .. } => api_device::device_hello(state, &msg, peer_ip),
+        ClientMsg::TerminalHello { .. } => api_terminal::terminal_hello(state, &msg, peer_ip),
 
         // 管理（权限全员一致，写权即改权）
         // 身份证查阅：敏感数据独立资源，查阅写审计
@@ -83,10 +83,12 @@ fn resume(state: &AppState, session: &Arc<Session>) -> Result<Vec<ServerMsg>> {
         .cloned()
         .ok_or_else(|| anyhow!("登录用户已不存在，请重新登录"))?;
     let conversations = conversations_snapshot(state, &uid)?;
+    let departments = departments_snapshot(state)?;
 
     Ok(vec![ServerMsg::Ready {
         me,
         users,
+        departments,
         conversations,
     }])
 }

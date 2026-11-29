@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 a11-core = { workspace = true, features = ["roster"] }
+a11-terminal.workspace = true
 anyhow.workspace = true
 eframe = "0.31"
 rfd = "0.15"

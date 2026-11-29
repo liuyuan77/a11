@@ -1,6 +1,6 @@
 //! 实体聚合与线上视图
 //!
-//! 领域实体（User / Group / Device / Relation）定义在 `principal`，
+//! 领域实体（User / Group / Terminal / Relation）定义在 `principal`，
 //! 这里给出消息实体与「服务端 → 前端」的会话视图。
 //!
 //! # 线上 id 为什么是字符串

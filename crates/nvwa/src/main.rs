@@ -17,9 +17,17 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use a11_terminal::LocalTerminal;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::OnceLock;
+
+/// 本机指纹只采集一次（PowerShell 有成本），壳与后续握手共用同一份结果。
+static LOCAL_TERMINAL: OnceLock<LocalTerminal> = OnceLock::new();
+fn local_terminal() -> &'static LocalTerminal {
+    LOCAL_TERMINAL.get_or_init(a11_terminal::collect)
+}
 
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
@@ -179,6 +187,12 @@ fn open_settings(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// 本机设备指纹（采集核心在 a11-terminal）：供桌面暗线 terminal_hello 上报使用。
+#[tauri::command]
+fn terminal_fingerprint() -> LocalTerminal {
+    local_terminal().clone()
+}
+
 /// 退出登录：让主窗口页面自己调后端 logout，再刷新回登录页。
 /// 主窗口是外部 URL（服务器网页），Tauri 命令用不了，所以注入 JS 走 /api/cmd。
 fn logout_via_main(app: &AppHandle) {
@@ -209,7 +223,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             load_settings,
             save_settings,
-            open_settings
+            open_settings,
+            terminal_fingerprint
         ])
         // 关闭窗口 = 真正退出，不留在托盘里当“幽灵进程”。
         // - 主窗口（登录后的网页）：点 X 直接退出 nvwa；
@@ -226,6 +241,16 @@ fn main() {
             }
         })
         .setup(|app| {
+            // 启动即采集本机指纹（核心在 a11-terminal），后续 terminal_hello 直接复用。
+            let fp = local_terminal();
+            eprintln!(
+                "[nvwa] 本机设备指纹：{}",
+                if fp.machine_guid.is_empty() {
+                    "无 MachineGuid，握手将回落 Terminal:0"
+                } else {
+                    "MachineGuid 已就绪"
+                }
+            );
             // 启动即按设置开窗：有地址连服务器，没地址先进设置
             let settings = Settings::load();
             if settings.server_url.is_empty() {

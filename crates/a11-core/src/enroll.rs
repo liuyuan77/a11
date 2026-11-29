@@ -12,11 +12,12 @@
 //! |---|---|
 //! | 姓名（须含汉字或字母，排除 `/` 等占位） | 拒绝该人 |
 //! | 手机号（去排版噪声后须 11 位纯数字） | 拒绝该人 |
-//! | 企业邮箱（完整地址；`/` 占位、含大写、格式不合规） | 拒绝该人 |
+//! | 企业邮箱（可选；空或 `/` 视为未填，填了须为小写完整地址） | 空/占位照常录入；填错拒绝该人 |
 //! | 身份证（可为空；填了须过 GB11643 校验码） | 拒绝该人 |
 //!
-//! 身份证为空不算错（登录已统一用工号，旧标识仅兼容展示），只给提示；
-//! 填了但校验码不过即明确录入错误，绝不写入可疑数据。
+//! 邮箱与身份证都允许为空（登录已统一用工号，旧标识仅兼容展示）。
+//! 邮箱不参与查重、也不建唯一索引；填了但格式不合规即明确录入错误，
+//! 绝不写入可疑数据。身份证填了但校验码不过同样拒绝。
 
 use crate::model::{normalize_enterprise_email, valid_card};
 
@@ -37,22 +38,17 @@ pub fn name_ok(name: &str) -> bool {
     name.chars().any(|c| c.is_alphabetic())
 }
 
-/// 企业邮箱拒绝原因（None = 通过）
-fn email_reject(raw: &str) -> Option<&'static str> {
+/// 企业邮箱规范化：空串 / `/` 占位视为未填（返回空串，不拒绝）；
+/// 填了则仍要求小写完整地址，避免脏数据入库。
+fn normalize_email(raw: &str) -> std::result::Result<String, &'static str> {
     let t = raw.trim();
-    if t.is_empty() {
-        return Some("企业邮箱为空");
-    }
-    if t == "/" {
-        return Some("企业邮箱为 / 占位（边缘人员，不使用本系统）");
+    if t.is_empty() || t == "/" {
+        return Ok(String::new());
     }
     if t.bytes().any(|b| b.is_ascii_uppercase()) {
-        return Some("企业邮箱含大写字母（录入错）");
+        return Err("企业邮箱含大写字母（录入错）");
     }
-    if normalize_enterprise_email(t).is_none() {
-        return Some("企业邮箱格式不合规");
-    }
-    None
+    normalize_enterprise_email(t).ok_or("企业邮箱格式不合规")
 }
 
 /// 单行严格校验（不含跨库查重），通过返回清理后的 `(手机号, 企业邮箱, 身份证或空串)`。
@@ -80,10 +76,7 @@ pub fn validate_row(
     if !phone_ok(&phone) {
         return Err("手机号不是 11 位数字");
     }
-    if let Some(r) = email_reject(email_raw) {
-        return Err(r);
-    }
-    let email = normalize_enterprise_email(email_raw).ok_or("企业邮箱格式不合规")?;
+    let email = normalize_email(email_raw)?;
     let card = id_card.trim();
     let card = if card.is_empty() {
         String::new()
@@ -140,7 +133,8 @@ mod tests {
         assert_eq!(validate_row("/", "13800000001", "a@edri.cn", "").unwrap_err(), "姓名异常（无汉字/字母，疑似占位）");
         assert_eq!(validate_row("张三", "", "a@edri.cn", "").unwrap_err(), "缺手机号");
         assert_eq!(validate_row("张三", "1380000000", "a@edri.cn", "").unwrap_err(), "手机号不是 11 位数字");
-        assert_eq!(validate_row("张三", "13800000001", "/", "").unwrap_err(), "企业邮箱为 / 占位（边缘人员，不使用本系统）");
+        assert_eq!(validate_row("张三", "13800000001", "/", "").unwrap().1, "", "邮箱 / 占位 = 未填，不拒绝");
+        assert_eq!(validate_row("张三", "13800000001", "", "").unwrap().1, "", "邮箱为空 = 未填，不拒绝");
         assert_eq!(validate_row("张三", "13800000001", "QULC@edri.cn", "").unwrap_err(), "企业邮箱含大写字母（录入错）");
         assert_eq!(validate_row("张三", "13800000001", "not-an-email", "").unwrap_err(), "企业邮箱格式不合规");
         assert_eq!(validate_row("张三", "13800000001", "a@edri.cn", "110101199003076631").unwrap_err(), "身份证校验码不通过");

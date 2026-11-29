@@ -3,9 +3,9 @@
 
 独立临时库 + 独立端口起 server.exe，覆盖：
   1. 盘古 CLI 建库 + PANGU 首登（已无强制改密，主动改密验证命令可用）；
-  2. 严格校验拒绝（姓名占位 / 手机号非 11 位 / 邮箱大写 / 身份证校验码错）；
+  2. 严格校验拒绝（姓名占位 / 手机号非 11 位 / 邮箱填了但大写 / 身份证校验码错）；
   3. 合法单人录入成功 → 返回工号 + 初始密码，身份证落独立表；
-  4. 库内查重拒绝（企业邮箱 / 身份证重复）；
+  4. 邮箱可选：空 / 占位照常录入，重复邮箱不再拒绝；库内仅身份证查重；
   5. 重新登录直接进入工作台。
 """
 import http.cookiejar
@@ -79,11 +79,11 @@ def main():
             dict(name="张三", phone="13800000001", email="a@edri.cn", id_card="110101199003076631"),
         ]
         for c in bad_cases:
-            r = cmd(op, "create_user", dept="", **c)
+            r = cmd(op, "create_user", **c)
             assert not r["ok"], "不合规应被拒: %s" % c
 
         # 3. 合法录入（身份证填合法值 → 落独立表）
-        good = dict(name="张三", dept="设计部 / 结构组", phone="13800000001",
+        good = dict(name="张三", phone="13800000001",
                     email="zhangsan@edri.cn", id_card="110101199003076632")
         r = cmd(op, "create_user", **good)
         assert r["ok"], r
@@ -92,17 +92,20 @@ def main():
         assert uid and uid != "0", created
         assert created["initial_password"] == "076632", created
         assert created["user"]["name"] == "张三"
-        assert created["user"]["dept"] == "设计部 / 结构组"
         print("  created user id=%s pwd=%s" % (uid, created["initial_password"]))
 
-        # 4. 查重拒绝（企业邮箱 / 身份证；登录只用工号，手机号不再查重）
-        dups = [
-            dict(name="李四", dept="", phone="13900000002", email="zhangsan@edri.cn", id_card=""),
-            dict(name="李四", dept="", phone="13900000002", email="lisi@edri.cn", id_card="110101199003076632"),
+        # 4. 邮箱可选且不查重；库内只按身份证查重（登录只用工号）
+        optional = [
+            dict(name="无邮箱", phone="13900000002", email="", id_card=""),
+            dict(name="占位邮箱", phone="13900000003", email="/", id_card=""),
+            dict(name="同邮箱", phone="13900000004", email="zhangsan@edri.cn", id_card=""),
         ]
-        for c in dups:
+        for c in optional:
             r = cmd(op, "create_user", **c)
-            assert not r["ok"], "重复应被拒: %s" % c
+            assert r["ok"], "邮箱可选/不查重应通过: %s -> %s" % (c, r)
+        r = cmd(op, "create_user", name="李四", phone="13900000005",
+                email="lisi@edri.cn", id_card="110101199003076632")
+        assert not r["ok"], "身份证重复应被拒: %s" % r
 
         # 5. 首人录入后重新登录直接进入工作台
         op2 = new_opener()

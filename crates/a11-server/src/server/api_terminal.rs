@@ -1,19 +1,19 @@
-//! 设备握手（设备线①）：`device_hello` 资产指纹认定状态机。
+//! 设备握手（设备线①）：`terminal_hello` 资产指纹认定状态机。
 //!
 //! nvwa Rust 直连上报指纹（免登录、免 Cookie），服务端按三层资产核对模型
-//! （见 `a11::device`）处理：
+//! （见 `a11::terminal`）处理：
 //! - MachineGuid 命中 = 正常：核对字段变化只记审计；主锚点变化置 review=1（待核实）
 //! - MachineGuid 不中但锚点吻合 = 同机待核实（重装系统）：沿用原记录、权限不衰减
 //! - 锚点大面积不吻合 = 新设备：登记 pending，兜底权限（同浏览器）
 //! **异常不自动断权，处理权在 IT**；主机名与显示器不参与认定（用户定调）。
 //!
-//! 上报值须先经 `a11::device` 规范化（GUID 小写、MAC 统一 `AA-BB-...`、
+//! 上报值须先经 `a11::terminal` 规范化（GUID 小写、MAC 统一 `AA-BB-...`、
 //! 序列号大写），比较全部基于规范化后的值。
 
 use anyhow::{anyhow, Result};
 use rusqlite::params;
 
-use a11::device::{
+use a11::terminal::{
     anchor_changes, anchors_likely_same, Anchors, STATUS_BUILTIN, STATUS_CONFIRMED,
     TERMINAL_FALLBACK_ID,
 };
@@ -33,21 +33,21 @@ fn push_audit(existing: &str, event: &str) -> String {
     serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())
 }
 
-/// 处理 `DeviceHello`：认定或登记设备，返回 `DeviceAck`。
-pub(crate) fn device_hello(
+/// 处理 `TerminalHello`：认定或登记设备，返回 `TerminalAck`。
+pub(crate) fn terminal_hello(
     state: &AppState,
     msg: &ClientMsg,
     peer_ip: &str,
 ) -> Result<Vec<ServerMsg>> {
-    let ClientMsg::DeviceHello {
+    let ClientMsg::TerminalHello {
         machine_guid,
         system_uuid,
-        device_sn,
+        terminal_sn,
         cpu,
         macs,
         disk_serials,
         brand_model,
-        device_kind,
+        terminal_kind,
         memory,
         gpu,
         disk_capacity,
@@ -56,21 +56,21 @@ pub(crate) fn device_hello(
         monitors,
     } = msg
     else {
-        return Err(anyhow!("device_hello 收到非设备指纹消息"));
+        return Err(anyhow!("terminal_hello 收到非设备指纹消息"));
     };
 
     // 规范化指纹
     let fp = Anchors::new(
         machine_guid,
         system_uuid,
-        device_sn,
+        terminal_sn,
         cpu,
         &macs.join(","),
         &disk_serials.join(","),
     );
     let check = (
         brand_model.trim(),
-        device_kind.trim(),
+        terminal_kind.trim(),
         memory.trim(),
         gpu.trim(),
         disk_capacity.trim(),
@@ -82,8 +82,8 @@ pub(crate) fn device_hello(
 
     // 兜底：MachineGuid 缺失（nil/空/无法解析）→ 兜底设备 Terminal:0
     if fp.machine_guid.is_empty() {
-        state.audit("device_hello", peer_ip, "MachineGuid 缺失，回落兜底设备 Terminal:0");
-        return Ok(vec![ServerMsg::DeviceAck {
+        state.audit("terminal_hello", peer_ip, "MachineGuid 缺失，回落兜底设备 Terminal:0");
+        return Ok(vec![ServerMsg::TerminalAck {
             terminal_id: to_wire(TERMINAL_FALLBACK_ID),
             status: STATUS_BUILTIN.to_string(),
             review: false,
@@ -96,7 +96,7 @@ pub(crate) fn device_hello(
     // ---------- 路径一：MachineGuid 命中 ----------
     let hit: Option<(i64, String, String, String, String, String, String, String, i64)> = db
         .query_row(
-            "SELECT id, machine_guid, system_uuid, device_sn, cpu, mac_set, disk_serial_set, status, review \
+            "SELECT id, machine_guid, system_uuid, terminal_sn, cpu, mac_set, disk_serial_set, status, review \
              FROM terminals WHERE machine_guid=?1",
             params![fp.machine_guid],
             |r| {
@@ -121,16 +121,16 @@ pub(crate) fn device_hello(
         } else {
             serde_json::json!({
                 "type": "anchor_change", "at": now_str, "changes": changes,
-                "old": { "system_uuid": old_uuid, "device_sn": old_sn, "cpu": old_cpu,
+                "old": { "system_uuid": old_uuid, "terminal_sn": old_sn, "cpu": old_cpu,
                          "mac_set": old_macs, "disk_serial_set": old_disks },
-                "new": { "system_uuid": fp.system_uuid, "device_sn": fp.device_sn, "cpu": fp.cpu,
+                "new": { "system_uuid": fp.system_uuid, "terminal_sn": fp.terminal_sn, "cpu": fp.cpu,
                          "mac_set": fp.mac_set, "disk_serial_set": fp.disk_serial_set }
             })
         };
         let old_audit: String =
             db.query_row("SELECT audit FROM terminals WHERE id=?1", params![tid], |r| r.get(0))?;
         db.execute(
-            "UPDATE terminals SET brand_model=?1, device_kind=?2, memory=?3, gpu=?4, \
+            "UPDATE terminals SET brand_model=?1, terminal_kind=?2, memory=?3, gpu=?4, \
              disk_capacity=?5, os_version=?6, os_install_time=?7, monitors=?8, \
              review=?9, last_hello=?10, audit=?11 WHERE id=?12",
             params![
@@ -140,12 +140,12 @@ pub(crate) fn device_hello(
         )?;
         if !changes.is_empty() {
             state.audit(
-                "device_anchor_change",
+                "terminal_anchor_change",
                 peer_ip,
                 &format!("设备 {} 锚点变化 {:?}，已标记待核实（权限不变）", tid, changes),
             );
         }
-        return Ok(vec![ServerMsg::DeviceAck {
+        return Ok(vec![ServerMsg::TerminalAck {
             terminal_id: to_wire(tid),
             status: status.clone(),
             review: new_review != 0,
@@ -157,12 +157,12 @@ pub(crate) fn device_hello(
     // 候选：强匹配（SystemUUID / SN 相等）先查，再全表扫弱匹配（cpu/mac/disk ≥ 2）。
     let mut candidates: Vec<(i64, String, String, String, String, String, String)> = {
         let mut stmt = db.prepare(
-            "SELECT id, machine_guid, system_uuid, device_sn, cpu, mac_set, disk_serial_set \
+            "SELECT id, machine_guid, system_uuid, terminal_sn, cpu, mac_set, disk_serial_set \
              FROM terminals WHERE status<>'builtin' AND (\
-             (system_uuid<>'' AND system_uuid=?1) OR (device_sn<>'' AND device_sn=?2))",
+             (system_uuid<>'' AND system_uuid=?1) OR (terminal_sn<>'' AND terminal_sn=?2))",
         )?;
         let rows: Vec<(i64, String, String, String, String, String, String)> = stmt
-            .query_map(params![fp.system_uuid, fp.device_sn], |r| {
+            .query_map(params![fp.system_uuid, fp.terminal_sn], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
@@ -178,7 +178,7 @@ pub(crate) fn device_hello(
     };
     if candidates.is_empty() {
         let mut stmt = db.prepare(
-            "SELECT id, machine_guid, system_uuid, device_sn, cpu, mac_set, disk_serial_set \
+            "SELECT id, machine_guid, system_uuid, terminal_sn, cpu, mac_set, disk_serial_set \
              FROM terminals WHERE status<>'builtin'",
         )?;
         let rows: Vec<(i64, String, String, String, String, String, String)> = stmt
@@ -225,32 +225,32 @@ pub(crate) fn device_hello(
             .query_row("SELECT audit FROM terminals WHERE id=?1", params![tid], |r| r.get(0))?;
         let audit_event = serde_json::json!({
             "type": "reinstall_pending_review", "at": now_str, "changes": changes,
-            "old": { "machine_guid": old_guid, "system_uuid": old_uuid, "device_sn": old_sn,
+            "old": { "machine_guid": old_guid, "system_uuid": old_uuid, "terminal_sn": old_sn,
                      "cpu": old_cpu, "mac_set": old_macs, "disk_serial_set": old_disks },
             "new": { "machine_guid": fp.machine_guid, "system_uuid": fp.system_uuid,
-                     "device_sn": fp.device_sn, "cpu": fp.cpu, "mac_set": fp.mac_set,
+                     "terminal_sn": fp.terminal_sn, "cpu": fp.cpu, "mac_set": fp.mac_set,
                      "disk_serial_set": fp.disk_serial_set }
         });
         db.execute(
-            "UPDATE terminals SET machine_guid=?1, system_uuid=?2, device_sn=?3, cpu=?4, \
-             mac_set=?5, disk_serial_set=?6, brand_model=?7, device_kind=?8, memory=?9, \
+            "UPDATE terminals SET machine_guid=?1, system_uuid=?2, terminal_sn=?3, cpu=?4, \
+             mac_set=?5, disk_serial_set=?6, brand_model=?7, terminal_kind=?8, memory=?9, \
              gpu=?10, disk_capacity=?11, os_version=?12, os_install_time=?13, monitors=?14, \
              review=1, last_hello=?15, audit=?16 WHERE id=?17",
             params![
-                fp.machine_guid, fp.system_uuid, fp.device_sn, fp.cpu, fp.mac_set,
+                fp.machine_guid, fp.system_uuid, fp.terminal_sn, fp.cpu, fp.mac_set,
                 fp.disk_serial_set, check.0, check.1, check.2, check.3, check.4, check.5,
                 check.6, check.7, now_str, push_audit(&old_audit, &audit_event.to_string()), tid,
             ],
         )?;
         state.audit(
-            "device_reinstall",
+            "terminal_reinstall",
             peer_ip,
             &format!(
                 "设备 {} MachineGuid 变更（{} → {}）但锚点吻合，标记待核实（权限不衰减）",
                 tid, old_guid, fp.machine_guid
             ),
         );
-        return Ok(vec![ServerMsg::DeviceAck {
+        return Ok(vec![ServerMsg::TerminalAck {
             terminal_id: to_wire(tid),
             status: status.clone(),
             review: true,
@@ -261,25 +261,25 @@ pub(crate) fn device_hello(
     // ---------- 路径三：新设备 → 登记 pending ----------
     let tid_raw = to_raw_id(&state.new_id(a11::model::IdKind::Terminal))?;
     db.execute(
-        "INSERT INTO terminals (id, machine_guid, system_uuid, device_sn, cpu, mac_set, \
-         disk_serial_set, brand_model, device_kind, memory, gpu, disk_capacity, os_version, \
+        "INSERT INTO terminals (id, machine_guid, system_uuid, terminal_sn, cpu, mac_set, \
+         disk_serial_set, brand_model, terminal_kind, memory, gpu, disk_capacity, os_version, \
          os_install_time, monitors, status, review, first_seen, last_hello, audit) \
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,'pending',0,?16,?16,?17)",
         params![
-            tid_raw, fp.machine_guid, fp.system_uuid, fp.device_sn, fp.cpu, fp.mac_set,
+            tid_raw, fp.machine_guid, fp.system_uuid, fp.terminal_sn, fp.cpu, fp.mac_set,
             fp.disk_serial_set, check.0, check.1, check.2, check.3, check.4, check.5, check.6,
             check.7, now_str,
-            serde_json::json!([{ "type": "new_device", "at": now_str }]).to_string(),
+            serde_json::json!([{ "type": "new_terminal", "at": now_str }]).to_string(),
         ],
     )?;
     state.audit(
-        "device_new",
+        "terminal_new",
         peer_ip,
         &format!("新设备登记：MachineGuid {}（pending，兜底权限）", fp.machine_guid),
     );
-    Ok(vec![ServerMsg::DeviceAck {
+    Ok(vec![ServerMsg::TerminalAck {
         terminal_id: to_wire(tid_raw),
-        status: a11::device::STATUS_PENDING.to_string(),
+        status: a11::terminal::STATUS_PENDING.to_string(),
         review: false,
         offline_allowed: false,
     }])

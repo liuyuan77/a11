@@ -9,6 +9,7 @@ function handleEvent(e) {
     case 'ready':
       S.me = e.me;
       S.users = e.users;
+      S.departments = e.departments || [];
       S.convs = e.conversations;
       hideBoot();
       $('auth').style.display = 'none';

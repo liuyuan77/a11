@@ -121,10 +121,14 @@ async function takeEvents() {
   return data.ok ? data.events : [];
 }
 
+/** 部门树根节点 id：Department kind(0x0004) 高位 + time 0，十进制串。 */
+const DEPT_ROOT_ID = '1125899906842624';
+
 /** 全局状态：后续模块的状态可挂在这里，或各自维护 */
 const S = {
   me: null,
   users: [],
+  departments: [],
   convs: [],
   msgs: {},
   // 每个会话的历史分页状态：{ cursor, hasMore, loaded }

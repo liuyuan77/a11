@@ -7,7 +7,7 @@
 //!   显卡 / 硬盘容量 / 操作系统版本 / 系统安装时间
 //! - **软件辅助项**（永不参与认定）：显示器（读取不稳定，仅设备统计参考）
 //!
-//! 状态机（`device_hello`）：
+//! 状态机（`terminal_hello`）：
 //! - MachineGuid 命中 = 正常（核对字段变化记审计，锚点变化置待核实）
 //! - MachineGuid 不中但锚点吻合 = 同机待核实（重装系统，权限不衰减）
 //! - 锚点大面积不吻合 = 新设备（pending，兜底权限）
@@ -100,7 +100,7 @@ pub fn normalize_serials(items: &[String]) -> String {
 pub struct Anchors {
     pub machine_guid: String,
     pub system_uuid: String,
-    pub device_sn: String,
+    pub terminal_sn: String,
     pub cpu: String,
     pub mac_set: String,
     pub disk_serial_set: String,
@@ -111,7 +111,7 @@ impl Anchors {
     pub fn new(
         machine_guid: &str,
         system_uuid: &str,
-        device_sn: &str,
+        terminal_sn: &str,
         cpu: &str,
         mac_set: &str,
         disk_serial_set: &str,
@@ -122,7 +122,7 @@ impl Anchors {
         Self {
             machine_guid: normalize_guid(machine_guid),
             system_uuid: normalize_guid(system_uuid),
-            device_sn: normalize_serial(device_sn),
+            terminal_sn: normalize_serial(terminal_sn),
             cpu: cpu.trim().to_string(),
             mac_set: normalize_macs(&list(mac_set)),
             disk_serial_set: normalize_serials(&list(disk_serial_set)),
@@ -146,11 +146,11 @@ pub fn anchor_changes(stored: &Anchors, fp: &Anchors) -> Vec<&'static str> {
     {
         out.push("system_uuid");
     }
-    if !Anchors::is_blank(&stored.device_sn)
-        && !Anchors::is_blank(&fp.device_sn)
-        && stored.device_sn != fp.device_sn
+    if !Anchors::is_blank(&stored.terminal_sn)
+        && !Anchors::is_blank(&fp.terminal_sn)
+        && stored.terminal_sn != fp.terminal_sn
     {
-        out.push("device_sn");
+        out.push("terminal_sn");
     }
     if !Anchors::is_blank(&stored.cpu) && !Anchors::is_blank(&fp.cpu) && stored.cpu != fp.cpu {
         out.push("cpu");
@@ -183,9 +183,9 @@ pub fn anchors_likely_same(stored: &Anchors, fp: &Anchors) -> bool {
     {
         return true;
     }
-    if !Anchors::is_blank(&stored.device_sn)
-        && !Anchors::is_blank(&fp.device_sn)
-        && stored.device_sn == fp.device_sn
+    if !Anchors::is_blank(&stored.terminal_sn)
+        && !Anchors::is_blank(&fp.terminal_sn)
+        && stored.terminal_sn == fp.terminal_sn
     {
         return true;
     }
@@ -263,7 +263,7 @@ mod tests {
         assert!(anchor_changes(&stored, &same).is_empty()); // 大小写差异不算变化
 
         let diff = Anchors::new("g1", UUID_A, "SN9", "i7-12700K", "AA-BB-CC-DD-EE-FF", "DSK1");
-        assert_eq!(anchor_changes(&stored, &diff), vec!["device_sn", "cpu"]);
+        assert_eq!(anchor_changes(&stored, &diff), vec!["terminal_sn", "cpu"]);
     }
 
     #[test]

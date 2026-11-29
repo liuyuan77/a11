@@ -9,8 +9,8 @@
 //! - 身份证校验沿用领域内核 `model::identity::valid_card`（GB11643）；压缩成 i64
 //!   由服务端导入阶段用 `IdCard` 完成（62 位布局）。**压缩值仅作登录标识，不用于用户 ID**，
 //!   用户 ID 一律由 `TimeId::next_id` / `add1_id` 生成。
-//! - 花名册 K 列「企业邮箱」是**完整地址**（如 `wanglei2@edri.cn`），与姓名 / 手机号 /
-//!   身份证号同为登录标识；手机号保持字符串，便于 `LIKE` 查找。
+//! - 花名册 K 列「企业邮箱」**可选**（空 / `/` 视为未填），不是登录标识、不查重、
+//!   不建唯一索引；填了则须是小写完整地址。手机号保持字符串，便于 `LIKE` 查找。
 //!
 //! # 一次性导入：宁少勿错（用户 2026-11-27 定调）
 //!
@@ -22,13 +22,12 @@
 //! |---|---|---|
 //! | 1 | 姓名（须含汉字或字母，排除 `/` 等占位） | 整行不导入 |
 //! | 2 | 手机号（去空格/连接符后须 11 位纯数字） | 整行不导入 |
-//! | 3 | 企业邮箱（完整地址；`/` 占位、含大写、格式不合规） | 整行不导入 |
+//! | 3 | 企业邮箱（可选；空 / `/` 视为未填，填了须小写完整地址） | 空照常导入；填错整行不导入 |
 //! | 4 | 身份证（可为空；填了则须过 GB11643 校验码） | 整行不导入 |
-//! | 5 | 跨行查重：企业邮箱 / 手机号 / 身份证 | 重复的每一行都不导入 |
+//! | 5 | 跨行查重：手机号 / 身份证（邮箱不查重） | 重复的每一行都不导入 |
 //!
-//! 身份证为空**不算错**（仍可用手机号 / 企业邮箱登录），只记提示；
-//! 填了但校验码不过则是明确的录入错误，宁可少导入也不写进可疑数据
-//! （错误身份证会作为登录标识串到别人身上）。
+//! 邮箱与身份证为空**都不算错**（登录只用工号），邮箱只作联系方式展示；
+//! 填了但格式 / 校验码不过则是明确的录入错误，宁可少导入也不写进可疑数据。
 //!
 //! 输出为「用户清单」（姓名 / 部门 / 电话 / 身份证 / 企业邮箱 + 推导出的登录名与初始密码）
 //! 与「未导入清单」（姓名 / 部门 / 电话 / 原因），经网页预览人工确认后才写入用户库。
@@ -163,15 +162,13 @@ pub fn parse_roster(bytes: &[u8]) -> Result<(Vec<RosterUser>, Vec<ImportSkipped>
         });
     }
 
-    // 跨行查重：企业邮箱 / 手机号 / 身份证（三者都是登录标识，重复即无法唯一登录）
-    let mut email_count = HashMap::<String, usize>::new();
+    // 跨行查重：手机号 / 身份证（登录只用工号；邮箱只是可选联系方式，不查重）
     let mut phone_count = HashMap::<String, usize>::new();
     let mut card_count = HashMap::<String, usize>::new();
     for row in &rows {
-        if let Ok((phone, email, card)) =
+        if let Ok((phone, _email, card)) =
             validate_row(&row.name, &row.phone, &row.email_raw, &row.id_card)
         {
-            *email_count.entry(email).or_insert(0) += 1;
             *phone_count.entry(phone).or_insert(0) += 1;
             if !card.is_empty() {
                 *card_count.entry(card).or_insert(0) += 1;
@@ -195,13 +192,6 @@ pub fn parse_roster(bytes: &[u8]) -> Result<(Vec<RosterUser>, Vec<ImportSkipped>
             }
         };
         let n = |m: &HashMap<String, usize>, k: &str| m.get(k).copied().unwrap_or(0);
-        if n(&email_count, &email) > 1 {
-            skipped.push(skip_of(
-                row,
-                format!("企业邮箱与表内 {} 行重复，无法唯一登录", n(&email_count, &email)),
-            ));
-            continue;
-        }
         if n(&phone_count, &phone) > 1 {
             skipped.push(skip_of(
                 row,
@@ -317,8 +307,14 @@ mod tests {
             "手机号不是 11 位数字"
         );
         assert_eq!(
-            validate_row("张三", "13800000001", "/", "").unwrap_err(),
-            "企业邮箱为 / 占位（边缘人员，不使用本系统）"
+            validate_row("张三", "13800000001", "/", "").unwrap().1,
+            "",
+            "邮箱 / 占位视为未填，不拒绝"
+        );
+        assert_eq!(
+            validate_row("张三", "13800000001", "", "").unwrap().1,
+            "",
+            "邮箱为空视为未填，不拒绝"
         );
         assert_eq!(
             validate_row("张三", "13800000001", "QULC@edri.cn", "").unwrap_err(),
@@ -338,8 +334,8 @@ mod tests {
     fn parse_fixture_roster() {
         let bytes = std::fs::read("tests/fixtures/roster.xlsx").expect("测试花名册 fixture");
         let (users, skipped) = parse_roster(&bytes).unwrap();
-        assert_eq!(users.len(), 5, "应保留 5 名正常人员，实际 {}", users.len());
-        assert_eq!(skipped.len(), 11, "11 行边界数据应全部整行不导入");
+        assert_eq!(users.len(), 7, "5 名正常人员 + 2 名邮箱重复者（邮箱不查重），实际 {}", users.len());
+        assert_eq!(skipped.len(), 9, "9 行边界数据应整行不导入（邮箱占位/重复不再算错）");
         assert_eq!(users[0].name, "张三");
         assert_eq!(users[0].dept, "设计部 / 设计一所 / 结构组");
         assert_eq!(users[0].email, "zhangsan@edri.cn");
@@ -355,9 +351,9 @@ mod tests {
         assert!(
             !users
                 .iter()
-                .any(|u| ["边缘人员", "大写录入错", "重复甲", "重复乙"]
+                .any(|u| ["边缘人员", "大写录入错"]
                     .contains(&u.name.as_str())),
-            "边界行不应出现在清单中"
+            "邮箱占位/格式错的行不应出现在清单中"
         );
         assert!(users.iter().all(|u| !u.password.is_empty()));
         assert!(users.iter().any(|u| u.dept.starts_with("市场部")));
@@ -370,10 +366,9 @@ mod tests {
                 .map(|s| s.reason.clone())
                 .unwrap_or_default()
         };
-        assert!(reason("边缘人员").contains("/ 占位"));
+        assert!(reason("边缘人员").contains("身份证校验码"), "邮箱 / 占位不再算错，坏身份证仍拒绝");
         assert!(reason("大写录入错").contains("大写"));
-        assert!(reason("重复甲").contains("企业邮箱") && reason("重复甲").contains("重复"));
-        assert!(reason("重复乙").contains("企业邮箱") && reason("重复乙").contains("重复"));
+        assert!(reason("重复甲").is_empty() && reason("重复乙").is_empty(), "邮箱重复不再拒绝");
         assert!(reason("坏身份证").contains("身份证校验码"));
         assert!(reason("坏手机号").contains("手机号"));
         assert!(reason("缺手机号").contains("缺手机号"));
@@ -392,9 +387,49 @@ mod tests {
 
 /// 把预览确认后的用户清单写入数据库。
 ///
+/// 按 " / " 分隔的部门路径逐级建/查 departments，返回末端部门 id。
+/// 同名同父复用已有部门；根哨兵用 `DEPARTMENT_ROOT_ID`（高位 0x0004），
+/// 不用裸 `0`（裸 0 的 kind 是 User/PANGU）。用户归属另写 department_members。
+fn ensure_dept_path(
+    conn: &rusqlite::Connection,
+    ids: &mut crate::model::BeijingTimeId,
+    path: &str,
+) -> Result<Option<i64>> {
+    use crate::model::{IdKind, DEPARTMENT_ROOT_ID};
+    use rusqlite::{params, OptionalExtension};
+
+    let mut parent = DEPARTMENT_ROOT_ID;
+    let mut leaf = None;
+    for name in path.split(" / ").map(str::trim).filter(|s| !s.is_empty()) {
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM departments WHERE name=?1 AND parent_id=?2 LIMIT 1",
+                params![name, parent],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let id = match found {
+            Some(id) => id,
+            None => {
+                let id = ids.next_id(IdKind::Department).as_i64();
+                conn.execute(
+                    "INSERT INTO departments (id,name,parent_id) VALUES (?1,?2,?3)",
+                    params![id, name, parent],
+                )?;
+                id
+            }
+        };
+        parent = id;
+        leaf = Some(id);
+    }
+    Ok(leaf)
+}
+
 /// 与解析阶段相同的原则（宁少勿错）：写库前按严格规则逐行复核，
-/// 并与库内已有用户的登录名 / 企业邮箱 / 身份证查重，任一不合规即
+/// 并与库内已有用户的身份证查重（邮箱可选、不查重），任一不合规即
 /// 整行不写并给出中文原因。返回 `(写入数, 落选行)`。
+///
+/// 部门路径不再写 users.dept，而是建 departments 层级 + department_members 成员关系。
 ///
 /// 用户 ID 由 `BeijingTimeId` 批量生成（首个校时、后续纯递增，严格单调）；
 /// 密码走 argon2 随机盐哈希，与 server 建号格式完全一致，导完即可登录。
@@ -443,14 +478,13 @@ pub fn write_users(
         } else {
             IdCard::parse(&card).map(|c| c.as_i64()).unwrap_or(0)
         };
-        // 与库内已有用户查重：企业邮箱 / 身份证（登录只用工号，无需登录名查重）
+        // 与库内已有用户查重：仅身份证（邮箱可选、不参与查重；登录只用工号）
         let dup: Option<String> = conn
             .query_row(
                 "SELECT CASE
-                    WHEN EXISTS(SELECT 1 FROM users WHERE email=?1 AND email<>'') THEN '企业邮箱'
-                    WHEN ?2<>0 AND EXISTS(SELECT 1 FROM id_cards WHERE id_card_i64=?2) THEN '身份证'
+                    WHEN ?1<>0 AND EXISTS(SELECT 1 FROM id_cards WHERE id_card_i64=?1) THEN '身份证'
                     ELSE NULL END",
-                params![email, id_card_i64],
+                params![id_card_i64],
                 |r| r.get(0),
             )
             .unwrap_or(None);
@@ -470,13 +504,19 @@ pub fn write_users(
 
     for (id, hash, name, dept, phone, email, id_card_i64) in pending {
         let res = conn.execute(
-            "INSERT INTO users (id,password_hash,name,dept,phone,email) \
-             VALUES (?1,?2,?3,?4,?5,?6)",
-            params![id, hash, name, dept, phone, email],
+            "INSERT INTO users (id,password,name,phone,email) VALUES (?1,?2,?3,?4,?5)",
+            params![id, hash, name, phone, email],
         );
         match res {
             Ok(_) => {
                 created += 1;
+                // 部门路径 → departments 层级 + department_members 成员（users 不再存 dept）
+                if let Some(dept_id) = ensure_dept_path(conn, ids, &dept)? {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO department_members (user_id,dept_id) VALUES (?1,?2)",
+                        params![id, dept_id],
+                    )?;
+                }
                 // 身份证落独立表（剥离出 users，仅人事角色可查阅）
                 if id_card_i64 != 0 {
                     let _ = conn.execute(
@@ -485,14 +525,83 @@ pub fn write_users(
                     );
                 }
             }
-            // 唯一索引兜底冲突（企业邮箱 / 身份证与已有用户重复）
+            // 唯一索引兜底冲突（目前只剩身份证）
             Err(_) => skipped_rows.push(ImportSkipped {
                 name: name.clone(),
                 phone: phone.clone(),
                 dept: dept.clone(),
-                reason: "写入冲突（企业邮箱 / 身份证与已有用户重复）".to_string(),
+                reason: "写入冲突（身份证与已有用户重复）".to_string(),
             }),
         }
     }
     Ok((created, skipped_rows))
+}
+
+#[cfg(test)]
+mod dept_tests {
+    use super::*;
+
+    #[test]
+    fn write_users_builds_department_tree_and_members() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let schema = format!(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, password TEXT NOT NULL,
+                 name TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', email TEXT DEFAULT '');
+             CREATE TABLE id_cards (user_id INTEGER PRIMARY KEY, id_card_i64 INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
+                 parent_id INTEGER NOT NULL DEFAULT {});
+             CREATE TABLE department_members (user_id INTEGER NOT NULL, dept_id INTEGER NOT NULL,
+                 PRIMARY KEY (user_id, dept_id));",
+            crate::model::DEPARTMENT_ROOT_ID
+        );
+        conn.execute_batch(&schema).unwrap();
+
+        let mk = |name: &str, phone: &str| crate::model::ImportUser {
+            name: name.into(),
+            phone: phone.into(),
+            id_card: "".into(),
+            dept: "设计部 / 设计一所 / 结构组".into(),
+            email: "".into(),
+            password: "".into(),
+            warning: "".into(),
+        };
+        let users = vec![mk("张三", "13800000001"), mk("李四", "13800000002")];
+        let mut ids = crate::model::BeijingTimeId::new(0);
+        let (created, skipped) = write_users(&conn, &mut ids, &users).unwrap();
+        assert_eq!(created, 2);
+        assert!(skipped.is_empty(), "{skipped:?}");
+
+        let depts: Vec<(i64, String, i64)> = conn
+            .prepare("SELECT id,name,parent_id FROM departments ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(depts.len(), 3, "应建 3 级部门，实际 {depts:?}");
+        assert_eq!(
+            (&depts[0].1, depts[0].2),
+            (&"设计部".to_string(), crate::model::DEPARTMENT_ROOT_ID),
+            "顶级部门 parent_id 必须是 Department kind 高位，不能是裸 0"
+        );
+        assert_eq!((&depts[1].1, depts[1].2), (&"设计一所".to_string(), depts[0].0));
+        assert_eq!((&depts[2].1, depts[2].2), (&"结构组".to_string(), depts[1].0));
+
+        let members: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM department_members WHERE dept_id=?1",
+                rusqlite::params![depts[2].0],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(members, 2, "两名用户都应挂到末端部门");
+        let users_cols: Vec<String> = conn
+            .prepare("PRAGMA table_info(users)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(!users_cols.iter().any(|c| c == "dept"), "users 不应再有 dept 列");
+    }
 }

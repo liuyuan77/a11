@@ -18,11 +18,12 @@
 })();
 </script>
 
-<!-- 样式：主题令牌与通用组件 → 各视图模块 -->
-<link rel="stylesheet" href="css/theme.css?v=21">
-<link rel="stylesheet" href="css/auth.css?v=21">
-<link rel="stylesheet" href="css/app.css?v=21">
-<link rel="stylesheet" href="css/enroll.css?v=21">
+<!-- 样式：主题令牌与通用组件 → 启动页 → 各视图模块 -->
+<link rel="stylesheet" href="css/theme.css?v=25">
+<link rel="stylesheet" href="css/stage.css?v=25">
+<link rel="stylesheet" href="css/auth.css?v=25">
+<link rel="stylesheet" href="css/app.css?v=25">
+<link rel="stylesheet" href="css/enroll.css?v=25">
 </head>
 <body>
 
@@ -89,7 +90,53 @@
       <path d="M14 8l4 4-4 4M18 12H9.5"/>
     </g>
   </symbol>
+
+  <symbol id="ico-download" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3v11M8 10.5l4 4 4-4"/>
+      <path d="M4.5 17.5v1.5a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-1.5"/>
+    </g>
+  </symbol>
+  <symbol id="ico-hammer" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M14.5 3.5l6 6-2.5 2.5-6-6z"/>
+      <path d="M12 6l-8 8 3.5 3.5 8-8"/>
+      <path d="M3 20l3-3"/>
+    </g>
+  </symbol>
+  <symbol id="ico-desktop" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="4.5" width="18" height="12" rx="2"/>
+      <path d="M9 20h6M12 16.5V20"/>
+    </g>
+  </symbol>
 </svg>
+
+<!-- ========== 启动舞台（常驻背景，中心承载登录/主界面，刷新不闪） ========== -->
+<div id="stage">
+  <div class="stage-top">
+    <div class="stage-brand">
+      <svg class="logo-mark" viewBox="0 0 40 40" role="img" aria-label="A11"><use href="#brand-a11"/></svg>
+      <div>
+        <div class="stage-title">A11 综合通讯平台</div>
+        <div class="stage-tagline">内网协同 · 安全可信</div>
+      </div>
+    </div>
+    <div class="stage-tools">
+      <span class="stage-tools-label">配套工具</span>
+      <a class="tool-chip" href="dl/pangu.exe" download="pangu.exe" title="盘古：花名册建库初始化工具">
+        <svg viewBox="0 0 24 24"><use href="#ico-hammer"/></svg>
+        <span>盘古工具</span><small>建库初始化</small>
+        <svg class="tool-dl" viewBox="0 0 24 24"><use href="#ico-download"/></svg>
+      </a>
+      <a class="tool-chip" href="dl/nvwa.exe" download="nvwa.exe" title="女娲：Windows 桌面客户端（WebView2 套壳）">
+        <svg viewBox="0 0 24 24"><use href="#ico-desktop"/></svg>
+        <span>女娲桌面</span><small>离线可用</small>
+        <svg class="tool-dl" viewBox="0 0 24 24"><use href="#ico-download"/></svg>
+      </a>
+    </div>
+  </div>
+  <div class="stage-center" id="stage-center">
 
 <!-- ========== 登录视图 ========== -->
 <div id="auth">
@@ -140,14 +187,13 @@
     </div>
 
     <div class="enroll-note">
-      <b>宁少勿错</b>：姓名须含汉字/字母、手机号 11 位数字、企业邮箱为小写完整地址、身份证填了须过校验码；与库中已有用户重复（登录名 / 企业邮箱 / 身份证）一律拒绝。录入成功后请把<b>工号</b>与<b>初始密码</b>线下转交本人。
+      <b>宁少勿错</b>：姓名须含汉字/字母、手机号 11 位数字；企业邮箱可选（可留空或填 /，填了须为小写完整地址，不查重）；身份证填了须过校验码且与库中已有用户不重复。录入成功后请把<b>工号</b>与<b>初始密码</b>线下转交本人。
     </div>
 
     <div class="enroll-form">
       <div class="field"><label>姓名</label><input id="enroll-name" placeholder="请输入真实姓名" autocomplete="off" spellcheck="false"></div>
-      <div class="field"><label>部门</label><input id="enroll-dept" placeholder="可选，多级用 / 分隔，如 设计部 / 结构组" autocomplete="off" spellcheck="false"></div>
       <div class="field"><label>手机号</label><input id="enroll-phone" placeholder="11 位数字" autocomplete="off" spellcheck="false"></div>
-      <div class="field"><label>企业邮箱</label><input id="enroll-email" placeholder="完整地址，如 zhangsan@edri.cn，须小写" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label>企业邮箱</label><input id="enroll-email" placeholder="可选；填了须小写完整地址，如 zhangsan@edri.cn" autocomplete="off" spellcheck="false"></div>
       <div class="field"><label>身份证</label><input id="enroll-idcard" placeholder="可选；填了须通过校验码（仅人事可查）" autocomplete="off" spellcheck="false"></div>
       <div class="enroll-error" id="enroll-error" style="display:none"></div>
       <button class="btn btn-primary" id="enroll-submit">录入此人</button>
@@ -302,6 +348,15 @@
   </div>
 </div>
 
+  </div><!-- /stage-center -->
+
+  <div class="stage-foot">
+    <span>A11 · 内网综合通讯平台</span>
+    <span class="stage-foot-sep">·</span>
+    <span>首次使用请先下载「盘古工具」建库，再用「女娲桌面」或浏览器登录</span>
+  </div>
+</div><!-- /stage -->
+
 <!-- ========== 弹层 ========== -->
 <div class="mask" id="new-mask">
   <div class="modal">
@@ -348,11 +403,11 @@
 <div id="toast"></div>
 
 <!-- 脚本：核心层 → 业务模块 → 工作台 → 入口（顺序不可颠倒） -->
-<script src="js/core.js?v=21"></script>
-<script src="js/auth.js?v=21"></script>
-<script src="js/chat.js?v=21"></script>
-<script src="js/enroll.js?v=21"></script>
-<script src="js/workbench.js?v=21"></script>
-<script src="js/app.js?v=21"></script>
+<script src="js/core.js?v=25"></script>
+<script src="js/auth.js?v=25"></script>
+<script src="js/chat.js?v=25"></script>
+<script src="js/enroll.js?v=25"></script>
+<script src="js/workbench.js?v=25"></script>
+<script src="js/app.js?v=25"></script>
 </body>
 </html>

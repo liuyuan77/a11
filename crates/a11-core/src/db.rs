@@ -9,7 +9,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::{params, Connection, OpenFlags};
 
-use crate::model::BeijingTimeId;
+use crate::model::{BeijingTimeId, DEPARTMENT_ROOT_ID};
 
 use crate::util::{hash_password, now, to_wire};
 
@@ -27,16 +27,25 @@ pub const PANGU_ID: i64 = 0;
 const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
          CREATE TABLE IF NOT EXISTS users (
              id INTEGER PRIMARY KEY,
-             password_hash TEXT NOT NULL,
+             password TEXT NOT NULL,
              name TEXT NOT NULL DEFAULT '',
-             dept TEXT NOT NULL DEFAULT '',
              phone TEXT NOT NULL DEFAULT '',
-             email TEXT NOT NULL DEFAULT ''
+             email TEXT DEFAULT ''
+         );
+         -- 部门独立表：parent_id 自含层级（根节点 = Department kind 高位 + time 0），成员走 department_members。
+         CREATE TABLE IF NOT EXISTS departments (
+             id INTEGER PRIMARY KEY,
+             name TEXT NOT NULL DEFAULT '',
+             parent_id INTEGER NOT NULL DEFAULT __DEPT_ROOT__
+         );
+         CREATE TABLE IF NOT EXISTS department_members (
+             user_id INTEGER NOT NULL,
+             dept_id INTEGER NOT NULL,
+             PRIMARY KEY (user_id, dept_id)
          );
          CREATE TABLE IF NOT EXISTS groups (
              id INTEGER PRIMARY KEY,
-             name TEXT NOT NULL DEFAULT '',
-             created_at TEXT NOT NULL
+             name TEXT NOT NULL DEFAULT ''
          );
          -- 身份证独立表：敏感字段不与 users 同资源，经专用接口查阅。
          CREATE TABLE IF NOT EXISTS id_cards (
@@ -50,16 +59,16 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
          );
          CREATE TABLE IF NOT EXISTS terminals (
              id INTEGER PRIMARY KEY,
-             -- 主锚点（认定依据，见 device.rs）：MachineGuid / System UUID / SN / CPU / MAC 集 / 硬盘序列号集
+             -- 主锚点（认定依据，见 terminal.rs）：MachineGuid / System UUID / SN / CPU / MAC 集 / 硬盘序列号集
              machine_guid TEXT NOT NULL DEFAULT '',
              system_uuid TEXT NOT NULL DEFAULT '',
-             device_sn TEXT NOT NULL DEFAULT '',
+             terminal_sn TEXT NOT NULL DEFAULT '',
              cpu TEXT NOT NULL DEFAULT '',
              mac_set TEXT NOT NULL DEFAULT '',
              disk_serial_set TEXT NOT NULL DEFAULT '',
              -- 资产核对字段（变化只记审计不动作）
              brand_model TEXT NOT NULL DEFAULT '',
-             device_kind TEXT NOT NULL DEFAULT '',
+             terminal_kind TEXT NOT NULL DEFAULT '',
              memory TEXT NOT NULL DEFAULT '',
              gpu TEXT NOT NULL DEFAULT '',
              disk_capacity TEXT NOT NULL DEFAULT '',
@@ -96,7 +105,14 @@ const RESOURCE_SCHEMA: &str = "
 /// 唯一性索引（盘古建库时创建；服务端不建索引）。
 const INDEX_SCHEMA: &str = "
          CREATE UNIQUE INDEX IF NOT EXISTS idx_id_cards_card ON id_cards(id_card_i64) WHERE id_card_i64<>0;
-         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email) WHERE email<>'';";
+         CREATE INDEX IF NOT EXISTS idx_users_name ON users(name);
+         CREATE INDEX IF NOT EXISTS idx_departments_parent ON departments(parent_id);
+         CREATE INDEX IF NOT EXISTS idx_dept_members_dept ON department_members(dept_id);";
+
+/// 把根节点常量展开到建库 SQL（避免 schema 里出现裸 0）。
+fn identity_schema() -> String {
+    IDENTITY_SCHEMA.replace("__DEPT_ROOT__", &DEPARTMENT_ROOT_ID.to_string())
+}
 
 /// 资源库路径 = 身份库同目录 `a11_resource.db`（固定文件名，不另设环境变量）。
 fn resource_db_path(identity_path: &str) -> std::path::PathBuf {
@@ -118,7 +134,7 @@ fn count_table(conn: &Connection, schema: &str, table: &str) -> Result<i64> {
 /// 服务端开库前的结构校验：身份库必须恰好是盘古建出的当前形态。
 /// 不做任何 ALTER/DROP；发现旧结构直接报错，让用户用盘古重建。
 fn verify_identity(conn: &Connection) -> Result<()> {
-    for table in ["users", "groups", "relations", "id_cards", "terminals"] {
+    for table in ["users", "groups", "relations", "id_cards", "terminals", "departments", "department_members"] {
         if count_table(conn, "main", table)? == 0 {
             bail!("身份库缺少必需表 {table}；请先用盘古工具建库");
         }
@@ -127,14 +143,28 @@ fn verify_identity(conn: &Connection) -> Result<()> {
         .prepare("PRAGMA main.table_info(users)")?
         .query_map([], |r| r.get::<_, String>(1))?
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    for col in ["id", "password_hash", "name", "dept", "phone", "email"] {
+    for col in ["id", "password", "name", "phone", "email"] {
         if !cols.iter().any(|c| c == col) {
             bail!("身份库 users 缺少列 {col}；请先用盘古工具重建库");
         }
     }
-    for col in ["username", "role", "created_at", "must_change_pwd", "id_card_i64"] {
+    for col in ["username", "role", "created_at", "must_change_pwd", "id_card_i64", "password_hash", "dept"] {
         if cols.iter().any(|c| c == col) {
             bail!("身份库 users 含已废弃列 {col}；开发初期不做迁移，请用盘古工具重建库");
+        }
+    }
+    for (table, need) in [
+        ("departments", vec!["id", "name", "parent_id"]),
+        ("department_members", vec!["user_id", "dept_id"]),
+    ] {
+        let cols: Vec<String> = conn
+            .prepare(&format!("PRAGMA main.table_info({table})"))?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        for col in need {
+            if !cols.iter().any(|c| c == col) {
+                bail!("身份库 {table} 缺少列 {col}；请先用盘古工具重建库");
+            }
         }
     }
     for table in ["messages", "offline_queue"] {
@@ -156,7 +186,9 @@ pub fn create_db_at(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connectio
         println!("[盘古] 新建身份库：{db_path}");
     }
     let conn = Connection::open(db_path).context("打开/创建身份库失败")?;
-    conn.execute_batch(IDENTITY_SCHEMA).context("创建身份表失败")?;
+    // 根节点高位必须是 Department kind（0x0004），不是裸 0（裸 0 的 kind 是 User/PANGU）。
+    let schema = identity_schema();
+    conn.execute_batch(&schema).context("创建身份表失败")?;
 
     // 身份库不得残留资源表：有则拒绝，避免静默丢数据（开发初期无历史库需迁移）。
     for table in ["messages", "offline_queue"] {
@@ -186,7 +218,7 @@ pub fn create_db_at(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connectio
     if has_pangu == 0 {
         let hash = hash_password("admin123")?;
         conn.execute(
-            "INSERT INTO users (id,password_hash,name) VALUES (?1,?2,'PANGU')",
+            "INSERT INTO users (id,password,name) VALUES (?1,?2,'PANGU')",
             params![PANGU_ID, hash],
         )?;
         println!("[盘古] 已注入创世账号 PANGU（id=0）");
@@ -196,7 +228,7 @@ pub fn create_db_at(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connectio
     conn.execute(
         "INSERT OR IGNORE INTO terminals (id, machine_guid, status, first_seen) \
          VALUES (?1, '', 'builtin', ?2)",
-        params![crate::device::TERMINAL_FALLBACK_ID, now()],
+        params![crate::terminal::TERMINAL_FALLBACK_ID, now()],
     )?;
 
     verify_identity(&conn)?;
@@ -243,11 +275,12 @@ pub fn open_db() -> Result<Connection> {
     open_db_at(&db_path)
 }
 
-/// 登录行：id / password_hash / name / dept / phone / email
-pub type LoginRow = (i64, String, String, String, String, String);
+/// 登录行：id / password / name / phone / email
+pub type LoginRow = (i64, String, String, String, String);
 
+/// email 可 NULL，读取时归一为空串，避免调用方处理 Option。
 const LOGIN_COLS: &str =
-    "SELECT id, password_hash, name, dept, phone, email FROM users";
+    "SELECT id, password, name, phone, COALESCE(email,'') FROM users";
 
 fn query_login_rows(
     db: &Connection,
@@ -263,7 +296,6 @@ fn query_login_rows(
             r.get::<_, String>(2)?,
             r.get::<_, String>(3)?,
             r.get::<_, String>(4)?,
-            r.get::<_, String>(5)?,
         ))
     })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -334,6 +366,21 @@ mod tests {
     use crate::util::hash_password;
 
     #[test]
+    fn department_schema_default_uses_department_kind() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&identity_schema()).unwrap();
+        let default: String = conn
+            .query_row(
+                "SELECT dflt_value FROM pragma_table_info('departments') WHERE name='parent_id'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(default.parse::<i64>().unwrap(), DEPARTMENT_ROOT_ID);
+        assert_ne!(default, "0", "根的高位必须是 Department=0x0004");
+    }
+
+    #[test]
     fn parse_login_number_basic() {
         assert_eq!(parse_login_number("850123456789"), Some(850_123_456_789));
         assert_eq!(parse_login_number(" 0 "), Some(0));
@@ -379,7 +426,7 @@ mod tests {
             let fallback: i64 = conn
                 .query_row(
                     "SELECT COUNT(*) FROM terminals WHERE id=?1",
-                    params![crate::device::TERMINAL_FALLBACK_ID],
+                    params![crate::terminal::TERMINAL_FALLBACK_ID],
                     |r| r.get(0),
                 )
                 .unwrap();
@@ -449,12 +496,12 @@ mod tests {
     #[test]
     fn find_login_by_number() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(IDENTITY_SCHEMA).unwrap();
+        conn.execute_batch(&identity_schema()).unwrap();
         let mut ids = BeijingTimeId::new(1);
         let hash = hash_password("secret1").unwrap();
         let uid = ids.next_id(IdKind::User).as_i64();
         conn.execute(
-            "INSERT INTO users (id,password_hash,name) VALUES (?1,?2,?3)",
+            "INSERT INTO users (id,password,name) VALUES (?1,?2,?3)",
             rusqlite::params![uid, hash, "张三"],
         )
         .unwrap();
@@ -475,7 +522,7 @@ mod tests {
         // PANGU 0 号走号码登录（此处手工建表，创世种子由盘古注入）
         let pangu_hash = hash_password("pangu-test").unwrap();
         conn.execute(
-            "INSERT INTO users (id,password_hash,name) VALUES (0,?1,'盘古')",
+            "INSERT INTO users (id,password,name) VALUES (0,?1,'盘古')",
             rusqlite::params![pangu_hash],
         )
         .unwrap();

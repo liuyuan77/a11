@@ -4,7 +4,7 @@
 //! - `primitives`：自有基元 Rgba8 / SignalStatus / Marked
 //! - `id`       ：IdKind + i64 位编码 Id + TimeId 生成器（带时区泛型）
 //! - `time`     ：DateTime / Duration / Period / TimeRange / Timezone
-//! - `principal`：User / Group / Device(Terminal) / Relation / RelationSet
+//! - `principal`：User / Group / Terminal / Relation / RelationSet
 //! - `resource` ：ResourceId / Resource / ResourceKind（资源类型是数据）
 //! - `sync`     ：Block / Changes / RawChange（区间块增量同步）
 //! - `delta`    ：通讯包 ClientMsg / ServerMsg
@@ -23,7 +23,9 @@ pub mod entities;
 
 pub use primitives::{Marked, MarkedStr, Rgba8, SignalStatus};
 
-pub use id::{BeijingId, BeijingTimeId, Id, IdKind, TimeId};
+pub use id::{
+    BeijingId, BeijingTimeId, DEPARTMENT_ROOT_ID, Id, IdKind, TimeId, is_department_root,
+};
 
 pub use time::{
     BeijingDateTime, BeijingTimeRange, DateTime, Duration, Period, TimeRange, Timezone,
@@ -31,7 +33,7 @@ pub use time::{
 };
 
 pub use principal::{
-    BeijingGroup, BeijingRelation, BeijingRelationSet, BeijingUser, Device, Group, Relation,
+    BeijingGroup, BeijingRelation, BeijingRelationSet, BeijingUser, Terminal, Group, Relation,
     RelationKind, RelationSet, User,
 };
 
@@ -39,7 +41,9 @@ pub use resource::{Resource, ResourceId, ResourceKind};
 
 pub use sync::{AdvanceError, BeijingBlock, Block, Changes, MergeError, RawChange};
 
-pub use delta::{ClientMsg, IdCardRecord, ImportSkipped, ImportUser, ServerMsg, UserView};
+pub use delta::{
+    ClientMsg, DepartmentView, IdCardRecord, ImportSkipped, ImportUser, ServerMsg, UserView,
+};
 // 身份内核：身份证 i64 压缩 + 企业邮箱完整地址规范化
 pub use identity::{normalize_enterprise_email, valid_card, IdCard, HUMAN_THRESHOLD};
 // 兼容别名：既有 server/client 仍以 UserInfo 指代线上用户视图

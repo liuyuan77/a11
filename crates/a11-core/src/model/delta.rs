@@ -10,17 +10,28 @@ use super::entities::{Message, ServerConversation, WireBlock};
 
 /// 线上用户视图：登录只用工号 id，界面一律用 `name` 展示。
 ///
-/// `name` / `dept` / `phone` / `email` 是企业通讯录字段（人事库同步 / 项目录入）。
-/// `dept` 是多级部门路径，用 " / " 分隔，如「设计部 / 设计一所 / 结构组」。
+/// `name` / `phone` / `email` 是通讯录字段（人事库同步 / 项目录入）。
+/// 部门不再作为 users 的文本列下发，改由 `DepartmentView` 独立下发。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserView {
     pub id: String,
     pub name: String,
-    pub dept: String,
     pub phone: String,
-    /// 企业邮箱完整地址（花名册 K 列，如 wanglei2@edri.cn）
+    /// 企业邮箱完整地址（可选，不查重）
     pub email: String,
     pub online: bool,
+}
+
+/// 线上部门视图：id 与 parent_id 都是领域 id 的十进制串，走 Department kind(0x0004)。
+/// 根节点 parent_id = 0x0004<<48（高位 Department、低位 time=0），不是裸 "0"。
+/// members 为成员工号列表（十进制字符串），来自 department_members 表。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DepartmentView {
+    pub id: String,
+    pub name: String,
+    pub parent_id: String,
+    #[serde(default)]
+    pub members: Vec<String>,
 }
 
 /// 身份证查询结果行（工号关联，仅人事资源接口返回）
@@ -106,8 +117,6 @@ pub enum ClientMsg {
     /// 花名册批量导入只属于 pangu 本地工具，网页端没有 Excel 导入入口。
     CreateUser {
         name: String,
-        #[serde(default)]
-        dept: String,
         phone: String,
         email: String,
         #[serde(default)]
@@ -115,12 +124,12 @@ pub enum ClientMsg {
     },
     /// 设备握手（nvwa Rust 直连，设备线①）：上报资产指纹，服务端跑认定状态机。
     /// 免登录、免 Cookie；machine_guid 为空或 nil 时回落兜底设备 Terminal:0。
-    /// 锚点：machine_guid / system_uuid / device_sn / cpu / macs / disk_serials；
+    /// 锚点：machine_guid / system_uuid / terminal_sn / cpu / macs / disk_serials；
     /// 核对字段与显示器（monitors）只记审计与统计，不参与认定（用户 2026-11-28 定调）。
-    DeviceHello {
+    TerminalHello {
         machine_guid: String,
         system_uuid: String,
-        device_sn: String,
+        terminal_sn: String,
         cpu: String,
         #[serde(default)]
         macs: Vec<String>,
@@ -129,7 +138,7 @@ pub enum ClientMsg {
         #[serde(default)]
         brand_model: String,
         #[serde(default)]
-        device_kind: String,
+        terminal_kind: String,
         #[serde(default)]
         memory: String,
         #[serde(default)]
@@ -153,6 +162,7 @@ pub enum ServerMsg {
     Ready {
         me: UserView,
         users: Vec<UserView>,
+        departments: Vec<DepartmentView>,
         conversations: Vec<ServerConversation>,
     },
     Ok {
@@ -204,7 +214,7 @@ pub enum ServerMsg {
     /// status：builtin / pending（新设备，兜底权限）/ confirmed（已认定，可离线）；
     /// review = true 表示同机待核实（MachineGuid 变了但硬件锚点吻合，重装系统），
     /// 权限不衰减（用户定调：异常不自动断权，处理权在 IT）。
-    DeviceAck {
+    TerminalAck {
         terminal_id: String,
         status: String,
         #[serde(default)]

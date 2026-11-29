@@ -11,7 +11,7 @@ use rusqlite::params;
 use a11::model::{Message, ServerMsg, UserInfo};
 
 use crate::db::find_login;
-use crate::query::{conversations_snapshot, users_snapshot};
+use crate::query::{conversations_snapshot, departments_snapshot, users_snapshot};
 use crate::state::{broadcast_users, AppState, Session};
 use crate::util::{hash_password, row_to_message, to_raw, to_wire, verify_password};
 
@@ -71,7 +71,7 @@ pub(crate) fn login(
         let db = state.db.lock().unwrap();
         find_login(&db, input)
     };
-    let (id_raw, hash, my_name, my_dept, my_phone, my_email) = match found {
+    let (id_raw, hash, my_name, my_phone, my_email) = match found {
         Ok(row) => row,
         Err(_) => {
             for (key, _) in &fail_keys {
@@ -98,16 +98,17 @@ pub(crate) fn login(
 
     let users = users_snapshot(state)?;
     let conversations = conversations_snapshot(state, &id)?;
+    let departments = departments_snapshot(state)?;
     out.push(ServerMsg::Ready {
         me: UserInfo {
             id: id.clone(),
             name: my_name,
-            dept: my_dept,
             phone: my_phone,
             email: my_email,
             online: true,
         },
         users,
+        departments,
         conversations,
     });
 
@@ -171,7 +172,7 @@ pub(crate) fn change_password(
     let current_hash: String = {
         let db = state.db.lock().unwrap();
         db.query_row(
-            "SELECT password_hash FROM users WHERE id=?1",
+            "SELECT password FROM users WHERE id=?1",
             params![uid_raw],
             |r| r.get(0),
         )?
@@ -184,7 +185,7 @@ pub(crate) fn change_password(
     {
         let db = state.db.lock().unwrap();
         db.execute(
-            "UPDATE users SET password_hash=?1 WHERE id=?2",
+            "UPDATE users SET password=?1 WHERE id=?2",
             params![new_hash, uid_raw],
         )?;
     }

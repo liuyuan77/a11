@@ -40,6 +40,19 @@ pub const TIME_BITS: u32 = 48;
 /// time 掩码
 pub const TIME_MASK: i64 = (1i64 << TIME_BITS) - 1;
 
+/// 部门树根节点 id（kind=Department=0x0004，time=0）。
+///
+/// 位布局：`0x0004 << 48`，即十进制 `1125899906842624`；
+/// 高位必须是 Department kind，不能再直接用裸 `0`（裸 0 的 kind 是 User/PANGU）。
+pub const DEPARTMENT_ROOT_ID: i64 = (IdKind::Department as i64) << KIND_SHIFT;
+
+/// 是否为部门根节点。
+///
+/// 兼容早期用裸 `0` 表示根的历史库；新写入一律用 [`DEPARTMENT_ROOT_ID`]。
+pub const fn is_department_root(raw: i64) -> bool {
+    raw == DEPARTMENT_ROOT_ID || raw == 0
+}
+
 // ============================================================
 // Id
 // ============================================================
@@ -326,6 +339,18 @@ mod tests {
         assert!(!g.is_user());
         assert!(!g.is_terminal());
         assert!(!g.is_resource());
+    }
+
+    #[test]
+    fn test_department_root_high_bits() {
+        let root = TestId::from_raw(DEPARTMENT_ROOT_ID);
+        assert_eq!(DEPARTMENT_ROOT_ID, 0x0004i64 << 48);
+        assert_eq!(root.kind_bits(), IdKind::Department.to_u16());
+        assert_eq!(root.time_bits(), 0);
+        assert_eq!(root.kind(), Some(IdKind::Department));
+        assert!(is_department_root(DEPARTMENT_ROOT_ID));
+        assert!(is_department_root(0), "兼容历史库中的裸 0 根节点");
+        assert!(!is_department_root(1));
     }
 
     #[test]

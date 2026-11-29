@@ -9,7 +9,8 @@
 //! 0x0001  Terminal      终端（设备）
 //! 0x0002  Resource      资源实例
 //! 0x0003  ResourceKind  资源类型定义
-//! 0x3FFF  Group         组
+//! 0x0004  Department    部门（独立 departments 表，自包含 parent_id + 成员表）
+//! 0x3FFF  Group         组（会话 / 项目；不再承载部门）
 //! ```
 //!
 //! # 完整编码布局
@@ -84,9 +85,18 @@
 //!   └── 结构图（Resource 实例）
 //! ```
 //!
+//! ## Department（0x0004）：部门
+//!
+//! 部门是独立实体，与 Group 分开：部门树走 `departments.parent_id`，
+//! 用户归属走 `department_members(user_id, dept_id)`；不写 `relations`，
+//! 也不在 `users` 表里放 dept 文本列。
+//!
+//! 根部门的 `parent_id` 也必须是本 kind：`DEPARTMENT_ROOT_ID = 0x0004 << 48`
+//! （高位 Department、低位 time=0），不能用裸 `0`（裸 0 的 kind 是 User/PANGU）。
+//!
 //! ## Group（0x3FFF）：组
 //!
-//! 组是组织单元，用于组织结构、权限分配、资源归属。
+//! 组用于会话 / 项目 / 资源归属，**不再承载部门**。
 //!
 //! - 组的事实拥有者通过 `groups.owner_id`（用户）表达
 //! - 组的层级（子组 → 父组）通过 `org_edges` 表达
@@ -101,6 +111,8 @@
 //! | 资源类型 | `resources.resource_kind_id` | 资源实例 → 资源类型 |
 //! | 资源归属 | `resources.parent_id` | 资源 → 组 / 用户 |
 //! | 组的 owner | `groups.owner_id` | 组 → 用户 |
+//! | 部门层级 | `departments.parent_id` | 子部门 → 父部门 |
+//! | 部门成员 | `department_members` | 用户 → 部门 |
 //! | 组织结构 | `org_edges` | 用户 → 组、子组 → 父组 |
 //!
 //! **归属用字段内联（`owner_id` / `parent_id` / `resource_kind_id`），
@@ -116,10 +128,10 @@
 //! # 扩展性
 //!
 //! 资源细分不扩展 kind 枚举，而是新增 `ResourceKind` 记录。
-//! `IdKind` 保持 5 个粗分类，长期稳定。
+//! `IdKind` 保持 6 个粗分类，长期稳定。
 //!
-//! 未来需要新的大类（如“组织单元”、“流程节点”等）时，
-//! 在 0x0004 ~ 0x3FFE 之间分配新值。
+//! 未来需要新的大类（如“流程节点”、“归档”等）时，
+//! 在 0x0005 ~ 0x3FFE 之间分配新值。
 
 use serde::{Deserialize, Serialize};
 
@@ -153,6 +165,11 @@ pub enum IdKind {
     /// 描述一种资源类型的元数据。新增类型只需插记录，不改代码。
     ResourceKind = 0x0003,
 
+    /// 部门
+    ///
+    /// 独立表 `departments`（parent_id 自含层级）+ `department_members`（成员）。
+    Department = 0x0004,
+
     /// 组
     ///
     /// 事实拥有者通过 `groups.owner_id`，层级通过 `org_edges`，
@@ -172,6 +189,7 @@ impl IdKind {
             0x0001 => Some(Self::Terminal),
             0x0002 => Some(Self::Resource),
             0x0003 => Some(Self::ResourceKind),
+            0x0004 => Some(Self::Department),
             0x3FFF => Some(Self::Group),
             _ => None,
         }
@@ -206,6 +224,11 @@ impl IdKind {
         matches!(self, Self::ResourceKind)
     }
 
+    /// 是否是部门
+    pub fn is_department(self) -> bool {
+        matches!(self, Self::Department)
+    }
+
     /// 是否是组
     pub fn is_group(self) -> bool {
         matches!(self, Self::Group)
@@ -227,6 +250,7 @@ mod tests {
             IdKind::Terminal,
             IdKind::Resource,
             IdKind::ResourceKind,
+            IdKind::Department,
             IdKind::Group,
         ] {
             assert_eq!(IdKind::from_u16(k.to_u16()), Some(k));
@@ -239,12 +263,13 @@ mod tests {
         assert_eq!(IdKind::Terminal as u16, 0x0001);
         assert_eq!(IdKind::Resource as u16, 0x0002);
         assert_eq!(IdKind::ResourceKind as u16, 0x0003);
+        assert_eq!(IdKind::Department as u16, 0x0004);
         assert_eq!(IdKind::Group as u16, 0x3FFF);
     }
 
     #[test]
     fn test_unknown() {
-        assert_eq!(IdKind::from_u16(0x0004), None);
+        assert_eq!(IdKind::from_u16(0x0005), None);
         assert_eq!(IdKind::from_u16(0x1000), None);
         assert_eq!(IdKind::from_u16(0x3FFE), None);
         assert_eq!(IdKind::from_u16(0xFFFF), None);
@@ -257,6 +282,7 @@ mod tests {
             IdKind::Terminal,
             IdKind::Resource,
             IdKind::ResourceKind,
+            IdKind::Department,
             IdKind::Group,
         ] {
             assert!(k.to_u16() <= 0x3FFF, "kind {:?} exceeds 14 bits", k);
@@ -269,6 +295,7 @@ mod tests {
         assert!(IdKind::Terminal.is_terminal());
         assert!(IdKind::Resource.is_resource());
         assert!(IdKind::ResourceKind.is_resource_kind());
+        assert!(IdKind::Department.is_department());
         assert!(IdKind::Group.is_group());
     }
 

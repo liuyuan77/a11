@@ -36,15 +36,14 @@ function validEmail(t) {
   return true;
 }
 /** 前端严格校验：返回中文原因或 null */
-function checkEnrollForm(name, dept, phone, email, idcard) {
+function checkEnrollForm(name, phone, email, idcard) {
   if (!name.trim()) return '姓名为空';
   if (!/[\p{L}]/u.test(name)) return '姓名异常（无汉字/字母，疑似占位）';
   const p = cleanPhone(phone);
   if (!p) return '缺手机号';
   if (!/^\d{11}$/.test(p)) return '手机号不是 11 位数字';
-  if (!email.trim()) return '企业邮箱为空';
-  if (email.trim() === '/') return '企业邮箱为 / 占位（边缘人员，不使用本系统）';
-  if (!validEmail(email)) return '企业邮箱含大写字母或格式不合规（须小写完整地址）';
+  const mail = email.trim();
+  if (mail && mail !== '/' && !validEmail(mail)) return '企业邮箱填了须为小写完整地址（可留空）';
   if (idcard.trim() && !validCard(idcard)) return '身份证校验码不通过';
   return null;
 }
@@ -66,7 +65,7 @@ function hideEnrollView() {
   if (window.Workbench) Workbench.reset();
 }
 function clearEnrollForm() {
-  ['enroll-name', 'enroll-dept', 'enroll-phone', 'enroll-email', 'enroll-idcard'].forEach(id => {
+  ['enroll-name', 'enroll-phone', 'enroll-email', 'enroll-idcard'].forEach(id => {
     if ($(id)) $(id).value = '';
   });
   const err = $('enroll-error');
@@ -88,12 +87,11 @@ function groupId(id) {
 $('enroll-submit').onclick = async () => {
   if (Enroll.busy) return;
   const name = $('enroll-name').value;
-  const dept = $('enroll-dept').value;
   const phone = $('enroll-phone').value;
   const email = $('enroll-email').value;
   const idcard = $('enroll-idcard').value;
 
-  const bad = checkEnrollForm(name, dept, phone, email, idcard);
+  const bad = checkEnrollForm(name, phone, email, idcard);
   if (bad) { showEnrollError(bad); return; }
 
   Enroll.busy = true;
@@ -102,7 +100,7 @@ $('enroll-submit').onclick = async () => {
   btn.textContent = '录入中…';
   try {
     const ev = await invoke('create_user', {
-      name: name.trim(), dept: dept.trim(), phone, email: email.trim(), idCard: idcard.trim()
+      name: name.trim(), phone, email: email.trim(), idCard: idcard.trim()
     });
     const user = ev && ev.user;
     if (!user || !user.id) throw '服务端未返回新建用户';
@@ -140,8 +138,8 @@ $('enroll-logout').onclick = async () => {
   location.reload();
 };
 
-// Enter 提交（部门/邮箱等输入框）
-['enroll-name', 'enroll-dept', 'enroll-phone', 'enroll-email', 'enroll-idcard'].forEach(id => {
+// Enter 提交（姓名/手机/邮箱/身份证输入框）
+['enroll-name', 'enroll-phone', 'enroll-email', 'enroll-idcard'].forEach(id => {
   const el = $(id);
   if (el) el.onkeydown = e => {
     if (e.key === 'Enter') { e.preventDefault(); $('enroll-submit').click(); }

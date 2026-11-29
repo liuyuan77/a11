@@ -2,7 +2,9 @@
 resolver = "3"
 members = [
     "crates/a11-core",
+    "crates/a11-terminal",
     "crates/a11-server",
+    "crates/asset",
     "crates/pangu",
     "crates/nvwa",
 ]
@@ -20,6 +22,9 @@ rusqlite = { version = "0.39", features = ["bundled"] }
 argon2 = "0.5"
 rand = "0.8"
 calamine = "0.38"
+rust_xlsxwriter = "0.68"
 
 # 鸿蒙：架构内核（领域模型 / 建库 / 花名册解析），server 与 pangu 共用
 a11-core = { path = "crates/a11-core" }
+# 设备采集核心：pangu / nvwa / asset 共用，只此一份
+a11-terminal = { path = "crates/a11-terminal" }

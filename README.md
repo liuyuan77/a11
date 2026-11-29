@@ -1,8 +1,8 @@
 # a11 — 综合通讯平台（Rust）
 
 集登录认证、企业通讯录、聊天（群聊/私聊统一）、消息持久化与离线补发于一体的协同平台。
-服务端用 Rust + Tokio + SQLite，前端为纯静态 HTML/CSS/JS（无需 npm 构建），由服务端直接托管。
-**对外一律 HTTPS**：进程内 rustls 自签/正式证书（`A11_TLS=1`），或由 Caddy 反向代理终结 TLS。
+服务端用 Rust + Tokio + Axum + SQLite，前端为纯静态 HTML/CSS/JS（无需 npm 构建），由服务端直接托管。
+**对外一律 HTTPS**：进程内由 axum-server + rustls 终结（自签/正式证书，`A11_TLS=1`），或由 Caddy 反向代理终结 TLS。
 
 桌面端 **nvwa（Tauri 2 壳）与网页同步开发**，加载同一份前端、复用同一套服务端协议；离线能力是 Tauri 壳的优势。
 
@@ -14,7 +14,7 @@
 - **功能同源**：网页版与 Tauri 壳加载的是同一份前端（登录、改密、通讯录、录入、聊天等），共用 `/api/cmd` 与 `/api/events` 协议。不存在"网页版是功能子集"或"壳专用业务功能"。
 - **分工不同**：
   - **网页版**：零安装、浏览器直达，适合联网场景，以及管理层审查、流程、计划等管理动作。
-  - **Tauri 壳（nvwa）**：WebView2 直连服务器，业务前端 100% 复用；提供托盘、服务器地址设置、自签证书信任、设备暗线握手（`device_hello`）等桌面能力。**离线能力是 Tauri 壳的优势**——网页版依赖在线连接。
+  - **Tauri 壳（nvwa）**：WebView2 直连服务器，业务前端 100% 复用；提供托盘、服务器地址设置、自签证书信任、设备暗线握手（`terminal_hello`）等桌面能力。**离线能力是 Tauri 壳的优势**——网页版依赖在线连接。
 - **架构约束**：服务端 HTTP(S) API 是唯一通讯内核；壳不另起后端、不打包业务前端，只负责承载与设备侧能力。
 
 ## 功能
@@ -24,7 +24,9 @@
 - 密码用 argon2 哈希存储，永不落明文；服务端会话用 HttpOnly Cookie（`a11_sid`），HTTPS 下带 `Secure`
 - 修改密码由用户从工具列「改密」主动发起（校验旧密码）；**无强制首登改密机制**
 - 创世种子 **PANGU**：工号 `0`，由**盘古工具建库时**写入，初始密码硬编码为哈希；权限与普通用户完全一致（无角色字段）
-- 企业邮箱为完整地址（花名册 K 列，如 `wanglei2@edri.cn`），建部分唯一索引；身份证压缩值独立存 `id_cards` 表，经专用接口查阅，不进全员快照
+- 设备台账同样由盘古定义：建库时除兜底 `Terminal:0` 外，采集**当前运行的一台**机器写入 `terminals`（`status=confirmed`）；其他设备暂不补录，后续由桌面壳 `terminal_hello` 登记
+- **设备采集核心独立为 `a11-terminal` 库**，盘古（补录）、nvwa（启动时采集、`terminal_fingerprint` 命令）、`asset`（独立资产盘点工具，原 `pc_ledger`）共用同一份代码；认定规则仍在 `a11::terminal`，采集端只负责取值与组报文
+- 企业邮箱**可选**（花名册 K 列，可留空或 `/` 占位；填了须小写完整地址），不查重、不建唯一索引，只作联系方式；身份证压缩值独立存 `id_cards` 表，经专用接口查阅，不进全员快照
 - **身份库与花名册导入都只在盘古工具**（`pangu.exe`）：服务端不新建身份库文件、不迁移结构、不注入创世账号，避免逻辑形成后门。Excel 解析/批量写库在 pangu 本地完成，逐行严格校验、宁少勿错，不合规行整行拒绝并列出原因；漏掉的人用网页「录入人员」逐个补录，网页没有 Excel 导入
 - 权限全员一致：写权即改权，人人可建群、录入、查阅身份证（无 admin/user/hr 概念）
 
@@ -46,16 +48,19 @@
 
 ```
 a11/
-├── Cargo.toml                # workspace：四个 crate，统一依赖版本
+├── Cargo.toml                # workspace：六个 crate，统一依赖版本
 ├── crates/
 │   ├── a11-core/             # 鸿蒙：领域内核 + 库结构（建库仅盘古调用）+ 花名册解析（roster）
 │   │   └── src/model/        # Id / DateTime / principal / relation / sync / delta / entities
-│   ├── a11-server/           # 服务端 bin（默认运行）：server/ 下按职责拆分
-│   │   ├── src/server/       # main / config / tls / audit / http / state / db / query
-│   │   │                     # api / api_auth / api_chat / api_admin / api_device / util
+│   ├── a11-terminal/           # 设备采集共享库：本机指纹取值 / 规范化锚点 / terminals 补录 / terminal_hello 报文
+│   ├── a11-server/           # 服务端 bin（默认运行）：Axum HTTP(S) + 按职责拆分的业务模块
+│   │   ├── src/server/       # main（axum::serve / bind_rustls）/ config / tls / audit
+│   │   │                     # http（Axum 路由与中间件）/ state / db / query
+│   │   │                     # api / api_auth / api_chat / api_admin / api_terminal / util
 │   │   └── tests/            # e2e.py（11 项）、e2e_enroll.py
+│   ├── asset/                # 独立资产盘点工具（原 pc_ledger）：设备信息登记表.xlsx / 指纹 JSON / terminal_hello 报文
 │   ├── pangu/                # 本地数据库初始化工具（GUI 预览确认建库 + --init CLI；唯一能建身份库/写花名册的入口）
-│   └── nvwa/                 # Tauri 2 桌面壳：WebView 直连服务器 + 托盘 + 设置
+│   └── nvwa/                 # Tauri 2 桌面壳：WebView 直连服务器 + 托盘 + 设置 + 设备指纹采集
 ├── frontend/                 # 纯静态网页，由服务端托管，壳也直接复用
 │   ├── index.html            # 页面骨架（登录、改密、三列工作台、录入）
 │   ├── css/                  # theme / auth / app / enroll 分层样式
@@ -87,13 +92,23 @@ server.exe 0.0.0.0:42024                     # 进程内 HTTPS
 
 正式部署推荐 `deploy-secure/start-secure.bat` + Caddy（见 `deploy-secure/安全部署说明.txt` 与 `Caddyfile-局域网.conf` / `Caddyfile-广域网.conf`），后端只监听 `127.0.0.1`，由 Caddy 对外提供 HTTPS。
 
+**当前正式运行目录：`D:\Program Files\a11`**（2026-11-29 定）。该目录自包含 exe / frontend / tls / 数据库 / 审计日志，`start.bat` 显式把 `A11_DB` 固定为本目录的 `a11_identity.db`，资源库同目录推导，审计与证书路径也固定在本目录。旧 `01-deploy/` 保留为历史备份，不再作为默认运行目录。
+
+源码改完后执行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\sync-release.ps1
+```
+
+脚本在源码 `target/release` 正常编译，再把 `server.exe / pangu.exe / asset.exe` 与 `frontend/` 同步到 `D:\Program Files\a11`，旧 exe 自动加时间戳备份；**不会触碰数据库文件**。首次在新目录建库用 `pangu.exe --init a11_identity.db`。
+
 ## HTTPS 与安全部署
 
 两种 HTTPS 方式，按部署场景二选一：
 
 | 方式 | 配置 | Cookie Secure / HSTS | 适用 |
 | --- | --- | --- | --- |
-| 进程内 HTTPS | `A11_TLS=1`（rustls，自动生成自签证书） | 自动开启 | 单机 / 局域网直连 |
+| 进程内 HTTPS | `A11_TLS=1`（axum-server + rustls，自动生成自签证书） | 自动开启 | 单机 / 局域网直连 |
 | Caddy 反代 | `A11_PUBLIC_SCHEME=https`，后端只监听 `127.0.0.1` | 由该变量显式开启 | 局域网 / 广域网正式部署 |
 
 主要环境变量（完整表见 `crates/a11-server/src/server/config.rs`）：
@@ -137,11 +152,13 @@ python3 crates/a11-server/tests/e2e.py
 
 所有主键均为 **INTEGER i64**，由服务端 `BeijingTimeId` 单调生成器按 `IdKind` 位编码产生（高 14 位为类型，低 48 位为时间戳）。
 线上 JSON 仍用十进制字符串承载 id，在收发边界通过 `id_string()` / `parse_id()` 转换，避免 JS `Number` 精度丢失。
-`users` 当前 6 列：`id / password_hash / name / dept / phone / email`；账号创建时间由 id 的时间戳表达。
+`users` 当前 5 列：`id / password / name / phone / email`（`password` 存 argon2 哈希，加密方式是内部实现）；`email` 可 NULL、可选、不查重、无唯一索引。账号创建时间由 id 的时间戳表达。**部门不再存 users 文本列**，改由 `departments(id,name,parent_id)` 自含层级 + `department_members(user_id,dept_id)` 成员关系表达（`IdKind::Department=0x0004`），随 Ready 的 `departments` 字段下发整棵树。根节点 `parent_id = 0x0004 << 48 = 1125899906842624`（高位 Department、低位 time=0），不用裸 `0`（裸 0 的 kind 是 User/PANGU）。
 
 | 库 | 表 | 用途 |
 | --- | --- | --- |
 | 身份 | `users` | 工号、argon2 密码哈希、真实姓名（`IdKind::User`） |
+| 身份 | `departments` | 部门树：id / name / parent_id（`IdKind::Department=0x0004`；根 = `0x0004<<48`） |
+| 身份 | `department_members` | 用户 ↔ 部门成员关系（复合主键） |
 | 身份 | `groups` | 统一会话，含 2 人私聊与多人群聊（`IdKind::Group`） |
 | 身份 | `relations` | 用户 ↔ 群成员关系：`id` = 用户，`parent` = 群 |
 | 身份 | `id_cards` | 身份证压缩值，经专用接口查阅（第二步移交人事库） |
@@ -153,13 +170,17 @@ python3 crates/a11-server/tests/e2e.py
 
 ## HTTP 接口与协议
 
-服务端手写最小 HTTP/1.1 实现（无 Web 框架依赖），外层由 rustls 或 Caddy 提供 HTTPS：
+HTTP 层基于 **Axum 0.8**（`axum-server 0.7` 提供进程内 rustls，`tower-http 0.6` 提供静态文件服务）。`crates/a11-server/src/server/http.rs` 只负责路由、CORS、安全响应头与会话 Cookie，业务命令仍由 `api*` 模块处理。
 
 | 路由 | 说明 |
 | --- | --- |
-| `GET /`、`GET /css/*`、`GET /js/*` | 静态网页（frontend/ 目录） |
+| `GET /`、`GET /css/*`、`GET /js/*` | `ServeDir` 托管 `frontend/` 静态网页，目录自动补 `index.html` |
 | `POST /api/cmd` | 命令：请求体即一条 `ClientMsg`；响应 `{ok, responses[]}` 或 `{ok:false, error}` |
 | `GET /api/events` | 事件轮询：返回该会话积压的 `ServerMsg` 数组（前端 150ms 轮询） |
+
+启动方式：HTTP 用 `axum::serve`，HTTPS 用 `axum_server::bind_rustls`；两者都通过 `into_make_service_with_connect_info::<SocketAddr>()` 把 TCP 对端 IP 交给处理器，用于登录限流。
+中间件分两层：API 路由挂 CORS（同源放行、白名单回显、OPTIONS 预检 204），全局挂安全响应头（nosniff / DENY / no-referrer / CSP / no-cache，HTTPS 下追加 HSTS）；请求体上限 32 MB。
+会话 Cookie `a11_sid` 首次访问签发，HttpOnly + SameSite=Lax，对外 HTTPS 时追加 Secure。连接默认 keep-alive，150ms 轮询不再每请求重建 TCP 连接。
 
 命令与事件的 JSON 形状沿用原协议：请求带 `cmd`，事件带 `evt`，定义于 `crates/a11-core/src/model/delta.rs`。
 主要命令：`login` / `logout` / `resume` / `change_password` / `list_users` / `list_conversations` / `create_conversation` / `send_message` / `list_messages` / `pull_blocks` / `id_card_query` / `create_user`；
@@ -177,7 +198,7 @@ python3 crates/a11-server/tests/e2e.py
 
 - **自有基元排它**：`Id<OFFSET_MS>` 为 i64 位编码（14 位 kind + 48 位时间），负数表示删除；`DateTime<OFFSET_MS>` 以 2000-03-01 本地零点为基准；`Rgba8` / `SignalStatus` / `Marked<T>` 提供颜色与信号状态。
 - **时区泛型**：`BeijingId` / `BeijingDateTime` / `BeijingTimeRange` 等别名走 `Timezone::BEIJING` 常量；`Duration` 为精确毫秒，`Period` 为粗略年月。
-- **主体与关系**：`User` / `Group` / `Device(Terminal)`，`Relation` + `RelationSet` 支持多父 DAG（祖先、后代、到根路径、防环）。
+- **主体与关系**：`User` / `Group` / `Terminal`，`Relation` + `RelationSet` 支持多父 DAG（祖先、后代、到根路径、防环）。
 - **资源数据化**：`ResourceKind` 是数据记录而非 Rust enum，`Resource` 的 payload 为 `Vec<u8>`。
 - **区间块同步**：`Block[id,end)` + `Changes(RawChange)`，无显式 ChangeOp，操作由资源 id 符号与块起点比较推断。
 
@@ -188,19 +209,16 @@ python3 crates/a11-server/tests/e2e.py
 Excel 导入只在**盘古工具**执行；导入对象是**部门 + 用户**，二者共同构成**企业通讯录资源**——全局共享资源，**所有员工界面都会展示**，不是某个会话内的私有名单。
 
 - **多级树，不是 2 级分组**：与 QQ 等「分组 → 好友」两级结构不同，部门可层层嵌套，不限层级。
-- **层级用关系表实现**：不在 `Group` 里内嵌 `parent_id` 递归字段，统一走 `Relation` / `RelationSet`（多父 DAG）：
-  - `id.kind() == Group` → `Hierarchy`，子组属于父组（部门树）
-  - `id.kind() == User` → `Membership`，用户属于组
-  - 内核已提供递归祖先 / 后代、防环、所有到根路径（`crates/a11-core/src/model/principal/relation_set.rs`）
+- **部门表独立且自包含**（v3.1 定稿，v3.2 补根节点高位）：`departments(id,name,parent_id)` 用 `parent_id` 表达层级（根 = `0x0004<<48`，不是裸 0），`department_members(user_id,dept_id)` 表达用户归属，二者都不进 `relations`；`users` 表不再有 `dept` 文本列。部门 id 用独立 kind `Department=0x0004`。
+- **群/项目仍用 `Group`**：`groups` + `relations` 只承担会话（2 人私聊 / 多人群聊）与资源归属，不再承载部门。
 - **展示层限定层数**：存储允许多级，但**渲染时限定最大层数（如 8 层）**，从展示侧消除无限递归的可能。
-- **部门与群共用 `Group`**：二者属性相似，部门、群（及项目）统一用同一个 `Group` 结构体表达，语义由所处 `Relation` 上下文区分，**不另建 `Department` 类型**。这与现有「统一会话模型」是同一条原则。
 
-> **当前状态**：`crates/a11-core/src/roster.rs` 只在 pangu（`roster` feature）下编译，现阶段只产出扁平用户清单，`dept` 仅是文本展示字段，尚未创建部门 `Group`、也未写入 `relations`。上述模型是后续实现通讯录树与全员界面时的依据。
+> **当前状态**：`crates/a11-core/src/roster.rs`（仅 pangu `roster` feature）按花名册 B/C/D 列的 `" / "` 路径逐级建 `departments`（同名同父复用），末端部门写 `department_members`；服务端 Ready 下发 `departments` 整棵树，前端据此渲染通讯录。单人录入页不再有部门输入框。
 
 ## 已知限制
 
 - PANGU 的完整生命周期（创世移交、托管期占位、应急期写本地库 + 人工确认覆盖）已在设计文档中定义，本阶段仅落地「盘古建库时注入创世种子」。
-- 实时性靠 150ms HTTP(S) 轮询（同一会话事件由服务端积压、前端定时取走）；局域网调试足够，后续可升级 WebSocket 长连接。
+- 实时性仍靠 150ms HTTP(S) 轮询（同一会话事件由服务端积压、前端定时取走）；Axum 已具备 `WebSocketUpgrade`，但协议尚未切换，当前仍是轮询。
 - 会话 token 只存内存，服务端重启后浏览器需重新登录；匿名会话无过期回收。
 - 消息发送为纯文本；群聊创建、单人录入、身份证查阅入口全员可用。
 - 增量块目前只承载消息资源（删除标记 `RawChange::deleted` 已在领域层支持，在线协议暂未下发删除块）。
@@ -208,30 +226,18 @@ Excel 导入只在**盘古工具**执行；导入对象是**部门 + 用户**，
 - 审计目前仍是落盘日志文件，入库留第二步；身份证 `id_cards` 暂留身份库，移交人事库留第二步。
 - 离线能力依赖 Tauri 壳；纯网页版必须在线。
 
-## 技术决策记录：HTTP 层是否引入 Axum（2026-11-26）
+## HTTP 层技术说明（Axum）
 
-> 本节是当时的决策留痕。此后已落地 HTTPS（进程内 rustls / Caddy 反代）、安全响应头、CORS 白名单、登录限流与审计（见「HTTPS 与安全部署」）；下表中的 TLS / CORS 一栏描述的是评估时点状态。
+HTTP 层已由手写实现迁移到 **Axum 0.8**，这是现行架构，不是规划项。迁移只替换传输与路由层：`ClientMsg` / `ServerMsg` 协议定义在 `crates/a11-core/src/model/delta.rs`，业务逻辑在 `api*` 模块，e2e 是 HTTP(S) 黑盒；路由 / JSON / Cookie 形状保持不变，现有 e2e 可原样复用。这也符合「HTTP API 是唯一通讯内核」的架构约束。
 
-**结论：现阶段不引入 Axum**，继续保留手写的最小 HTTP/1.1 实现。这是量化比较后的决定，而非「不知道 Axum 好」：
+采用 Axum 后的收益：
 
-| 维度 | 手写 HTTP（当前） | Axum 0.8.9 + tower-http 0.7.1 |
-| --- | --- | --- |
-| HTTP 层规模 | `crates/a11-server/src/server/http.rs` 手写编解码与路由 | 约 150 行 handler |
-| 依赖 | 无 Web 框架依赖 | 净增约 35 个 crate（hyper / tower / matchit / tracing / futures-*） |
-| 首次全量编译 | 已偏慢（calamine + rusqlite bundled） | 明显变长；日常增量影响有限 |
-| keep-alive | `Connection: close`，150ms 轮询每客户端约 6.7 次新连接/秒 | hyper 默认支持 |
-| CORS / TLS | 已自行补齐白名单与 HTTPS（见上节） | 生态现成 |
-| WebSocket | 手写 Upgrade + 帧解析不划算 | `WebSocketUpgrade` 内置 |
-| 上游稳定性 | 无依赖，永不 break | 0.x，0.7→0.8 已有破坏性变更 |
+- 路由与中间件由框架承担，HTTP 层只留路由表与安全策略，不再维护手写编解码；
+- 连接默认 keep-alive，150ms 事件轮询复用连接，不再每请求新建 TCP 连接；
+- 进程内 HTTPS 用 `axum-server` 的 rustls 绑定，与本项目自签证书生成逻辑对接；
+- 后续若把轮询换成推送，可直接用 Axum 的 `WebSocketUpgrade`，无需再重写 HTTP 层。
 
-**为什么不现在迁**
+当前仍需注意的边界：
 
-1. 当前瓶颈在**业务层**不在传输层：部门树通讯录、Group 统一、8 层展示上限都还没做，换框架不会多出任何功能。
-2. 本项目是「改 `crates/a11-server/src/server/*.rs` → 重编译 → 跑 e2e」的高频循环，再加约 35 个 crate 会放大首次编译成本。
-3. 手写层的近期短板已用零新增依赖的方式补齐（HTTPS、CORS、限流、审计）。
-
-**切换触发条件（满足任一即迁）**：① 上 WebSocket 替代 150ms 轮询；② 需要正式跨域 / 多实例；③ 接口超过 10 个或进入多人协作运维阶段。
-
-**迁移成本可控**：`handle_msg` 与传输层解耦，协议在 `crates/a11-core/src/model/delta.rs`，e2e 是 HTTP(S) 黑盒（`urllib` + CookieJar）。届时只需重写 HTTP 层，领域内核与业务逻辑零改动；只要保持路由 / JSON / Cookie 形状不变，现有 e2e 可原样复用。这也符合「HTTP API 是唯一通讯内核」的架构约束。
-
-**迁移时必须一并处理**：`AppState.db` 是 `Arc<Mutex<rusqlite::Connection>>`，在 async handler 中同步查询会阻塞 tokio worker；Axum 不会自动解决，需配 `spawn_blocking` 或连接池。
+- `AppState.db` 仍是 `Arc<Mutex<rusqlite::Connection>>`，async handler 中的同步查询会占用 tokio worker；Axum 不解决这个阻塞点，并发成为瓶颈时需引入 `spawn_blocking` 或连接池。
+- Caddy 反代场景下后端看到的 TCP 对端是 `127.0.0.1`，按 IP 的登录限流计数的是代理地址；若要按真实客户端 IP 限制，需要额外处理转发头或 Proxy Protocol（当前未实现）。

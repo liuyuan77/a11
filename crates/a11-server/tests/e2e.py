@@ -116,11 +116,17 @@ def main():
     # ---------- 1) admin 登录 + 单人录入三人（注册命令已删除，登录只用工号） ----------
     # 独立临时库由调用方保证干净（见 README）；无强制改密，主动改密验证命令仍可用。
     admin_ready = login_resp(admin, "0", "admin123")
+    # 部门根节点高位必须是 Department(0x0004)，线上不能出现裸 "0"。
+    dept_root = str(0x0004 << 48)
+    depts = admin_ready.get("departments", [])
+    assert all(d["parent_id"] != "0" for d in depts), f"根节点仍是裸 0：{depts}"
+    assert not depts or any(d["parent_id"] == dept_root for d in depts), \
+        f"缺少高位 0x0004 的根节点：{depts}"
     admin.call("change_password", old_password="admin123", new_password="e2e_admin_pwd")
 
     # 每个测试用户用唯一手机号 / 邮箱 / 身份证，保证可在同一库重复执行
     def enroll(name, phone_tail, email_local, idcard):
-        r = admin.call("create_user", name=name, dept="测试部",
+        r = admin.call("create_user", name=name,
                        phone=phone_tail, email=email_local + "@edri.cn", id_card=idcard)
         created = next(m for m in r if m["evt"] == "user_created")
         return created["user"]["id"], created["initial_password"]

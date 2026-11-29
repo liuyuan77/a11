@@ -1,0 +1,17 @@
+# asset：独立资产盘点工具（原 pc_ledger），采集核心复用 a11-terminal
+
+[package]
+name = "asset"
+version.workspace = true
+edition.workspace = true
+description = "asset：独立资产盘点工具，导出设备信息登记表.xlsx / 指纹 JSON / terminal_hello 报文"
+
+[[bin]]
+name = "asset"
+path = "src/main.rs"
+
+[dependencies]
+a11-terminal.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+rust_xlsxwriter.workspace = true

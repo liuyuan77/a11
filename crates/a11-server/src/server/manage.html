@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>nvwa 服务端 · 管理口</title>
+<style>
+  :root{
+    --bg:#f5f6f8;--panel:#fff;--ink:#1f2430;--muted:#8a93a5;--line:#e7e9ef;
+    --brand:#3b6cf0;--brand-d:#2d56cc;--brand-soft:#eaf0ff;
+    --danger:#d64545;--ok:#1f9d6b;--r:12px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    font-family:"Microsoft YaHei","Segoe UI",system-ui,sans-serif;
+    background:linear-gradient(135deg,#eef2ff,#f7f9fc 55%,#eef7f3);
+    color:var(--ink);min-height:100vh;font-size:14px;padding:32px 18px;
+  }
+  .wrap{max-width:720px;margin:0 auto}
+  .head{display:flex;align-items:center;gap:12px;margin-bottom:22px}
+  .logo{
+    width:40px;height:40px;border-radius:11px;flex-shrink:0;
+    background:linear-gradient(135deg,#4a7bf7,#2d56cc);color:#fff;
+    display:grid;place-items:center;font-weight:700;font-size:14px;letter-spacing:-.5px;
+  }
+  .head h1{font-size:18px;font-weight:700}
+  .head .sub{font-size:12px;color:var(--muted);margin-top:2px}
+  .card{
+    background:var(--panel);border:1px solid var(--line);border-radius:var(--r);
+    padding:24px;box-shadow:0 12px 40px rgba(31,36,48,.08);margin-bottom:18px;
+  }
+  .card h2{font-size:14px;margin-bottom:16px;display:flex;align-items:center;gap:8px}
+  .card h2 .dot{width:7px;height:7px;border-radius:50%;background:var(--brand)}
+  .field{margin-bottom:14px}
+  .field label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
+  .field input{
+    width:100%;height:40px;border:1px solid var(--line);border-radius:9px;
+    padding:0 12px;outline:none;background:#fbfcfe;font-size:14px;transition:border-color .15s;
+  }
+  .field input:focus{border-color:var(--brand);background:#fff}
+  .btn{
+    height:40px;border:none;border-radius:9px;font-size:14px;font-weight:600;
+    padding:0 20px;transition:.15s;
+  }
+  .btn-primary{background:var(--brand);color:#fff}
+  .btn-primary:hover{background:var(--brand-d)}
+  .btn-ghost{background:#f0f2f7;color:#4b5364}
+  .btn-ghost:hover{background:#e6e9f1}
+  .btn-danger{background:var(--danger);color:#fff}
+  .btn-danger:hover{background:#c23a3a}
+  .btn-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .note{
+    font-size:11px;color:var(--muted);line-height:1.7;background:#f7f9fc;
+    border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-top:12px;
+  }
+  .note b{color:var(--ink)}
+  .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+  .stat{background:#f7f9fc;border:1px solid var(--line);border-radius:9px;padding:12px 14px}
+  .stat .k{font-size:11px;color:var(--muted)}
+  .stat .v{font-size:16px;font-weight:700;margin-top:4px;word-break:break-all}
+  .tag{display:inline-block;font-size:11px;padding:2px 8px;border-radius:20px;background:var(--brand-soft);color:var(--brand);font-weight:600}
+  .tag.off{background:#f0f2f7;color:#8a93a5}
+  .msg{display:none;margin-bottom:14px;padding:10px 12px;border-radius:8px;font-size:12px;line-height:1.6}
+  .msg.ok{display:block;background:#f0fbf2;border:1px solid #bfe3c6;color:#1f7a3a}
+  .msg.err{display:block;background:#fff2f2;border:1px solid #f3c2c2;color:#a83232}
+  .hidden{display:none!important}
+  .two-col{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  @media(max-width:560px){.grid,.two-col{grid-template-columns:1fr}}
+  .foot{text-align:center;color:var(--muted);font-size:11px;margin-top:8px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <div class="logo">A11</div>
+    <div>
+      <h1>服务端管理口</h1>
+      <div class="sub">仅本机可访问（127.0.0.1）· 配置与关停</div>
+    </div>
+  </div>
+
+  <!-- 登录 -->
+  <div class="card" id="login-card">
+    <h2><span class="dot"></span>PANGU 登录</h2>
+    <div class="msg" id="login-msg"></div>
+    <div class="field">
+      <label>工号（管理口固定为 PANGU 0）</label>
+      <input id="id" value="0" readonly style="background:#eef1f7;color:#6b7488">
+    </div>
+    <div class="field">
+      <label>密码</label>
+      <input id="pass" type="password" placeholder="请输入 PANGU 密码" autocomplete="current-password">
+    </div>
+    <div class="btn-row">
+      <button class="btn btn-primary" id="btn-login">登录管理口</button>
+    </div>
+    <div class="note">管理口用于查看运行状态、修改配置与优雅关停，与业务登录会话完全隔离。密码即 PANGU 业务密码。</div>
+  </div>
+
+  <!-- 主面板 -->
+  <div id="panel" class="hidden">
+    <div class="card">
+      <h2><span class="dot"></span>运行状态</h2>
+      <div class="grid">
+        <div class="stat"><div class="k">业务口监听</div><div class="v" id="s-listen">—</div></div>
+        <div class="stat"><div class="k">管理口监听</div><div class="v" id="s-manage">—</div></div>
+        <div class="stat"><div class="k">HTTPS</div><div class="v"><span class="tag" id="s-tls">—</span></div></div>
+        <div class="stat"><div class="k">运行时长</div><div class="v" id="s-uptime">—</div></div>
+        <div class="stat"><div class="k">用户数</div><div class="v" id="s-users">—</div></div>
+        <div class="stat"><div class="k">在线</div><div class="v" id="s-online">—</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2><span class="dot"></span>配置（保存后下次启动生效）</h2>
+      <div class="msg" id="cfg-msg"></div>
+      <div class="two-col">
+        <div class="field"><label>会话空闲过期（小时）</label><input id="c-session" type="number" min="1"></div>
+        <div class="field"><label>普通工号失败阈值</label><input id="c-login" type="number" min="1"></div>
+        <div class="field"><label>PANGU 失败阈值</label><input id="c-pangu" type="number" min="1"></div>
+        <div class="field"><label>IP 全局失败阈值</label><input id="c-ip" type="number" min="1"></div>
+        <div class="field"><label>登录锁定时长（分钟）</label><input id="c-lock" type="number" min="1"></div>
+        <div class="field"><label>审计日志路径</label><input id="c-audit" type="text"></div>
+      </div>
+      <div class="field">
+        <label>允许跨源 Origin（逗号分隔，留空=仅同源）</label>
+        <input id="c-origins" type="text" placeholder="https://a.example.com, https://b.example.com">
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-primary" id="btn-save">保存配置</button>
+        <button class="btn btn-ghost" id="btn-reset">重新载入</button>
+      </div>
+      <div class="note" id="env-note"></div>
+    </div>
+
+    <div class="card">
+      <h2><span class="dot"></span>服务控制</h2>
+      <div class="btn-row">
+        <button class="btn btn-danger" id="btn-shutdown">优雅关停服务</button>
+        <button class="btn btn-ghost" id="btn-logout">退出管理口</button>
+      </div>
+      <div class="note">
+        <b>优雅关停</b>会先停止接收新请求，等在途请求与数据库写入收尾后再退出进程，
+        不会像强制结束进程那样损坏数据库。关停后本管理口也会一起退出，需用 start.bat 重新启动。
+      </div>
+    </div>
+
+    <div class="foot">a11 · 服务端管理口 · 回环专用</div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+async function api(path, opts = {}) {
+  const r = await fetch(path, Object.assign({credentials:'same-origin'}, opts));
+  let data = {};
+  try { data = await r.json(); } catch (e) {}
+  if (!r.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + r.status));
+  return data;
+}
+function showMsg(el, text, kind) {
+  el.textContent = text;
+  el.className = 'msg ' + kind;
+}
+function fmtUptime(sec) {
+  sec = Number(sec) || 0;
+  const h = Math.floor(sec/3600), m = Math.floor(sec%3600/60), s = sec%60;
+  return (h?h+'小时':'') + (m?m+'分':'') + s + '秒';
+}
+
+$('btn-login').onclick = async () => {
+  const msg = $('login-msg');
+  msg.className = 'msg';
+  try {
+    await api('/api/login', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({id: $('id').value, password: $('pass').value})
+    });
+    $('pass').value = '';
+    await enterPanel();
+  } catch (e) { showMsg(msg, e.message, 'err'); }
+};
+$('pass').onkeydown = e => { if (e.key === 'Enter') $('btn-login').click(); };
+
+async function enterPanel() {
+  $('login-card').classList.add('hidden');
+  $('panel').classList.remove('hidden');
+  await loadStatus();
+}
+
+async function loadStatus() {
+  try {
+    const d = await api('/api/status');
+    const s = d.status, e = d.effective;
+    $('s-listen').textContent = s.listen;
+    $('s-manage').textContent = s.manage_listen;
+    const tls = $('s-tls');
+    tls.textContent = s.tls ? '已启用' : '未启用';
+    tls.className = 'tag' + (s.tls ? '' : ' off');
+    $('s-uptime').textContent = fmtUptime(s.uptime_secs);
+    $('s-users').textContent = s.users;
+    $('s-online').textContent = s.online;
+
+    $('c-session').value = e.session_hours;
+    $('c-login').value = e.login_max_fail;
+    $('c-pangu').value = e.pangu_login_max_fail;
+    $('c-ip').value = e.ip_login_max_fail;
+    $('c-lock').value = e.login_lock_minutes;
+    $('c-audit').value = e.audit_log;
+    $('c-origins').value = (e.allowed_origins || []).join(', ');
+
+    const env = d.env_locked || {};
+    const locked = [];
+    if (env.tls) locked.push('TLS（A11_TLS=' + env.tls + '，请改 start.bat）');
+    ['session_hours:A11_SESSION_HOURS','login_max_fail:A11_LOGIN_MAX_FAIL','ip_login_max_fail:A11_IP_LOGIN_MAX_FAIL'].forEach(pair => {
+      const [k, name] = pair.split(':');
+      if (env[k]) locked.push(name + '=' + env[k] + '（环境变量优先）');
+    });
+    $('env-note').innerHTML = locked.length
+      ? '<b>注意：</b>以下项由环境变量设置，优先级高于 server.json，改这里不会生效：' + locked.join('；')
+      : '当前无环境变量覆盖阈值项；server.json 保存后下次启动生效。TLS 请改 start.bat。';
+  } catch (err) {
+    if (/未登录/.test(err.message)) {
+      $('panel').classList.add('hidden');
+      $('login-card').classList.remove('hidden');
+      showMsg($('login-msg'), '管理会话已失效，请重新登录', 'err');
+    }
+  }
+}
+
+$('btn-save').onclick = async () => {
+  const msg = $('cfg-msg');
+  msg.className = 'msg';
+  try {
+    const body = {
+      session_hours: Number($('c-session').value),
+      login_max_fail: Number($('c-login').value),
+      pangu_login_max_fail: Number($('c-pangu').value),
+      ip_login_max_fail: Number($('c-ip').value),
+      login_lock_minutes: Number($('c-lock').value),
+      audit_log: $('c-audit').value.trim(),
+      allowed_origins: $('c-origins').value.split(',').map(s => s.trim()).filter(Boolean),
+    };
+    const d = await api('/api/config', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)
+    });
+    showMsg(msg, d.message, 'ok');
+  } catch (e) { showMsg(msg, e.message, 'err'); }
+};
+$('btn-reset').onclick = loadStatus;
+
+$('btn-shutdown').onclick = async () => {
+  if (!confirm('确定要关停服务端吗？\n\n会先在途请求收尾后退出，关停后本页将不可访问，需用 start.bat 重新启动。')) return;
+  try {
+    const d = await api('/api/shutdown', {method:'POST'});
+    alert(d.message + '\n\n服务将稍后退出。');
+  } catch (e) { alert('关停请求失败：' + e.message); }
+};
+
+$('btn-logout').onclick = async () => {
+  try { await api('/api/logout', {method:'POST'}); } catch (e) {}
+  $('panel').classList.add('hidden');
+  $('login-card').classList.remove('hidden');
+  $('login-msg').className = 'msg';
+};
+
+// 启动时探测：已登录则直接进面板
+(async function () {
+  try { await api('/api/status'); await enterPanel(); }
+  catch (e) { $('login-card').classList.remove('hidden'); }
+})();
+</script>
+</body>
+</html>

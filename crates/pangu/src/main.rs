@@ -17,6 +17,9 @@
 //! 导入是后台线程执行的（argon2 哈希逐个算，人多时需要点时间），
 //! 进度经 channel 回传 UI，避免界面假死。
 
+// release 作为 Windows GUI 程序发布，双击运行不弹 cmd 窗口（debug 保留控制台便于调试）。
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::sync::mpsc::{channel, Receiver};
 use std::thread;
 
@@ -69,6 +72,11 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
     let mut ids = BeijingTimeId::new(0);
     let conn = a11::db::create_db_at(db_path, &mut ids).context("建库失败")?;
     println!("[pangu] 身份库与资源库就绪：{db_path}");
+    match a11_terminal::seed_local_terminal(&conn, &mut ids, "pangu") {
+        Ok(Some(msg)) => println!("[pangu] {msg}"),
+        Ok(None) => println!("[pangu] 本机设备未补录（已存在或无 MachineGuid），其他设备暂不处理"),
+        Err(e) => eprintln!("[pangu] 本机设备补录失败（不影响建库）：{e:#}"),
+    }
 
     if let Some(path) = roster_path {
         let bytes = std::fs::read(&path)
@@ -274,6 +282,11 @@ impl PanguApp {
                 let conn = a11::db::create_db_at(&db_path, &mut ids)
                     .context("建库失败")?;
                 send(Progress::Log("[建库] 完成：身份库 + 资源库就绪，创世账号 PANGU 已注入".to_string()));
+                match a11_terminal::seed_local_terminal(&conn, &mut ids, "pangu") {
+                    Ok(Some(msg)) => send(Progress::Log(format!("[设备] {msg}"))),
+                    Ok(None) => send(Progress::Log("[设备] 本机设备未补录（已存在或无 MachineGuid），其他设备暂不处理".to_string())),
+                    Err(e) => send(Progress::Log(format!("[设备] 本机设备补录失败（不影响建库）：{e:#}"))),
+                }
                 let (created, skipped) = write_users(&conn, &mut ids, &users)?;
                 send(Progress::Log(format!(
                     "[写入] 成功 {created} 人，落选 {} 行（原因见预览表）",

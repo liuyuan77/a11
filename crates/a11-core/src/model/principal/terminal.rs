@@ -9,11 +9,11 @@ use crate::id::{Id, IdKind};
 use crate::time::{DateTime, Timezone};
 
 /// 北京时间设备
-pub type BeijingDevice = Device<{ Timezone::BEIJING }>;
+pub type BeijingTerminal = Terminal<{ Timezone::BEIJING }>;
 
 /// 设备（终端）实体
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Device<const OFFSET_MS: i64> {
+pub struct Terminal<const OFFSET_MS: i64> {
     /// 主键（kind = Terminal）
     pub id: Id<OFFSET_MS>,
     /// 设备名
@@ -25,7 +25,7 @@ pub struct Device<const OFFSET_MS: i64> {
     pub registered_at: DateTime<OFFSET_MS>,
 }
 
-impl<const OFFSET_MS: i64> Device<OFFSET_MS> {
+impl<const OFFSET_MS: i64> Terminal<OFFSET_MS> {
     pub fn new(id: Id<OFFSET_MS>, name: String, owner_id: Id<OFFSET_MS>) -> Self {
         Self {
             id,
@@ -55,8 +55,8 @@ mod tests {
     }
 
     #[test]
-    fn test_device_terminal_kind() {
-        let d = BeijingDevice::new(
+    fn test_terminal_kind() {
+        let d = BeijingTerminal::new(
             dev_id(1000),
             "PC-01".into(),
             TimeId::<{ Timezone::BEIJING }>::new(1).to_id(IdKind::User),

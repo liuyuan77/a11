@@ -7,7 +7,7 @@
 pub mod model;
 
 pub mod db;
-pub mod device;
+pub mod terminal;
 pub mod enroll;
 pub mod util;
 

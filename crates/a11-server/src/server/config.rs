@@ -1,8 +1,15 @@
-//! 安全配置：集中读取环境变量，避免散落各处。
+//! 安全配置：集中读取环境变量与 server.json，避免散落各处。
 //!
 //! 反向代理（Caddy）终结 TLS 后，a11 服务端只监听 127.0.0.1，
 //! 后端看到的始终是明文 HTTP，无法自行判断对外协议。因此 Cookie 的
-//! `Secure` 标志、HSTS 头、CORS 白名单都由环境变量显式配置。
+//! `Secure` 标志、HSTS 头、CORS 白名单都由配置显式控制。
+//!
+//! # 配置来源与优先级
+//!
+//! **环境变量 > server.json > 内置默认值**。
+//! start.bat 里 `set A11_TLS=1` 会覆盖 server.json 的同名项（TLS 类只能这样改，
+//! 管理页不提供 TLS 开关，避免「改了却不生效」的误解）；阈值 / 白名单 / 审计
+//! 路径这类由管理页写入 server.json，下次启动生效。
 //!
 //! | 变量 | 默认 | 含义 |
 //! |---|---|---|
@@ -17,8 +24,12 @@
 //! | `A11_IP_LOGIN_MAX_FAIL` | 20 | IP 层全局失败阈值：防换号扫号（同一 IP 累计所有登录失败） |
 //! | `A11_LOGIN_LOCK_MINUTES` | 15 | 触发限流后的锁定时长（分钟） |
 //! | `A11_AUDIT_LOG` | `a11_audit.log` | 审计日志文件路径 |
+//! | `A11_MANAGE_PORT` | 42025 | 回环管理口端口（只绑 127.0.0.1，局域网访问不到） |
 
+use std::fs;
 use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
 
 fn env_usize(name: &str, default: usize) -> usize {
     std::env::var(name)
@@ -26,6 +37,47 @@ fn env_usize(name: &str, default: usize) -> usize {
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|v| *v > 0)
         .unwrap_or(default)
+}
+
+/// 可由回环管理页修改并存盘的配置项（server.json，程序当前目录）。
+///
+/// 只放「阈值 / 白名单 / 审计路径」这类重启即可安全生效的项；TLS 开关与证书
+/// 路径刻意不放进来——它们由 start.bat 的环境变量控制，管理页改了会被覆盖，
+/// 不如明确告知「TLS 请改 start.bat 后重启」。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct ConfigFile {
+    #[serde(default)]
+    pub session_hours: Option<usize>,
+    #[serde(default)]
+    pub login_max_fail: Option<usize>,
+    #[serde(default)]
+    pub pangu_login_max_fail: Option<usize>,
+    #[serde(default)]
+    pub ip_login_max_fail: Option<usize>,
+    #[serde(default)]
+    pub login_lock_minutes: Option<usize>,
+    #[serde(default)]
+    pub allowed_origins: Option<Vec<String>>,
+    #[serde(default)]
+    pub audit_log: Option<String>,
+}
+
+impl ConfigFile {
+    pub(crate) const PATH: &'static str = "server.json";
+
+    /// 读 server.json；文件不存在 / 损坏时回落到空配置（保持原有默认行为）。
+    pub(crate) fn load() -> Self {
+        fs::read_to_string(Self::PATH)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    /// 写回 server.json（管理页「保存配置」调用）。
+    pub(crate) fn save(&self) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        fs::write(Self::PATH, text).map_err(|e| format!("写入 server.json 失败：{e}"))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -71,13 +123,27 @@ impl SecurityConfig {
             tls || std::env::var("A11_PUBLIC_SCHEME")
                 .map(|v| v.trim().eq_ignore_ascii_case("https"))
                 .unwrap_or(false);
-        let allowed_origins = std::env::var("A11_ALLOWED_ORIGINS")
-            .unwrap_or_default()
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect();
+
+        // 阈值类：环境变量优先，其次 server.json，最后默认值。
+        let file = ConfigFile::load();
+        let pick = |name: &str, from_file: Option<usize>, default: usize| -> usize {
+            match std::env::var(name) {
+                Ok(_) => env_usize(name, default), // 环境变量出现即优先（含非法值回落默认）
+                Err(_) => from_file.filter(|v| *v > 0).unwrap_or(default),
+            }
+        };
+        // allowed_origins：环境变量存在时以它为准（空串 = 清空白名单）；
+        // 否则用 server.json；两者都没有则空。
+        let allowed_origins = match std::env::var("A11_ALLOWED_ORIGINS") {
+            Ok(v) => v
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect(),
+            Err(_) => file.allowed_origins.clone().unwrap_or_default(),
+        };
+
         Self {
             tls,
             tls_cert: std::env::var("A11_TLS_CERT")
@@ -86,15 +152,58 @@ impl SecurityConfig {
                 .unwrap_or_else(|_| "tls/a11_key.pem".to_string()),
             public_https,
             allowed_origins,
-            session_ttl: Duration::from_secs(env_usize("A11_SESSION_HOURS", 24) as u64 * 3600),
-            login_max_fail: env_usize("A11_LOGIN_MAX_FAIL", 5),
-            pangu_login_max_fail: env_usize("A11_PANGU_LOGIN_MAX_FAIL", 3),
-            ip_login_max_fail: env_usize("A11_IP_LOGIN_MAX_FAIL", 20),
-            login_lock: Duration::from_secs(
-                env_usize("A11_LOGIN_LOCK_MINUTES", 15) as u64 * 60,
+            session_ttl: Duration::from_secs(
+                pick("A11_SESSION_HOURS", file.session_hours, 24) as u64 * 3600,
             ),
-            audit_log: std::env::var("A11_AUDIT_LOG")
-                .unwrap_or_else(|_| "a11_audit.log".to_string()),
+            login_max_fail: pick("A11_LOGIN_MAX_FAIL", file.login_max_fail, 5),
+            pangu_login_max_fail: pick(
+                "A11_PANGU_LOGIN_MAX_FAIL",
+                file.pangu_login_max_fail,
+                3,
+            ),
+            ip_login_max_fail: pick("A11_IP_LOGIN_MAX_FAIL", file.ip_login_max_fail, 20),
+            login_lock: Duration::from_secs(
+                pick("A11_LOGIN_LOCK_MINUTES", file.login_lock_minutes, 15) as u64 * 60,
+            ),
+            audit_log: match std::env::var("A11_AUDIT_LOG") {
+                Ok(v) => v,
+                Err(_) => file
+                    .audit_log
+                    .clone()
+                    .unwrap_or_else(|| "a11_audit.log".to_string()),
+            },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_file_roundtrip() {
+        let c = ConfigFile {
+            session_hours: Some(8),
+            login_max_fail: Some(7),
+            pangu_login_max_fail: None,
+            ip_login_max_fail: Some(33),
+            login_lock_minutes: Some(5),
+            allowed_origins: Some(vec!["https://a.example.com".into()]),
+            audit_log: Some("custom.log".into()),
+        };
+        let s = serde_json::to_string(&c).unwrap();
+        let back: ConfigFile = serde_json::from_str(&s).unwrap();
+        assert_eq!(back.session_hours, Some(8));
+        assert_eq!(back.login_max_fail, Some(7));
+        assert_eq!(back.ip_login_max_fail, Some(33));
+        assert_eq!(back.login_lock_minutes, Some(5));
+        assert_eq!(back.audit_log.as_deref(), Some("custom.log"));
+    }
+
+    #[test]
+    fn empty_config_file_is_all_none() {
+        let c: ConfigFile = serde_json::from_str("{}").unwrap();
+        assert!(c.session_hours.is_none());
+        assert!(c.allowed_origins.is_none());
     }
 }

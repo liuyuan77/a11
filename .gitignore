@@ -25,6 +25,12 @@
 /frontend/_shot_*.html
 /preview_data.json
 
+# ---- 工具下载产物（启动页 dl/ 下的 pangu/nvwa exe，从部署目录/构建产物复制，不入库）----
+/frontend/dl/*.exe
+
+# ---- 含真实姓名/工号的导出数据（敏感，不入库）----
+*.csv
+
 # ---- Python 缓存 ----
 __pycache__/
 *.pyc

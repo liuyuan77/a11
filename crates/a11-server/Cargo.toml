@@ -3,7 +3,7 @@ name = "a11-server"
 version.workspace = true
 edition.workspace = true
 default-run = "server"
-description = "a11 服务端（主程序）：认证 + 角色、统一会话模型、消息持久化与离线缓存"
+description = "a11 服务端（主程序）：登录认证、统一会话模型、消息持久化与离线缓存"
 
 [[bin]]
 name = "server"

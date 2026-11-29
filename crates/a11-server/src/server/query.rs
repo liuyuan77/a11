@@ -7,18 +7,19 @@ use anyhow::Result;
 use rusqlite::params;
 
 use a11::model::{
-    IdKind, ServerConversation as Conversation, UserInfo,
+    is_department_root, DepartmentView, IdKind, ServerConversation as Conversation, UserInfo,
+    DEPARTMENT_ROOT_ID,
 };
 
 use crate::state::AppState;
-use crate::util::{now, to_raw, to_wire};
+use crate::util::{datetime_of_id, to_raw, to_wire};
 
 /// 全量用户列表（含在线标记），按真实姓名排序。
 pub(crate) fn users_snapshot(state: &AppState) -> Result<Vec<UserInfo>> {
     let db = state.db.lock().unwrap();
     let online = state.online.lock().unwrap();
     let mut stmt = db.prepare(
-        "SELECT id, name, dept, phone, email FROM users ORDER BY name",
+        "SELECT id, name, phone, COALESCE(email,'') FROM users ORDER BY name",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok((
@@ -26,20 +27,53 @@ pub(crate) fn users_snapshot(state: &AppState) -> Result<Vec<UserInfo>> {
             r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
             r.get::<_, String>(3)?,
-            r.get::<_, String>(4)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (id_raw, name, dept, phone, email) = row?;
+        let (id_raw, name, phone, email) = row?;
         let id = to_wire(id_raw);
         out.push(UserInfo {
             online: online.contains_key(&id),
             id,
             name,
-            dept,
             phone,
             email,
+        });
+    }
+    Ok(out)
+}
+
+/// 全量部门树（含成员工号），供 Ready 下发。
+/// `parent_id` 直接是领域 id 的十进制串；根节点 = Department 高位(0x0004) + time 0。
+pub(crate) fn departments_snapshot(state: &AppState) -> Result<Vec<DepartmentView>> {
+    let db = state.db.lock().unwrap();
+    let depts: Vec<(i64, String, i64)> = {
+        let mut stmt = db.prepare("SELECT id, name, parent_id FROM departments ORDER BY name")?;
+        stmt.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let mut out = Vec::new();
+    for (id_raw, name, parent_raw) in depts {
+        let mut stmt = db.prepare(
+            "SELECT user_id FROM department_members WHERE dept_id=?1 ORDER BY user_id",
+        )?;
+        let members = stmt
+            .query_map(params![id_raw], |r| Ok(to_wire(r.get::<_, i64>(0)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        // 历史库里顶级部门可能写成裸 0；线上统一归一到 Department kind 的根 id。
+        let parent_wire = if is_department_root(parent_raw) {
+            to_wire(DEPARTMENT_ROOT_ID)
+        } else {
+            to_wire(parent_raw)
+        };
+        out.push(DepartmentView {
+            id: to_wire(id_raw),
+            name,
+            parent_id: parent_wire,
+            members,
         });
     }
     Ok(out)
@@ -50,16 +84,17 @@ pub(crate) fn conversations_snapshot(state: &AppState, uid: &str) -> Result<Vec<
     let uid_raw = to_raw(uid)?;
     let db = state.db.lock().unwrap();
     let mut stmt = db.prepare(
-        "SELECT g.id, g.name, g.created_at FROM groups g
+        "SELECT g.id, g.name FROM groups g
          JOIN relations r ON r.parent = g.id
-         WHERE r.id = ?1 ORDER BY g.created_at DESC",
+         WHERE r.id = ?1 ORDER BY g.id DESC",
     )?;
     let rows = stmt.query_map(params![uid_raw], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (id_raw, name, created_at) = row?;
+        let (id_raw, name) = row?;
+        let created_at = datetime_of_id(id_raw);
         let mut mstmt = db.prepare("SELECT id FROM relations WHERE parent=?1 ORDER BY id")?;
         let members = mstmt
             .query_map(params![id_raw], |r| r.get::<_, i64>(0))?
@@ -81,11 +116,11 @@ pub(crate) fn conversations_snapshot(state: &AppState, uid: &str) -> Result<Vec<
 pub(crate) fn create_conv(state: &AppState, name: &str, members: &[i64]) -> Result<Conversation> {
     let id = state.new_id(IdKind::Group);
     let id_raw = to_raw(&id)?;
-    let created = now();
+    let created = datetime_of_id(id_raw);
     let db = state.db.lock().unwrap();
     db.execute(
-        "INSERT INTO groups (id,name,created_at) VALUES (?1,?2,?3)",
-        params![id_raw, name, created],
+        "INSERT INTO groups (id,name) VALUES (?1,?2)",
+        params![id_raw, name],
     )?;
     for &m in members {
         db.execute(

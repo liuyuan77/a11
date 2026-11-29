@@ -15,7 +15,7 @@ use a11::model::{
 
 use crate::query::{conversations_snapshot, create_conv, users_snapshot};
 use crate::state::{send_to, AppState, Session};
-use crate::util::{now, row_to_message, to_raw, to_wire};
+use crate::util::{datetime_of_id, now, row_to_message, to_raw, to_wire};
 
 /// 全量用户列表（前端通讯录）。
 pub(crate) fn list_users(state: &AppState) -> Result<Vec<ServerMsg>> {
@@ -75,26 +75,26 @@ pub(crate) fn create_conversation(
     }
 
     let conv = if members_raw.len() == 2 {
-        let existing: Option<(i64, String, String)> = {
+        let existing: Option<(i64, String)> = {
             let db = state.db.lock().unwrap();
             let other = others_raw[0];
             db.query_row(
-                "SELECT g.id, g.name, g.created_at FROM groups g
+                "SELECT g.id, g.name FROM groups g
                  WHERE (SELECT COUNT(*) FROM relations r WHERE r.parent=g.id)=2
                    AND EXISTS (SELECT 1 FROM relations r WHERE r.parent=g.id AND r.id=?1)
                    AND EXISTS (SELECT 1 FROM relations r WHERE r.parent=g.id AND r.id=?2)
                  LIMIT 1",
                 params![me_raw, other],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?
         };
-        if let Some((id_raw, cname, created)) = existing {
+        if let Some((id_raw, cname)) = existing {
             Conversation {
                 id: to_wire(id_raw),
                 name: cname,
                 members: members_raw.iter().map(|&m| to_wire(m)).collect(),
-                created_at: created,
+                created_at: datetime_of_id(id_raw),
             }
         } else {
             create_conv(state, "", &members_raw)?

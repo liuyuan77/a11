@@ -11,7 +11,7 @@ const Workbench = {
   pending: false,   // 在别的工具页收到新消息，等用户点「聊天」时指引过去
   lastConv: null,   // 最近一条新消息所属会话
   lastContact: null,
-  collapsed: new Set(),  // 折叠的部门路径；空集合 = 部门树默认全部展开
+  collapsed: new Set(),  // 折叠的部门 id；空集合 = 部门树默认全部展开
   hidden: false,         // 通讯录整体隐藏；false = 默认显示
 
   PANELS: { chat: 'panel-chat', contacts: 'panel-contacts', flow: 'panel-flow', plan: 'panel-plan' },
@@ -132,22 +132,56 @@ const Workbench = {
 
   /* ---------- 企业通讯录：部门树 ---------- */
 
-  /** 按 dept（" / " 分隔多级）构建嵌套树；无部门用户留在 root.members */
+  /** 由 departments(parent_id 层级) + members 构建树；未分配部门的用户留在 root.members */
   buildDeptTree(users) {
     const root = { dirs: new Map(), members: [] };
-    for (const u of users || []) {
-      const parts = String(u.dept || '')
-        .split(/\s*\/\s*/)
-        .map(s => s.trim())
-        .filter(Boolean);
-      let node = root;
-      for (const p of parts) {
-        if (!node.dirs.has(p)) node.dirs.set(p, { dirs: new Map(), members: [] });
-        node = node.dirs.get(p);
-      }
-      node.members.push(u);
+    const depts = S.departments || [];
+    const byId = new Map();
+    for (const d of depts) {
+      byId.set(d.id, { id: d.id, name: d.name, dirs: new Map(), members: [] });
     }
+    for (const d of depts) {
+      const node = byId.get(d.id);
+      const parent = byId.get(d.parent_id);
+      // 根节点 parent_id 为 Department kind(0x0004) 高位 id；裸 '0' 兼容旧库。
+      if (parent && d.parent_id !== DEPT_ROOT_ID && d.parent_id !== '0') {
+        parent.dirs.set(d.id, node);
+      } else {
+        root.dirs.set(d.id, node);
+      }
+    }
+    const userMap = new Map((users || []).map(u => [u.id, u]));
+    const assigned = new Set();
+    for (const d of depts) {
+      const node = byId.get(d.id);
+      for (const uid of d.members || []) {
+        const u = userMap.get(uid);
+        if (u) { node.members.push(u); assigned.add(uid); }
+      }
+    }
+    for (const u of users || []) if (!assigned.has(u.id)) root.members.push(u);
     return root;
+  },
+
+  /** 用户所属部门的完整路径（多部门用 " / " 拼接层级，"；" 分隔多归属） */
+  deptPathOf(uid) {
+    const depts = S.departments || [];
+    const byId = new Map(depts.map(d => [d.id, d]));
+    const paths = [];
+    for (const d of depts) {
+      if (!(d.members || []).includes(uid)) continue;
+      const parts = [d.name];
+      let cur = d;
+      const seen = new Set([d.id]);
+      while (cur && cur.parent_id && cur.parent_id !== DEPT_ROOT_ID && cur.parent_id !== '0' && !seen.has(cur.parent_id)) {
+        cur = byId.get(cur.parent_id);
+        if (!cur) break;
+        seen.add(cur.id);
+        parts.unshift(cur.name);
+      }
+      paths.push(parts.join(' / '));
+    }
+    return paths.join('；');
   },
 
   /** 部门总人数（含所有子部门） */
@@ -187,19 +221,18 @@ const Workbench = {
       html += this.dirHtml('未分组', tree.members.length,
         this.renderMembers(tree.members), this.UNGROUPED);
     }
-    for (const [name, child] of tree.dirs) {
-      html += this.renderDirNode(name, child, '');
+    for (const [id, child] of tree.dirs) {
+      html += this.renderDirNode(child.name, child, id);
     }
     box.innerHTML = html ||
       '<div style="padding:24px;text-align:center;color:var(--muted);font-size:12px">暂无成员</div>';
   },
 
-  /** 递归渲染一个部门节点 */
-  renderDirNode(name, node, parentPath) {
-    const path = parentPath ? parentPath + ' / ' + name : name;
+  /** 递归渲染一个部门节点；折叠键用部门 id，同名部门不冲突 */
+  renderDirNode(name, node, id) {
     const body = this.renderMembers(node.members) +
-      [...node.dirs].map(([n, c]) => this.renderDirNode(n, c, path)).join('');
-    return this.dirHtml(name, this.countNode(node), body, path);
+      [...node.dirs].map(([cid, c]) => this.renderDirNode(c.name, c, cid)).join('');
+    return this.dirHtml(name, this.countNode(node), body, id);
   },
 
   dirHtml(name, count, body, path) {
@@ -266,7 +299,7 @@ const Workbench = {
     const u = S.users.find(x => x.id === uid);
     if (!u) return;
     this.lastContact = uid;
-    const dept = String(u.dept || '').replace(/\s*\/\s*/g, ' › ') || '未分配部门';
+    const dept = this.deptPathOf(uid).replace(/\s*\/\s*/g, ' › ') || '未分配部门';
     const numStr = this.groupNumber(u.id);
     $('view-contacts').innerHTML = `
       <div class="contact-card">

@@ -31,6 +31,16 @@ pub fn now() -> String {
     format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
 }
 
+/// 从领域 Id 的 48 位时间戳还原 `YYYY-MM-DD HH:MM:SS`（与 [`now`] 同格式）。
+/// 用于已去掉 `created_at` 列的表（如 `groups`），协议层继续输出时间。
+pub fn datetime_of_id(raw: i64) -> String {
+    use crate::model::{BeijingDateTime, Duration, Id, Timezone};
+    let id = Id::<{ Timezone::BEIJING }>::from_raw(raw);
+    let dt = BeijingDateTime::from_duration(Duration::from_millis(id.time_bits()));
+    let (y, mo, d, h, mi, s, _) = dt.ymd_hms();
+    format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
+}
+
 pub fn hash_password(password: &str) -> Result<String> {
     use argon2::password_hash::SaltString;
     let salt = SaltString::generate(&mut OsRng);
