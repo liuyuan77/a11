@@ -24,3 +24,6 @@ rustls = { version = "0.23", features = ["ring"] }
 rustls-pemfile = "2"
 tokio-rustls = "0.26"
 tower-http = { version = "0.6", features = ["fs"] }
+
+[build-dependencies]
+embed-resource = "3"

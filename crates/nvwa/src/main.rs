@@ -139,16 +139,33 @@ fn open_settings_window(app: &AppHandle) {
         .build();
 }
 
-/// 托盘图标：程序化生成的纯色圆点，免去图标资源文件。
+/// 托盘图标：蓝圆 + 小写 a，与 pangu/asset/server 的 a11 图标统一。
+/// 与 scripts/gen_icons.py 用同一套 5x7 点阵，程序化生成免去 PNG 解码依赖。
 fn solid_icon() -> Image<'static> {
     const SIZE: usize = 64;
+    const A: [&str; 7] = [
+        ".....", ".###.", "....#", ".####", "#...#", "#..##", ".##.#",
+    ];
     let mut rgba = Vec::with_capacity(SIZE * SIZE * 4);
     for y in 0..SIZE {
         for x in 0..SIZE {
-            let dx = x as i32 - 32;
-            let dy = y as i32 - 32;
-            if dx * dx + dy * dy <= 24 * 24 {
-                rgba.extend_from_slice(&[126, 87, 194, 255]); // 紫色圆点
+            let dx = x as f64 + 0.5 - 32.0;
+            let dy = y as f64 + 0.5 - 32.0;
+            let in_circle = dx * dx + dy * dy <= 29.4 * 29.4;
+            // 字模缩放：5*6=30 宽、7*5=35 高，居中
+            let lx = x as i32 - (SIZE as i32 - 30) / 2;
+            let ly = y as i32 - (SIZE as i32 - 35) / 2;
+            let is_letter = lx >= 0
+                && ly >= 0
+                && lx < 30
+                && ly < 35
+                && A.as_slice()[ly as usize / 5].as_bytes()[(lx / 6) as usize] == b'#';
+            if in_circle {
+                if is_letter {
+                    rgba.extend_from_slice(&[255, 255, 255, 255]); // 白字
+                } else {
+                    rgba.extend_from_slice(&[25, 118, 210, 255]); // 蓝底 #1976D2
+                }
             } else {
                 rgba.extend_from_slice(&[0, 0, 0, 0]);
             }

@@ -60,7 +60,7 @@ a11/
 │   │   └── tests/            # e2e.py（11 项）、e2e_enroll.py
 │   ├── asset/                # 独立资产盘点工具（原 pc_ledger）：双击生成「设备信息登记表-时间戳.xlsx」并弹窗/自动打开；CLI 另有 --xlsx/--json/--hello
 │   ├── pangu/                # 本地数据库初始化工具（GUI 预览确认建库 + --init CLI；唯一能建身份库/写花名册的入口）
-│   │                         #  exe 内嵌 a11 图标（无 "e" 默认图标）、GUI 子系统不弹 cmd；
+│   │                         #  exe 内嵌 a11 图标（蓝圆+大写 A）、GUI 子系统不弹 cmd；
 │   │                         #  GUI 不选花名册也能「开天」建空库，之后在网页逐人录入
 │   └── nvwa/                 # Tauri 2 桌面壳：WebView 直连服务器 + 托盘 + 设置 + 设备指纹采集
 ├── frontend/                 # 纯静态网页，由服务端托管，壳也直接复用
@@ -102,6 +102,10 @@ server.exe 0.0.0.0:42024                     # 进程内 HTTPS
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\sync-release.ps1
 ```
+
+程序图标统一规范（由 `scripts/gen_icons.py` 生成，免 PIL）：蓝色圆底 + 白色字母——
+`pangu` 用大写 **A**（建库主入口），`nvwa / asset / server` 统一用小写 **a**。
+每个 crate 的 `icons/icon.png`（窗口/托盘图标）与 `icons/icon.ico`（exe 文件图标，经 `icon.rc` 嵌入）都由脚本产出；重做图标只需改脚本再跑一次，然后重新 `sync-release.ps1`。
 
 脚本在源码 `target/release` 编译 `server / pangu / asset / nvwa` 四个二进制，然后：
 - 四个 exe 同步到 `D:\Program Files\a11`，旧 exe 自动加时间戳备份；

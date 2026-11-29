@@ -20,8 +20,8 @@
 
 # ---- 调试截图与本地预览页 ----
 *.png
-# pangu 窗口图标（include_bytes! 编译期依赖，必须入库）
-!crates/pangu/icons/icon.png
+# a11 程序图标（窗口/托盘图标编译期依赖，必须入库）
+!crates/*/icons/icon.png
 *_preview.html
 /shot_*.html
 /frontend/_shot_*.html

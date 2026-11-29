@@ -3,9 +3,10 @@ fn main() {
     // 仅 Windows 生效；其它平台什么都不做。
     #[cfg(windows)]
     {
-        embed_resource::compile("icons/icon.ico", embed_resource::NONE)
+        embed_resource::compile("icons/icon.rc", embed_resource::NONE)
             .manifest_required()
             .expect("嵌入 a11 图标失败");
     }
+    println!("cargo:rerun-if-changed=icons/icon.rc");
     println!("cargo:rerun-if-changed=icons/icon.ico");
 }

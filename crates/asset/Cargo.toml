@@ -18,3 +18,6 @@ rust_xlsxwriter.workspace = true
 chrono.workspace = true
 # 双击（GUI 子系统，无控制台）时用系统弹窗反馈导出结果
 rfd.workspace = true
+
+[build-dependencies]
+embed-resource = "3"
