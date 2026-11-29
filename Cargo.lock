@@ -4215,6 +4215,7 @@ dependencies = [
  "a11-terminal",
  "anyhow",
  "eframe",
+ "embed-resource",
  "rfd",
 ]
 

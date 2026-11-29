@@ -49,10 +49,15 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    // 窗口图标用 a11 紫点，覆盖 eframe 默认的 "e" 图标（exe 文件图标由 build.rs 嵌入）。
+    const ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
+    let icon = eframe::icon_data::from_png_bytes(ICON_PNG)
+        .expect("内置 a11 图标损坏");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([960.0, 680.0])
-            .with_title("pangu · a11 数据库初始化"),
+            .with_title("pangu · a11 数据库初始化")
+            .with_icon(icon),
         ..Default::default()
     };
     eframe::run_native("pangu", options, Box::new(|cc| {
@@ -347,7 +352,14 @@ impl PanguApp {
         self.busy = true;
         self.confirm_overwrite = false;
         self.done = None;
-        self.log(format!("[开天] 开始：数据库 {db_path}，待写入 {} 人", users.len()));
+        self.log(format!(
+            "[开天] 开始：数据库 {db_path}，{}",
+            if users.is_empty() {
+                "无花名册，建空库（创世账号 + 本机设备），之后在网页逐人录入".to_string()
+            } else {
+                format!("待写入 {} 人", users.len())
+            }
+        ));
 
         thread::spawn(move || {
             let send = |m: Progress| {
@@ -423,7 +435,9 @@ impl PanguApp {
     }
 
     fn can_create(&self) -> bool {
-        !self.busy && !self.users.is_empty() && !self.db_path.trim().is_empty()
+        // 有花名册就建库+写人；没有花名册也允许建空库（创世账号 + 本机设备），
+        // 之后在网页端逐人录入。只要不在忙、库路径非空即可。
+        !self.busy && !self.db_path.trim().is_empty()
     }
 }
 
@@ -566,6 +580,8 @@ impl eframe::App for PanguApp {
                 let target_exists = std::path::Path::new(&self.db_path).exists();
                 let label = if self.confirm_overwrite {
                     "⚠ 目标库已存在，再次点击确认继续（不删除已有数据）"
+                } else if self.users.is_empty() {
+                    "③ 开天（建空库，之后在网页逐人录入）"
                 } else {
                     "③ 开天（建库并写入用户）"
                 };
@@ -581,8 +597,10 @@ impl eframe::App for PanguApp {
                         self.start_creation();
                     }
                 }
-                if !self.can_create() && !self.busy && self.users.is_empty() {
-                    ui.label(egui::RichText::new("（先选花名册）").weak());
+                if !self.busy && self.users.is_empty() && !self.confirm_overwrite {
+                    ui.label(
+                        egui::RichText::new("（不选花名册=建空库，之后在网页逐人录入）").weak(),
+                    );
                 }
             });
             ui.add_space(10.0);

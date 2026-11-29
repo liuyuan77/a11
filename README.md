@@ -60,6 +60,8 @@ a11/
 │   │   └── tests/            # e2e.py（11 项）、e2e_enroll.py
 │   ├── asset/                # 独立资产盘点工具（原 pc_ledger）：双击生成「设备信息登记表-时间戳.xlsx」并弹窗/自动打开；CLI 另有 --xlsx/--json/--hello
 │   ├── pangu/                # 本地数据库初始化工具（GUI 预览确认建库 + --init CLI；唯一能建身份库/写花名册的入口）
+│   │                         #  exe 内嵌 a11 图标（无 "e" 默认图标）、GUI 子系统不弹 cmd；
+│   │                         #  GUI 不选花名册也能「开天」建空库，之后在网页逐人录入
 │   └── nvwa/                 # Tauri 2 桌面壳：WebView 直连服务器 + 托盘 + 设置 + 设备指纹采集
 ├── frontend/                 # 纯静态网页，由服务端托管，壳也直接复用
 │   ├── index.html            # 页面骨架（登录、改密、三列工作台、录入）
