@@ -101,7 +101,14 @@ server.exe 0.0.0.0:42024                     # 进程内 HTTPS
 powershell -ExecutionPolicy Bypass -File scripts\sync-release.ps1
 ```
 
-脚本在源码 `target/release` 正常编译，再把 `server.exe / pangu.exe / asset.exe` 与 `frontend/` 同步到 `D:\Program Files\a11`，旧 exe 自动加时间戳备份；**不会触碰数据库文件**。首次在新目录建库用 `pangu.exe --init a11_identity.db`。
+脚本在源码 `target/release` 编译 `server / pangu / asset / nvwa` 四个二进制，然后：
+- 四个 exe 同步到 `D:\Program Files\a11`，旧 exe 自动加时间戳备份；
+- **三个客户端下载包** `pangu.exe / nvwa.exe / asset.exe` 同步到 `frontend/dl/`，供启动页下载——所以发版后从启动页下载的永远是同一批源码编出来的客户端，不会新版服务端配旧客户端；
+- `frontend/` 整目录同步到运行目录。
+
+**不会触碰数据库文件**。首次在新目录建库用 `pangu.exe --init a11_identity.db`。`frontend/dl/*.exe` 不入库（由脚本从构建产物生成），只提交源码。
+
+客户端更新流程：改完源码 → 跑一次 `sync-release.ps1`（服务端 + 三客户端 + 下载包一起刷新）→ 管理口点「优雅重启」让服务端加载新 exe；用户下次从启动页下载即得到新客户端，本机已有 exe 需自行覆盖。
 
 ## 回环管理口（配置 / 关停 / 重启 / 身份库阅读）
 

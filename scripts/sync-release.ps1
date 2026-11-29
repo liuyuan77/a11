@@ -2,16 +2,22 @@ $ErrorActionPreference = 'Stop'
 
 # Build release binaries in the source tree, then sync only the final artifacts
 # into the runtime folder. Build intermediates stay in <project>\target.
+# Clients (pangu/nvwa/asset) are also copied into frontend/dl so the launch page
+# always serves download packages built from the same source as the server.
 $project = Split-Path -Parent $PSScriptRoot
 $install = 'D:\Program Files\a11'
+$dlSrc = Join-Path $project 'frontend\dl'
 
 if (-not (Test-Path -LiteralPath $install)) {
     New-Item -ItemType Directory -Path $install -Force | Out-Null
 }
+if (-not (Test-Path -LiteralPath $dlSrc)) {
+    New-Item -ItemType Directory -Path $dlSrc -Force | Out-Null
+}
 
 Push-Location $project
 try {
-    cargo build --release --bin server --bin pangu --bin asset
+    cargo build --release --bin server --bin pangu --bin asset --bin nvwa
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build failed with exit code $LASTEXITCODE"
     }
@@ -22,7 +28,8 @@ finally {
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 
-foreach ($name in @('server.exe', 'pangu.exe', 'asset.exe')) {
+# Runtime root: server + three clients (clients can also be run directly here).
+foreach ($name in @('server.exe', 'pangu.exe', 'asset.exe', 'nvwa.exe')) {
     $target = Join-Path $install $name
     if (Test-Path -LiteralPath $target) {
         Copy-Item -LiteralPath $target -Destination (Join-Path $install "$name.old-$stamp") -Force
@@ -30,9 +37,18 @@ foreach ($name in @('server.exe', 'pangu.exe', 'asset.exe')) {
     Copy-Item -LiteralPath (Join-Path $project "target\release\$name") -Destination $target -Force
 }
 
+# Download packages served by the launch page. Keep source frontend/dl in sync
+# so download packages are versioned with the frontend; no .old backups here —
+# anything under dl/ is publicly downloadable. The frontend copy below carries
+# these into the runtime folder.
+foreach ($name in @('pangu.exe', 'nvwa.exe', 'asset.exe')) {
+    Copy-Item -LiteralPath (Join-Path $project "target\release\$name") -Destination (Join-Path $dlSrc $name) -Force
+}
+
 $frontendDst = Join-Path $install 'frontend'
 New-Item -ItemType Directory -Path $frontendDst -Force | Out-Null
 Copy-Item -Path (Join-Path $project 'frontend\*') -Destination $frontendDst -Recurse -Force
 
 Write-Host "[a11] Release synced to: $install"
+Write-Host "[a11] Download packages refreshed: frontend/dl (pangu, nvwa, asset)"
 Write-Host "[a11] Database files are untouched; start.bat fixes A11_DB in this folder."
