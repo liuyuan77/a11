@@ -27,7 +27,7 @@ chrono = { version = "0.4", features = ["clock"] }
 rfd = "0.15"
 
 # 独立零依赖时间库（全 const / 时区泛型 / i64 毫秒），从 crates.io 引用（源码在 E:\source\const-time）
-const-time = "0.1.0"
+const-time = "0.1.1"
 # 鸿蒙：架构内核（领域模型 / 建库 / 花名册解析），server 与 pangu 共用
 a11-core = { path = "crates/a11-core" }
 # 设备采集核心：pangu / nvwa / asset 共用，只此一份
