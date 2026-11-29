@@ -6,16 +6,19 @@
 //! 主机一行，每个外接显示器再占一行；式样与原 `asset.rs` 对齐。
 //!
 //! 用法：
-//!   asset                       打印本机资产指纹 JSON（默认）
+//!   双击 / asset                 采集本机，在 exe 同目录生成「设备信息登记表-时间戳.xlsx」
+//!                                并弹窗告知路径、可直接打开（发布版双击走这条）
+//!   asset --json                 打印本机资产指纹 JSON（命令行）
 //!   asset --hello               打印可直接 POST /api/cmd 的 `terminal_hello` 报文
 //!   asset --out <文件>          把指纹 JSON 写到文件（UTF-8）
-//!   asset --xlsx <文件>         生成「设备信息登记表.xlsx」
+//!   asset --xlsx <文件>         生成「设备信息登记表.xlsx」到指定路径
 
 // release 作为 Windows GUI 程序发布，双击运行不弹 cmd 窗口（debug 保留控制台便于调试）。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use a11_terminal::LocalTerminal;
 use anyhow::{Context, Result};
+use rfd::MessageDialog;
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook, Worksheet};
 
 /// (列名, 列宽) —— 与原版 pc_ledger/src/asset.rs 的 asset_columns() 一致。
@@ -185,19 +188,71 @@ fn usage() {
     println!(
         "asset —— 本机资产盘点（原 pc_ledger）\n\
          用法：\n\
-           asset                    打印本机资产指纹 JSON（默认）\n\
+           双击 / asset             采集本机，在 exe 同目录生成「设备信息登记表-时间戳.xlsx」并弹窗\n\
+           asset --json             打印本机资产指纹 JSON\n\
            asset --hello            打印 terminal_hello 报文（POST /api/cmd 的请求体）\n\
            asset --out <文件>       把指纹 JSON 写到文件\n\
-           asset --xlsx <文件>      生成「设备信息登记表.xlsx」\n\
+           asset --xlsx <文件>      生成「设备信息登记表.xlsx」到指定路径\n\
            asset --help             显示本帮助"
     );
+}
+
+/// 双击导出时的默认文件名：设备信息登记表-本地时间戳.xlsx（本地时间，便于按日期找）。
+fn default_xlsx_name(now: chrono::DateTime<chrono::Local>) -> String {
+    format!("设备信息登记表-{}.xlsx", now.format("%Y%m%d-%H%M%S"))
+}
+
+/// exe 所在目录；取不到时退回当前工作目录。
+fn exe_dir() -> std::path::PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
+/// 双击（无控制台）时的完整流程：采集 → 写 xlsx → 用默认程序打开 → 弹窗告知路径。
+/// 所有用户可见信息都走弹窗，因为 GUI 子系统下 stdout/stderr 都不可见。
+fn double_click_export() -> Result<()> {
+    let path = exe_dir().join(default_xlsx_name(chrono::Local::now()));
+    let data = a11_terminal::collect();
+    save_xlsx(&data, &path.to_string_lossy())?;
+
+    // explorer 会用系统默认程序打开 xlsx（Excel / WPS），让用户立刻看到表格。
+    let opened = std::process::Command::new("explorer")
+        .arg(&path)
+        .spawn()
+        .is_ok();
+
+    MessageDialog::new()
+        .set_title("固定资产盘点完成")
+        .set_description(format!(
+            "设备信息登记表已生成：\n{}\n\n{}",
+            path.display(),
+            if opened {
+                "已用默认程序打开，请稍候查看表格。"
+            } else {
+                "自动打开失败，请到以上路径手动打开。"
+            }
+        ))
+        .show();
+    Ok(())
 }
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_default();
     match mode.as_str() {
-        "" => println!("{}", serde_json::to_string_pretty(&a11_terminal::collect())?),
+        // 双击 / 无参数：发布版是 GUI 子系统，直接产出表格并弹窗，不再往无人的 stdout 打印。
+        "" => {
+            if let Err(e) = double_click_export() {
+                let _ = MessageDialog::new()
+                    .set_title("固定资产盘点失败")
+                    .set_description(format!("{e:#}"))
+                    .set_level(rfd::MessageLevel::Error)
+                    .show();
+            }
+        }
+        "--json" => println!("{}", serde_json::to_string_pretty(&a11_terminal::collect())?),
         "--hello" => println!(
             "{}",
             serde_json::to_string_pretty(&a11_terminal::collect().client_msg())?
@@ -217,4 +272,19 @@ fn main() -> Result<()> {
         other => anyhow::bail!("未知参数：{other}（用 --help 查看用法）"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn default_name_has_date_and_xlsx_ext() {
+        // 固定一个本地时间，验证文件名形态与扩展名。
+        let dt = chrono::Local.with_ymd_and_hms(2026, 11, 29, 18, 56, 19).unwrap();
+        let name = default_xlsx_name(dt);
+        assert!(name.starts_with("设备信息登记表-20261129-185619"), "{name}");
+        assert!(name.ends_with(".xlsx"), "{name}");
+    }
 }

@@ -58,7 +58,7 @@ a11/
 │   │   │                     # http（Axum 路由与中间件）/ state / db / query
 │   │   │                     # api / api_auth / api_chat / api_admin / api_terminal / util
 │   │   └── tests/            # e2e.py（11 项）、e2e_enroll.py
-│   ├── asset/                # 独立资产盘点工具（原 pc_ledger）：设备信息登记表.xlsx / 指纹 JSON / terminal_hello 报文
+│   ├── asset/                # 独立资产盘点工具（原 pc_ledger）：双击生成「设备信息登记表-时间戳.xlsx」并弹窗/自动打开；CLI 另有 --xlsx/--json/--hello
 │   ├── pangu/                # 本地数据库初始化工具（GUI 预览确认建库 + --init CLI；唯一能建身份库/写花名册的入口）
 │   └── nvwa/                 # Tauri 2 桌面壳：WebView 直连服务器 + 托盘 + 设置 + 设备指纹采集
 ├── frontend/                 # 纯静态网页，由服务端托管，壳也直接复用
