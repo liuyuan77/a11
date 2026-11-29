@@ -2,9 +2,10 @@
 //!
 //! # 为什么单独开一个端口
 //!
-//! 业务口（42024）对局域网开放，任何操作都带业务会话；管理动作（尤其关停与改配置）
-//! 不能混在里面。管理口只绑 `127.0.0.1`（`A11_MANAGE_PORT`，默认 42025），
-//! 局域网设备连不上，且必须用 **PANGU 工号 0 + 密码** 登录，与管理会话完全隔离。
+//! 业务口（默认 42024，端口可配）对局域网开放，任何操作都带业务会话；
+//! 管理动作（尤其关停与改配置）不能混在里面。管理口只绑 `127.0.0.1`
+//! （默认 42025，端口可配），局域网设备连不上，且必须用 **PANGU 工号 0 + 密码**
+//! 登录，与管理会话完全隔离。
 //!
 //! # 优雅关停
 //!
@@ -33,7 +34,7 @@ use rand::RngCore;
 use serde_json::{json, Value};
 use tokio::sync::watch;
 
-use crate::config::{ConfigFile, SecurityConfig};
+use crate::config::{addr_port, valid_addr, ConfigFile, SecurityConfig};
 use crate::db::find_login;
 use crate::state::AppState;
 use crate::util::verify_password;
@@ -218,7 +219,9 @@ async fn status(State(st): State<ManageState>, headers: HeaderMap) -> Response {
         },
         "file": file,
         "env_locked": {
-            "note": "下列项若由 start.bat 环境变量设置，则优先级高于 server.json；TLS 类请改 start.bat 后重启。",
+            "note": "下列项若由环境变量设置，则优先级高于 server.json；TLS 类请改 start.bat 后重启。",
+            "addr": std::env::var("A11_ADDR").unwrap_or_default(),
+            "manage_port": std::env::var("A11_MANAGE_PORT").unwrap_or_default(),
             "tls": std::env::var("A11_TLS").unwrap_or_default(),
             "session_hours": std::env::var("A11_SESSION_HOURS").unwrap_or_default(),
             "login_max_fail": std::env::var("A11_LOGIN_MAX_FAIL").unwrap_or_default(),
@@ -253,6 +256,34 @@ async fn save_config(
             }
         };
     }
+    // 端口 / 监听地址：校验格式且两口不能同端口（改后需重启，管理页也要换地址访问）。
+    if let Some(v) = body.get("addr") {
+        let s = v.as_str().unwrap_or("").trim().to_string();
+        if !valid_addr(&s) {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "addr 须为 host:port（端口 1-65535），如 0.0.0.0:42024",
+            );
+        }
+        if addr_port(&s) == addr_port(&st.manage_listen) {
+            return json_err(StatusCode::BAD_REQUEST, "业务口端口不能与管理口相同");
+        }
+        file.addr = Some(s);
+    }
+    if let Some(v) = body.get("manage_port") {
+        if v.is_null() {
+            file.manage_port = None;
+        } else {
+            let p = match v.as_u64() {
+                Some(n) if (1..=65535).contains(&n) => n as u16,
+                _ => return json_err(StatusCode::BAD_REQUEST, "manage_port 须为 1-65535 的端口"),
+            };
+            if Some(p) == addr_port(&st.listen) {
+                return json_err(StatusCode::BAD_REQUEST, "管理口端口不能与业务口相同");
+            }
+            file.manage_port = Some(p);
+        }
+    }
     take_usize!("session_hours", session_hours);
     take_usize!("login_max_fail", login_max_fail);
     take_usize!("pangu_login_max_fail", pangu_login_max_fail);
@@ -278,6 +309,13 @@ async fn save_config(
             return json_err(StatusCode::BAD_REQUEST, "audit_log 不能为空");
         }
         file.audit_log = Some(s);
+    }
+
+    // 同一请求里同时改两口时，也要互相校验（不能只跟当前生效值比）。
+    if let (Some(a), Some(m)) = (file.addr.as_deref().and_then(addr_port), file.manage_port) {
+        if a == m {
+            return json_err(StatusCode::BAD_REQUEST, "业务口端口不能与管理口相同");
+        }
     }
 
     if let Err(e) = file.save() {

@@ -115,6 +115,8 @@
       <h2><span class="dot"></span>配置（保存后下次启动生效）</h2>
       <div class="msg" id="cfg-msg"></div>
       <div class="two-col">
+        <div class="field"><label>业务口监听地址（host:port，改后需重启）</label><input id="c-addr" type="text" placeholder="0.0.0.0:42024"></div>
+        <div class="field"><label>管理口端口（只绑 127.0.0.1，改后需重启）</label><input id="c-mport" type="number" min="1" max="65535"></div>
         <div class="field"><label>会话空闲过期（小时）</label><input id="c-session" type="number" min="1"></div>
         <div class="field"><label>普通工号失败阈值</label><input id="c-login" type="number" min="1"></div>
         <div class="field"><label>PANGU 失败阈值</label><input id="c-pangu" type="number" min="1"></div>
@@ -131,6 +133,7 @@
         <button class="btn btn-ghost" id="btn-reset">重新载入</button>
       </div>
       <div class="note" id="env-note"></div>
+      <div class="note">改了端口请<b>重启服务</b>：业务口决定网页地址，管理口决定本页地址，重启后用新端口访问（两口不能相同）。</div>
     </div>
 
     <div class="card">
@@ -201,6 +204,8 @@ async function loadStatus() {
     $('s-users').textContent = s.users;
     $('s-online').textContent = s.online;
 
+    $('c-addr').value = s.listen;
+    $('c-mport').value = (s.manage_listen || '').split(':').pop() || '';
     $('c-session').value = e.session_hours;
     $('c-login').value = e.login_max_fail;
     $('c-pangu').value = e.pangu_login_max_fail;
@@ -212,7 +217,7 @@ async function loadStatus() {
     const env = d.env_locked || {};
     const locked = [];
     if (env.tls) locked.push('TLS（A11_TLS=' + env.tls + '，请改 start.bat）');
-    ['session_hours:A11_SESSION_HOURS','login_max_fail:A11_LOGIN_MAX_FAIL','ip_login_max_fail:A11_IP_LOGIN_MAX_FAIL'].forEach(pair => {
+    ['addr:A11_ADDR','manage_port:A11_MANAGE_PORT','session_hours:A11_SESSION_HOURS','login_max_fail:A11_LOGIN_MAX_FAIL','ip_login_max_fail:A11_IP_LOGIN_MAX_FAIL'].forEach(pair => {
       const [k, name] = pair.split(':');
       if (env[k]) locked.push(name + '=' + env[k] + '（环境变量优先）');
     });
@@ -233,6 +238,8 @@ $('btn-save').onclick = async () => {
   msg.className = 'msg';
   try {
     const body = {
+      addr: $('c-addr').value.trim(),
+      manage_port: Number($('c-mport').value),
       session_hours: Number($('c-session').value),
       login_max_fail: Number($('c-login').value),
       pangu_login_max_fail: Number($('c-pangu').value),

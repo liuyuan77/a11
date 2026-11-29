@@ -48,7 +48,7 @@ mod state;
 mod tls;
 mod util;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
@@ -71,14 +71,15 @@ async fn wait_shutdown(mut rx: watch::Receiver<bool>) {
 #[tokio::main]
 async fn main() -> Result<()> {
     let started = Instant::now();
-    let addr = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "127.0.0.1:42024".to_string());
-    let manage_port = std::env::var("A11_MANAGE_PORT")
-        .ok()
-        .and_then(|v| v.trim().parse::<u16>().ok())
-        .filter(|p| *p > 0)
-        .unwrap_or(42025);
+    // 端口：命令行位置参数 > A11_ADDR/A11_MANAGE_PORT > server.json > 默认。
+    // 默认绑 0.0.0.0 让局域网可访问；管理口永远只绑回环，且两口不能同端口。
+    let addr = config::resolve_addr(std::env::args().nth(1).as_deref());
+    let manage_port = config::resolve_manage_port();
+    if config::addr_port(&addr) == Some(manage_port) {
+        bail!(
+            "业务口与管理口不能用同一端口 {manage_port}：请改 server.json 的 addr / manage_port，或设 A11_ADDR / A11_MANAGE_PORT"
+        );
+    }
     let manage_addr = format!("127.0.0.1:{manage_port}");
 
     // 时间 id 生成器：next_id 每次读时钟并保证单调，初始值 0 即可

@@ -9,10 +9,11 @@
 //! **环境变量 > server.json > 内置默认值**。
 //! start.bat 里 `set A11_TLS=1` 会覆盖 server.json 的同名项（TLS 类只能这样改，
 //! 管理页不提供 TLS 开关，避免「改了却不生效」的误解）；阈值 / 白名单 / 审计
-//! 路径这类由管理页写入 server.json，下次启动生效。
+//! 路径、监听地址与端口这类由管理页写入 server.json，下次启动生效。
 //!
 //! | 变量 | 默认 | 含义 |
 //! |---|---|---|
+//! | `A11_ADDR` | `0.0.0.0:42024` | 业务口监听地址（host:port），也可由命令行第一个参数指定 |
 //! | `A11_TLS` | 关 | 进程内 HTTPS（rustls）；开启后自动生成自签证书并启用 Secure + HSTS |
 //! | `A11_TLS_CERT` | `tls/a11_cert.pem` | TLS 证书 PEM 路径（可换成 CA 签发的正式证书） |
 //! | `A11_TLS_KEY` | `tls/a11_key.pem` | TLS 私钥 PEM 路径 |
@@ -25,11 +26,66 @@
 //! | `A11_LOGIN_LOCK_MINUTES` | 15 | 触发限流后的锁定时长（分钟） |
 //! | `A11_AUDIT_LOG` | `a11_audit.log` | 审计日志文件路径 |
 //! | `A11_MANAGE_PORT` | 42025 | 回环管理口端口（只绑 127.0.0.1，局域网访问不到） |
+//!
+//! # 端口配置
+//!
+//! 业务口与管理口都可在管理页或 server.json 里改，优先级：
+//! **命令行位置参数 > `A11_ADDR` / `A11_MANAGE_PORT` > server.json > 内置默认**。
+//! 管理口永远绑 `127.0.0.1`，只有业务口可绑 `0.0.0.0` 对局域网开放；
+//! 两口端口不能相同，否则启动直接报错，避免回环口被业务口的通配绑定抢走。
 
 use std::fs;
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+/// 业务口默认监听地址：对局域网开放（HTTPS 由 rustls 在进程内终结）。
+pub(crate) const DEFAULT_ADDR: &str = "0.0.0.0:42024";
+/// 回环管理口默认端口：只绑 127.0.0.1。
+pub(crate) const DEFAULT_MANAGE_PORT: u16 = 42025;
+
+/// 合法监听地址：必须是 `host:port` 且端口 > 0。
+pub(crate) fn valid_addr(s: &str) -> bool {
+    s.parse::<SocketAddr>()
+        .map(|a| a.port() > 0)
+        .unwrap_or(false)
+}
+
+/// 取地址里的端口号。
+pub(crate) fn addr_port(s: &str) -> Option<u16> {
+    s.parse::<SocketAddr>().ok().map(|a| a.port())
+}
+
+/// 解析业务口监听地址：命令行 > 环境变量 > server.json > 默认。
+/// 非法值一律回落下一级，不让写错的配置把服务带崩（启动日志会打印实际值）。
+pub(crate) fn resolve_addr(cli: Option<&str>) -> String {
+    cli.filter(|s| valid_addr(s))
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var("A11_ADDR")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| valid_addr(s))
+        })
+        .or_else(|| {
+            ConfigFile::load()
+                .addr
+                .map(|s| s.trim().to_string())
+                .filter(|s| valid_addr(s))
+        })
+        .unwrap_or_else(|| DEFAULT_ADDR.to_string())
+}
+
+/// 解析管理口端口：环境变量 > server.json > 默认。
+pub(crate) fn resolve_manage_port() -> u16 {
+    std::env::var("A11_MANAGE_PORT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u16>().ok())
+        .filter(|p| *p > 0)
+        .or_else(|| ConfigFile::load().manage_port.filter(|p| *p > 0))
+        .unwrap_or(DEFAULT_MANAGE_PORT)
+}
 
 fn env_usize(name: &str, default: usize) -> usize {
     std::env::var(name)
@@ -46,6 +102,12 @@ fn env_usize(name: &str, default: usize) -> usize {
 /// 不如明确告知「TLS 请改 start.bat 后重启」。
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct ConfigFile {
+    /// 业务口监听地址（host:port），如 0.0.0.0:42024
+    #[serde(default)]
+    pub addr: Option<String>,
+    /// 回环管理口端口（只绑 127.0.0.1）
+    #[serde(default)]
+    pub manage_port: Option<u16>,
     #[serde(default)]
     pub session_hours: Option<usize>,
     #[serde(default)]
@@ -183,6 +245,8 @@ mod tests {
     #[test]
     fn config_file_roundtrip() {
         let c = ConfigFile {
+            addr: Some("0.0.0.0:43000".into()),
+            manage_port: Some(43001),
             session_hours: Some(8),
             login_max_fail: Some(7),
             pangu_login_max_fail: None,
@@ -193,6 +257,8 @@ mod tests {
         };
         let s = serde_json::to_string(&c).unwrap();
         let back: ConfigFile = serde_json::from_str(&s).unwrap();
+        assert_eq!(back.addr.as_deref(), Some("0.0.0.0:43000"));
+        assert_eq!(back.manage_port, Some(43001));
         assert_eq!(back.session_hours, Some(8));
         assert_eq!(back.login_max_fail, Some(7));
         assert_eq!(back.ip_login_max_fail, Some(33));
@@ -205,5 +271,18 @@ mod tests {
         let c: ConfigFile = serde_json::from_str("{}").unwrap();
         assert!(c.session_hours.is_none());
         assert!(c.allowed_origins.is_none());
+        assert!(c.addr.is_none());
+        assert!(c.manage_port.is_none());
+    }
+
+    #[test]
+    fn addr_validation() {
+        assert!(valid_addr("0.0.0.0:42024"));
+        assert!(valid_addr("127.0.0.1:42025"));
+        assert!(!valid_addr("0.0.0.0:0"));
+        assert!(!valid_addr("0.0.0.0"));
+        assert!(!valid_addr("bad:42024"));
+        assert_eq!(addr_port("0.0.0.0:43000"), Some(43000));
+        assert_eq!(addr_port("bad"), None);
     }
 }
