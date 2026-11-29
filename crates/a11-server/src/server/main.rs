@@ -57,15 +57,41 @@ use tokio::sync::watch;
 use a11::model::BeijingTimeId;
 
 use crate::db::open_db;
-use crate::manage::ManageState;
+use crate::manage::{ManageState, ShutdownAction};
 use crate::state::AppState;
 
-/// 等待关停信号：watch 初始为 false，管理口 send(true) 后返回。
-async fn wait_shutdown(mut rx: watch::Receiver<bool>) {
-    if *rx.borrow() {
+/// 等待关停信号：watch 初始为 Stop，管理口 send(Stop/Restart) 后返回。
+async fn wait_shutdown(mut rx: watch::Receiver<ShutdownAction>) {
+    if *rx.borrow() != ShutdownAction::Stop {
         return;
     }
     let _ = rx.changed().await;
+}
+
+/// 优雅重启：在旧进程的两个服务都退出、端口释放后，拉起一个新进程接管。
+///
+/// 新进程沿用本次启动的命令行参数（业务口地址）与环境变量（A11_DB / TLS / 端口等），
+/// 工作目录也一致；不继承管理会话（token 只在内存，重启自然失效，需重新登录）。
+/// Windows 上用 CREATE_NEW_CONSOLE 让新进程有独立控制台，避免父进程退出时把它一起收走。
+fn respawn_self() -> Result<()> {
+    use std::ffi::OsString;
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+
+    let exe = std::env::current_exe().context("取当前程序路径失败")?;
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mut cmd = Command::new(&exe);
+    cmd.args(&args);
+    cmd.creation_flags(CREATE_NEW_CONSOLE);
+    match cmd.spawn() {
+        Ok(child) => {
+            println!("[a11 服务端] 已拉起新进程（PID {}），本进程退出", child.id());
+            Ok(())
+        }
+        Err(e) => Err(anyhow::anyhow!("拉起新进程失败：{e}")),
+    }
 }
 
 #[tokio::main]
@@ -96,8 +122,10 @@ async fn main() -> Result<()> {
     };
     let state = AppState::new(conn, ids, cfg, audit);
 
-    // 关停信号：管理口发送，业务口与管理口各自监听并优雅退出。
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    // 关停信号：管理口发送 Stop/Restart，业务口与管理口各自监听并优雅退出。
+    // 另留一个 receiver 读最终动作，决定进程是直接退出还是拉起新进程。
+    let (shutdown_tx, shutdown_rx) = watch::channel(ShutdownAction::Stop);
+    let action_rx = shutdown_rx.clone();
 
     // 先取 TLS 配置（state 会移入 router）
     let (tls_on, tls_cert, tls_key) = (
@@ -178,6 +206,16 @@ async fn main() -> Result<()> {
         let _ = manage_task.await;
         result?;
     }
-    println!("[a11 服务端] 已优雅关停");
+    let action = *action_rx.borrow();
+    if action == ShutdownAction::Restart {
+        // 两个服务都已退出、端口已释放，此时拉起新进程接管。
+        if let Err(e) = respawn_self() {
+            eprintln!("[a11 服务端] 重启失败：{e}；请用 start.bat 手动启动");
+            return Err(e);
+        }
+        println!("[a11 服务端] 已交班给新进程");
+    } else {
+        println!("[a11 服务端] 已优雅关停");
+    }
     Ok(())
 }

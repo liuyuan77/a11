@@ -169,12 +169,13 @@
     <div class="card">
       <h2><span class="dot"></span>服务控制</h2>
       <div class="btn-row">
+        <button class="btn btn-primary" id="btn-restart">优雅重启服务</button>
         <button class="btn btn-danger" id="btn-shutdown">优雅关停服务</button>
         <button class="btn btn-ghost" id="btn-logout">退出管理口</button>
       </div>
       <div class="note">
-        <b>优雅关停</b>会先停止接收新请求，等在途请求与数据库写入收尾后再退出进程，
-        不会像强制结束进程那样损坏数据库。关停后本管理口也会一起退出，需用 start.bat 重新启动。
+        <b>优雅重启</b>会等在途请求与数据库写入收尾后退出，再由新进程沿用相同的端口、库路径与配置重新接管；
+        重启后管理会话失效，需重新登录。<b>优雅关停</b>则只退出进程，需用 start.bat 重新启动。两者都不会像强杀进程那样损坏数据库。
       </div>
     </div>
 
@@ -331,6 +332,26 @@ $('btn-shutdown').onclick = async () => {
     const d = await api('/api/shutdown', {method:'POST'});
     alert(d.message + '\n\n服务将稍后退出。');
   } catch (e) { alert('关停请求失败：' + e.message); }
+};
+
+$('btn-restart').onclick = async () => {
+  if (!confirm('确定要重启服务端吗？\n\n会在途请求收尾后退出并由新进程接管同一端口；\n重启后管理会话失效，需重新登录（约几秒钟）。')) return;
+  try {
+    const d = await api('/api/restart', {method:'POST'});
+    alert(d.message + '\n\n服务将稍后重启。');
+    // 轮询等待新进程接管：端口重新可访问后回到登录页。
+    let tries = 0;
+    const timer = setInterval(async () => {
+      if (++tries > 40) { clearInterval(timer); return; }
+      try {
+        const r = await fetch('/api/status', {credentials:'same-origin'});
+        if (r.status === 401 || r.ok) {
+          clearInterval(timer);
+          location.reload();
+        }
+      } catch (e) { /* 端口尚未起来，继续等 */ }
+    }, 1000);
+  } catch (e) { alert('重启请求失败：' + e.message); }
 };
 
 $('btn-logout').onclick = async () => {

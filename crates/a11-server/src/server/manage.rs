@@ -45,13 +45,21 @@ use crate::util::{to_wire, verify_password};
 /// 管理会话 cookie（与业务 `a11_sid` 完全隔离；本机回环，不加 Secure）。
 const MGMT_COOKIE: &str = "a11_mgmt";
 
+/// 关停动作：管理口发 Stop 或 Restart，main 在双服务优雅退出后据此决定是否拉起新进程。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum ShutdownAction {
+    #[default]
+    Stop,
+    Restart,
+}
+
 #[derive(Clone)]
 pub(crate) struct ManageState {
     pub(crate) app: AppState,
     /// 已签发的管理会话 token（单管理员：PANGU）；重启即失效，须重新登录。
     tokens: Arc<Mutex<HashSet<String>>>,
-    /// 关停信号：管理 handler 发 true，main 收后优雅关停。
-    shutdown_tx: watch::Sender<bool>,
+    /// 关停信号：管理 handler 发 Stop/Restart，main 收后优雅关停（重启时再拉起新进程）。
+    shutdown_tx: watch::Sender<ShutdownAction>,
     /// 进程启动时刻（展示运行时长）。
     started: Arc<Instant>,
     /// 业务口监听地址（展示用）。
@@ -64,7 +72,7 @@ impl ManageState {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         app: AppState,
-        shutdown_tx: watch::Sender<bool>,
+        shutdown_tx: watch::Sender<ShutdownAction>,
         started: Instant,
         listen: String,
         manage_listen: String,
@@ -102,6 +110,7 @@ pub(crate) fn build_router(state: ManageState) -> Router {
         .route("/api/status", get(status))
         .route("/api/config", post(save_config))
         .route("/api/shutdown", post(shutdown_now))
+        .route("/api/restart", post(restart_now))
         .route("/api/identity/overview", get(identity_overview))
         .route("/api/identity/table", get(identity_table))
         .route("/api/identity/audit", get(identity_audit))
@@ -334,21 +343,39 @@ async fn save_config(
     }))
 }
 
-/// 优雅关停：先回确认，再通知 main（延迟 200ms 让响应发出，宽限 5s 等在途请求收尾）。
+/// 优雅关停：先回确认，再通知 main（延迟 200ms 让响应发出，宽限 8s 等在途请求收尾）。
 async fn shutdown_now(State(st): State<ManageState>, headers: HeaderMap) -> Response {
-    if !st.authed(&headers) {
+    signal_stop(&st, &headers, ShutdownAction::Stop, "mgmt_shutdown", "通过管理口发起优雅关停")
+}
+
+/// 优雅重启：与关停同样的收尾流程，但通知 main 在退出后重新拉起自身进程。
+/// 新进程继承命令行参数与环境变量，端口短暂释放后重新绑定；管理会话重启即失效需重新登录。
+async fn restart_now(State(st): State<ManageState>, headers: HeaderMap) -> Response {
+    signal_stop(&st, &headers, ShutdownAction::Restart, "mgmt_restart", "通过管理口发起优雅重启")
+}
+
+fn signal_stop(
+    st: &ManageState,
+    headers: &HeaderMap,
+    action: ShutdownAction,
+    audit_event: &str,
+    audit_detail: &str,
+) -> Response {
+    if !st.authed(headers) {
         return json_err(StatusCode::UNAUTHORIZED, "未登录管理口");
     }
-    st.app.audit("mgmt_shutdown", "0", "通过管理口发起优雅关停");
+    st.app.audit(audit_event, "0", audit_detail);
     let tx = st.shutdown_tx.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let _ = tx.send(true);
+        let _ = tx.send(action);
     });
-    json_ok(json!({
-        "ok": true,
-        "message": "正在优雅关停：停止接收新请求，等在途请求与数据库写入收尾后退出。",
-    }))
+    let message = if action == ShutdownAction::Restart {
+        "正在优雅重启：等在途请求与数据库写入收尾后退出，并由新进程重新接管端口。"
+    } else {
+        "正在优雅关停：停止接收新请求，等在途请求与数据库写入收尾后退出。"
+    };
+    json_ok(json!({ "ok": true, "message": message }))
 }
 
 // ============================================================
