@@ -29,6 +29,7 @@ use rfd::FileDialog;
 
 use a11::model::BeijingTimeId;
 use a11::roster::{parse_roster, write_users, ImportSkipped, RosterUser};
+use a11_terminal::{list_terminals, seed_local_terminal, LocalTerminal, TerminalBrief};
 
 fn main() -> eframe::Result {
     // 无界面建库模式：pangu.exe --init <身份库路径> [--roster <花名册.xlsx>]
@@ -36,6 +37,13 @@ fn main() -> eframe::Result {
     if args.first().map(String::as_str) == Some("--init") {
         if let Err(e) = cli_init(&args[1..]) {
             eprintln!("[pangu] 建库失败：{e:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("--device") {
+        if let Err(e) = cli_device(&args[1..]) {
+            eprintln!("[pangu] 设备补录/查看失败：{e:#}");
             std::process::exit(1);
         }
         return Ok(());
@@ -90,6 +98,33 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
                 Err(e) => eprintln!("[pangu] 对照表导出失败：{e:#}"),
             }
         }
+    }
+    Ok(())
+}
+
+/// 无界面设备补录/查看：`pangu.exe --device <身份库路径>`。
+/// 对已有库也生效（刷新核对字段、锚点变化标记待核实），并打印设备台账。
+fn cli_device(args: &[String]) -> anyhow::Result<()> {
+    let db_path = args
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("用法：pangu.exe --device <身份库路径>"))?;
+    anyhow::ensure!(
+        std::path::Path::new(db_path).exists(),
+        "身份库不存在：{db_path}"
+    );
+    let mut ids = BeijingTimeId::new(0);
+    let conn = a11::rusqlite::Connection::open(db_path).context("打开身份库失败")?;
+    match seed_local_terminal(&conn, &mut ids, "pangu-cli-device")? {
+        Some(msg) => println!("[pangu] {msg}"),
+        None => println!("[pangu] 本机设备未补录（MachineGuid 缺失）"),
+    }
+    let rows = list_terminals(&conn)?;
+    println!("[pangu] 设备台账共 {} 条：", rows.len());
+    for t in rows {
+        println!(
+            "  {} | {} | {} | {} | review={} | first_seen={}",
+            t.id, t.machine_guid, t.brand_model, t.status, t.review, t.first_seen
+        );
     }
     Ok(())
 }
@@ -199,13 +234,56 @@ struct PanguApp {
     logs: Vec<String>,
     /// 导入结果 (写入数, 落选数, 对照表路径)
     done: Option<(usize, usize, Option<String>)>,
+    /// 本机采集到的设备指纹（启动即取，界面可查）
+    local: LocalTerminal,
+    /// 目标库里的设备台账（只读展示）
+    devices: Vec<TerminalBrief>,
+    /// 设备补录/刷新提示
+    device_msg: Option<String>,
 }
 
 impl PanguApp {
     fn new() -> Self {
         Self {
             db_path: "a11_identity.db".to_string(),
+            local: a11_terminal::collect(),
             ..Default::default()
+        }
+    }
+
+    /// 读取目标库设备台账；`do_seed=true` 时先把本机补录/刷新进去。
+    fn refresh_devices(&mut self, do_seed: bool) {
+        let path = self.db_path.trim().to_string();
+        if path.is_empty() || !std::path::Path::new(&path).exists() {
+            self.devices.clear();
+            self.device_msg = Some("数据库不存在：先开天或选择已有库".to_string());
+            return;
+        }
+        let conn = match a11::rusqlite::Connection::open(&path) {
+            Ok(c) => c,
+            Err(e) => {
+                self.devices.clear();
+                self.device_msg = Some(format!("打开库失败：{e}"));
+                return;
+            }
+        };
+        if do_seed {
+            let mut ids = BeijingTimeId::new(0);
+            match seed_local_terminal(&conn, &mut ids, "pangu-gui") {
+                Ok(Some(msg)) => self.log(format!("[设备] {msg}")),
+                Ok(None) => self.log("[设备] 本机设备未补录（MachineGuid 缺失）"),
+                Err(e) => self.log(format!("[设备] 补录/刷新失败：{e:#}")),
+            }
+        }
+        match list_terminals(&conn) {
+            Ok(rows) => {
+                self.device_msg = Some(format!("台账 {} 条（刷新时间以库内为准）", rows.len()));
+                self.devices = rows;
+            }
+            Err(e) => {
+                self.devices.clear();
+                self.device_msg = Some(format!("读取设备台账失败：{e}"));
+            }
         }
     }
 
@@ -256,6 +334,7 @@ impl PanguApp {
         {
             self.db_path = path.display().to_string();
             self.confirm_overwrite = false;
+            self.refresh_devices(false);
         }
     }
 
@@ -337,6 +416,7 @@ impl PanguApp {
         }
         if finished {
             self.busy = false;
+            self.refresh_devices(false);
         } else {
             self.rx = Some(rx);
         }
@@ -356,7 +436,7 @@ impl eframe::App for PanguApp {
             ui.horizontal(|ui| {
                 ui.heading("pangu · a11 数据库初始化");
                 ui.separator();
-                ui.label("选花名册 → 预览 → 选库位置 → 开天");
+                ui.label("选花名册 → 预览 → 选库位置 → 开天 → 本机设备刷新");
             });
             ui.add_space(6.0);
         });
@@ -413,6 +493,46 @@ impl eframe::App for PanguApp {
                     }
                 });
             }
+            ui.add_space(10.0);
+            ui.separator();
+            ui.collapsing("本机设备采集（与服务端共用规则）", |ui| {
+                egui::Grid::new("local_dev_grid").striped(true).show(ui, |ui| {
+                    let d = &self.local;
+                    ui.label("MachineGuid"); ui.label(&d.machine_guid); ui.end_row();
+                    ui.label("System UUID"); ui.label(&d.system_uuid); ui.end_row();
+                    ui.label("设备SN"); ui.label(&d.terminal_sn); ui.end_row();
+                    ui.label("CPU"); ui.label(&d.cpu); ui.end_row();
+                    ui.label("MAC 集"); ui.label(&d.mac_set); ui.end_row();
+                    ui.label("硬盘序列号"); ui.label(&d.disk_serial_set); ui.end_row();
+                    ui.label("品牌型号"); ui.label(&d.brand_model); ui.end_row();
+                    ui.label("形态"); ui.label(&d.terminal_kind); ui.end_row();
+                    ui.label("内存"); ui.label(&d.memory); ui.end_row();
+                    ui.label("显卡"); ui.label(&d.gpu); ui.end_row();
+                    ui.label("硬盘容量"); ui.label(&d.disk_capacity); ui.end_row();
+                    ui.label("操作系统"); ui.label(&d.os_version); ui.end_row();
+                    ui.label("安装时间"); ui.label(&d.os_install_time); ui.end_row();
+                    ui.label("显示器(仅统计)"); ui.label(&d.monitors); ui.end_row();
+                });
+            });
+            ui.collapsing(format!("库内设备台账（{} 条）", self.devices.len()), |ui| {
+                if self.devices.is_empty() {
+                    ui.label(egui::RichText::new("库内暂无设备记录").weak());
+                } else {
+                    egui::Grid::new("devices_grid").striped(true).show(ui, |ui| {
+                        ui.strong("工号/ID"); ui.strong("MachineGuid"); ui.strong("品牌型号");
+                        ui.strong("状态"); ui.strong("待核实"); ui.strong("首见"); ui.end_row();
+                        for t in &self.devices {
+                            ui.label(t.id.to_string());
+                            ui.label(&t.machine_guid);
+                            ui.label(&t.brand_model);
+                            ui.label(&t.status);
+                            ui.label(if t.review { "是" } else { "否" });
+                            ui.label(&t.first_seen);
+                            ui.end_row();
+                        }
+                    });
+                }
+            });
         });
 
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -464,6 +584,26 @@ impl eframe::App for PanguApp {
                 if !self.can_create() && !self.busy && self.users.is_empty() {
                     ui.label(egui::RichText::new("（先选花名册）").weak());
                 }
+            });
+            ui.add_space(10.0);
+            // 第 4 步：设备（独立于开天，已有库也能补录 / 刷新）
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label("④ 本机设备：");
+                    if ui.add_enabled(!self.busy, egui::Button::new("刷新/更新本机设备")).clicked() {
+                        self.refresh_devices(true);
+                    }
+                    if let Some(msg) = &self.device_msg {
+                        ui.label(msg);
+                    }
+                });
+                ui.label(format!(
+                    "本机 MachineGuid：{}",
+                    if self.local.machine_guid.is_empty() { "未采集到" } else { &self.local.machine_guid }
+                ));
+                ui.label(
+                    "同 GUID 刷新核对字段；锚点变化只标待核实、不覆盖旧值；MachineGuid 变了按同机沿用记录；新机器才建档。",
+                );
             });
             if let Some((created, skipped, csv)) = self.done.clone() {
                 ui.add_space(8.0);

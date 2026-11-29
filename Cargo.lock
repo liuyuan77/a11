@@ -43,6 +43,7 @@ dependencies = [
  "a11-core",
  "anyhow",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

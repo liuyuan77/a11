@@ -80,6 +80,7 @@ cargo build --bin server --bin pangu
 
 # 第一步：用盘古工具建身份库（GUI 选花名册预览后「开天」，或 CLI 只建库）
 pangu.exe --init a11_identity.db             # 可选 --roster 花名册.xlsx
+pangu.exe --device a11_identity.db           # 已有库：补录/刷新本机设备并打印台账
 
 # 第二步：启动服务端（只打开既有库，库不存在会报错退出）
 set A11_TLS=1

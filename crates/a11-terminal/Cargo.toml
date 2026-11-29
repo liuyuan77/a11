@@ -10,3 +10,4 @@ description = "a11 设备采集共享库：本机资产指纹采集、规范化�
 a11-core.workspace = true
 anyhow.workspace = true
 serde.workspace = true
+serde_json.workspace = true

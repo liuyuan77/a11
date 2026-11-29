@@ -159,31 +159,182 @@ impl LocalTerminal {
     }
 }
 
-/// 把本机这一台补入 `terminals`；已存在同 MachineGuid 则幂等跳过。
-/// `source` 只写进审计（如 `pangu` / `asset`），便于追溯是谁补录的。
+/// 台账里的设备摘要（盘古界面展示用；不做管理，认定改动仍由 IT 手工处置）。
+#[derive(Debug, Clone)]
+pub struct TerminalBrief {
+    pub id: i64,
+    pub machine_guid: String,
+    pub brand_model: String,
+    pub status: String,
+    pub review: bool,
+    pub first_seen: String,
+    pub last_hello: String,
+}
+
+/// 读出现有设备台账（只读，不建表、不改数据）。
+pub fn list_terminals(conn: &Connection) -> Result<Vec<TerminalBrief>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, machine_guid, brand_model, status, review, first_seen, last_hello \
+         FROM terminals ORDER BY id DESC",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(TerminalBrief {
+                id: r.get(0)?,
+                machine_guid: r.get(1)?,
+                brand_model: r.get(2)?,
+                status: r.get(3)?,
+                review: r.get::<_, i64>(4)? != 0,
+                first_seen: r.get(5)?,
+                last_hello: r.get(6)?,
+            })
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// 往 `terminals.audit` 追加事件（JSON 数组，保留最近 50 条），与服务端握手保持一致。
+fn push_audit(existing: &str, event: serde_json::Value) -> String {
+    let mut list: Vec<serde_json::Value> = serde_json::from_str(existing).unwrap_or_default();
+    list.push(event);
+    if list.len() > 50 {
+        list = list.split_off(list.len() - 50);
+    }
+    serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// 把本机这一台补入或刷新到 `terminals`，返回一句可直接展示的结果。
+/// `source` 只写进审计（如 `pangu` / `pangu-cli-device`），便于追溯是谁补录的。
+///
+/// 规则与服务端 `terminal_hello` 一致、异常不自动断权：
+/// - 同 MachineGuid：刷新核对字段与显示器；主锚点变化只置 `review=1` 并记审计，
+///   **不覆盖旧锚点**（留给 IT 实地核实）；没有变化则只更新刷新时间。
+/// - MachineGuid 变了但其它锚点吻合（重装）：沿用原记录、更新 GUID 与锚点、
+///   置 `review=1`，权限不衰减，不新建重复设备。
+/// - 全新机器：新建 `confirmed` 记录。
 pub fn seed_local_terminal(
     conn: &Connection,
     ids: &mut BeijingTimeId,
     source: &str,
 ) -> Result<Option<String>> {
-    let d = collect();
+    seed_local_terminal_with(conn, ids, source, &collect())
+}
+
+/// 可注入指纹的补录/刷新实现（`seed_local_terminal` 的包壳，便于单测）。
+pub fn seed_local_terminal_with(
+    conn: &Connection,
+    ids: &mut BeijingTimeId,
+    source: &str,
+    d: &LocalTerminal,
+) -> Result<Option<String>> {
     if d.machine_guid.trim().is_empty() {
         return Ok(None);
     }
     let a = d.anchors();
-    let exists: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM terminals WHERE machine_guid=?1",
-        params![a.machine_guid],
-        |r| r.get(0),
-    )?;
-    if exists > 0 {
-        return Ok(None);
-    }
-
-    let id = ids.next_id(IdKind::Terminal).as_i64();
     let at = a11::util::now();
     let by = source.replace(['"', '\\'], "");
-    let audit = format!("[{{\"type\":\"seed_local\",\"at\":\"{at}\",\"by\":\"{by}\"}}]");
+    let check = (
+        d.brand_model.trim(),
+        d.terminal_kind.trim(),
+        d.memory.trim(),
+        d.gpu.trim(),
+        d.disk_capacity.trim(),
+        d.os_version.trim(),
+        d.os_install_time.trim(),
+        d.monitors.trim(),
+    );
+
+    // ---- 路径一：MachineGuid 命中 → 刷新核对字段，锚点变化只标记待核实 ----
+    let hit: Option<(i64, String, String, String, String, String, i64, String)> = conn
+        .query_row(
+            "SELECT id, system_uuid, terminal_sn, cpu, mac_set, disk_serial_set, review, audit \
+             FROM terminals WHERE machine_guid=?1",
+            params![a.machine_guid],
+            |r| {
+                Ok((
+                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?,
+                    r.get(6)?, r.get(7)?,
+                ))
+            },
+        )
+        .ok();
+
+    if let Some((tid, old_uuid, old_sn, old_cpu, old_macs, old_disks, review, old_audit)) = hit {
+        let stored = a11::terminal::Anchors::new("", &old_uuid, &old_sn, &old_cpu, &old_macs, &old_disks);
+        let changes = a11::terminal::anchor_changes(&stored, &a);
+        let new_review = if changes.is_empty() { review } else { 1 };
+        let event = if changes.is_empty() {
+            serde_json::json!({"type":"seed_refresh","at":at,"by":by})
+        } else {
+            serde_json::json!({
+                "type": "seed_anchor_change", "at": at, "by": by, "changes": changes,
+                "old": {"system_uuid":old_uuid,"terminal_sn":old_sn,"cpu":old_cpu,
+                        "mac_set":old_macs,"disk_serial_set":old_disks},
+                "new": {"system_uuid":a.system_uuid,"terminal_sn":a.terminal_sn,"cpu":a.cpu,
+                        "mac_set":a.mac_set,"disk_serial_set":a.disk_serial_set}
+            })
+        };
+        conn.execute(
+            "UPDATE terminals SET brand_model=?1, terminal_kind=?2, memory=?3, gpu=?4, \
+             disk_capacity=?5, os_version=?6, os_install_time=?7, monitors=?8, \
+             review=?9, last_hello=?10, audit=?11 WHERE id=?12",
+            params![
+                check.0, check.1, check.2, check.3, check.4, check.5, check.6, check.7,
+                new_review, at, push_audit(&old_audit, event), tid,
+            ],
+        )?;
+        return Ok(Some(if changes.is_empty() {
+            format!("本机设备已刷新（无锚点变化，来源={by}）：{}", a.machine_guid)
+        } else {
+            format!(
+                "本机设备已更新：锚点变化 {:?}，已标记待核实（权限不变，来源={by}）",
+                changes
+            )
+        }));
+    }
+
+    // ---- 路径二：MachineGuid 不中但锚点吻合 = 同机重装，沿用记录 ----
+    let mut stmt = conn.prepare(
+        "SELECT id, machine_guid, system_uuid, terminal_sn, cpu, mac_set, disk_serial_set, audit \
+         FROM terminals WHERE status<>'builtin'",
+    )?;
+    let candidates: Vec<(i64, String, String, String, String, String, String, String)> = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(stmt);
+    for (tid, old_guid, old_uuid, old_sn, old_cpu, old_macs, old_disks, old_audit) in candidates {
+        let stored = a11::terminal::Anchors::new("", &old_uuid, &old_sn, &old_cpu, &old_macs, &old_disks);
+        if !a11::terminal::anchors_likely_same(&stored, &a) {
+            continue;
+        }
+        let event = serde_json::json!({
+            "type": "seed_machine_guid_changed", "at": at, "by": by,
+            "old_guid": old_guid, "new_guid": a.machine_guid,
+        });
+        conn.execute(
+            "UPDATE terminals SET machine_guid=?1, system_uuid=?2, terminal_sn=?3, cpu=?4, \
+             mac_set=?5, disk_serial_set=?6, brand_model=?7, terminal_kind=?8, memory=?9, \
+             gpu=?10, disk_capacity=?11, os_version=?12, os_install_time=?13, monitors=?14, \
+             review=1, last_hello=?15, audit=?16 WHERE id=?17",
+            params![
+                a.machine_guid, a.system_uuid, a.terminal_sn, a.cpu, a.mac_set, a.disk_serial_set,
+                check.0, check.1, check.2, check.3, check.4, check.5, check.6, check.7,
+                at, push_audit(&old_audit, event), tid,
+            ],
+        )?;
+        return Ok(Some(format!(
+            "本机设备已更新（MachineGuid 变化，按同机沿用原记录，待核实，来源={by}）：{old_guid} → {}",
+            a.machine_guid
+        )));
+    }
+
+    // ---- 路径三：全新设备，建 confirmed 记录 ----
+    let id = ids.next_id(IdKind::Terminal).as_i64();
+    let audit = serde_json::json!({"type":"seed_local","at":at,"by":by}).to_string();
     conn.execute(
         "INSERT INTO terminals \
          (id, machine_guid, system_uuid, terminal_sn, cpu, mac_set, disk_serial_set, \
@@ -198,14 +349,14 @@ pub fn seed_local_terminal(
             a.cpu,
             a.mac_set,
             a.disk_serial_set,
-            d.brand_model.trim(),
-            d.terminal_kind.trim(),
-            d.memory.trim(),
-            d.gpu.trim(),
-            d.disk_capacity.trim(),
-            d.os_version.trim(),
-            d.os_install_time.trim(),
-            d.monitors.trim(),
+            check.0,
+            check.1,
+            check.2,
+            check.3,
+            check.4,
+            check.5,
+            check.6,
+            check.7,
             a11::terminal::STATUS_CONFIRMED,
             0,
             at,
@@ -213,7 +364,7 @@ pub fn seed_local_terminal(
             audit,
         ],
     )?;
-    Ok(Some(format!("本机设备已补录（confirmed，来源={by}）：{}", d.machine_guid)))
+    Ok(Some(format!("本机设备已补录（confirmed，来源={by}）：{}", a.machine_guid)))
 }
 
 #[cfg(test)]
@@ -266,5 +417,117 @@ mod tests {
         let a = d.anchors();
         assert_eq!(a.machine_guid, d.machine_guid.to_lowercase());
         assert_eq!(a.system_uuid, d.system_uuid.to_lowercase());
+    }
+
+    fn test_conn() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE terminals (\
+             id INTEGER PRIMARY KEY, machine_guid TEXT, system_uuid TEXT, terminal_sn TEXT, \
+             cpu TEXT, mac_set TEXT, disk_serial_set TEXT, brand_model TEXT, terminal_kind TEXT, \
+             memory TEXT, gpu TEXT, disk_capacity TEXT, os_version TEXT, os_install_time TEXT, \
+             monitors TEXT, status TEXT, review INTEGER, first_seen TEXT, last_hello TEXT, audit TEXT)",
+        )
+        .unwrap();
+        c
+    }
+
+    fn dev(guid: &str, uuid: &str, sn: &str, cpu: &str) -> LocalTerminal {
+        LocalTerminal {
+            machine_guid: guid.into(),
+            system_uuid: uuid.into(),
+            terminal_sn: sn.into(),
+            cpu: cpu.into(),
+            brand_model: "ACME Box".into(),
+            memory: "16GB".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn seed_then_refresh_updates_check_fields_without_duplicate() {
+        let c = test_conn();
+        let mut ids = BeijingTimeId::new(0);
+        let d = dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "cpu-1");
+        assert!(seed_local_terminal_with(&c, &mut ids, "test", &d)
+            .unwrap()
+            .is_some());
+        let mut d2 = d.clone();
+        d2.memory = "32GB".into();
+        let msg = seed_local_terminal_with(&c, &mut ids, "test", &d2)
+            .unwrap()
+            .unwrap();
+        assert!(msg.contains("刷新"), "{msg}");
+        let n: i64 = c.query_row("SELECT COUNT(*) FROM terminals", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        let (mem, review, audit): (String, i64, String) = c
+            .query_row("SELECT memory, review, audit FROM terminals", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(mem, "32GB");
+        assert_eq!(review, 0);
+        assert!(audit.contains("seed_refresh"), "{audit}");
+    }
+
+    #[test]
+    fn anchor_change_marks_review_and_keeps_old_anchor() {
+        let c = test_conn();
+        let mut ids = BeijingTimeId::new(0);
+        let d = dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "cpu-1");
+        seed_local_terminal_with(&c, &mut ids, "test", &d).unwrap();
+        let mut d2 = d.clone();
+        d2.cpu = "cpu-CHANGED".into();
+        let msg = seed_local_terminal_with(&c, &mut ids, "test", &d2)
+            .unwrap()
+            .unwrap();
+        assert!(msg.contains("待核实"), "{msg}");
+        let (cpu, review, audit): (String, i64, String) = c
+            .query_row("SELECT cpu, review, audit FROM terminals", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(cpu, "cpu-1", "锚点变化不覆盖旧值");
+        assert_eq!(review, 1);
+        assert!(audit.contains("seed_anchor_change"), "{audit}");
+    }
+
+    #[test]
+    fn changed_guid_same_machine_reuses_row() {
+        let c = test_conn();
+        let mut ids = BeijingTimeId::new(0);
+        let d = dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "cpu-1");
+        seed_local_terminal_with(&c, &mut ids, "test", &d).unwrap();
+        let d2 = dev("22222222-2222-2222-2222-222222222222", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "cpu-1");
+        let msg = seed_local_terminal_with(&c, &mut ids, "test", &d2)
+            .unwrap()
+            .unwrap();
+        assert!(msg.contains("MachineGuid 变化"), "{msg}");
+        let (n, guid, review): (i64, String, i64) = c
+            .query_row(
+                "SELECT COUNT(*), MAX(machine_guid), MAX(review) FROM terminals",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(guid, "22222222-2222-2222-2222-222222222222");
+        assert_eq!(review, 1);
+    }
+
+    #[test]
+    fn different_machine_inserts_new_row() {
+        let c = test_conn();
+        let mut ids = BeijingTimeId::new(0);
+        seed_local_terminal_with(&c, &mut ids, "test", &dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "cpu-1")).unwrap();
+        let msg = seed_local_terminal_with(&c, &mut ids, "test", &dev("33333333-3333-3333-3333-333333333333", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "sn-3", "cpu-3"))
+            .unwrap()
+            .unwrap();
+        assert!(msg.contains("补录"), "{msg}");
+        let n: i64 = c.query_row("SELECT COUNT(*) FROM terminals", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 2);
+        let rows = list_terminals(&c).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.status == "confirmed" && !r.review));
     }
 }
