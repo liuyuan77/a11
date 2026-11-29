@@ -36,6 +36,8 @@ pub struct LocalTerminal {
     /// 逗号分隔的硬盘序列号集
     pub disk_serial_set: String,
     pub brand_model: String,
+    /// 设备形态（中文：笔记本 / 台式机 / 一体机 / 服务器；未知留空）。
+    /// 由机箱类型 SMBIOS ChassisTypes 判定，见 `kind_from_chassis`。
     pub terminal_kind: String,
     pub memory: String,
     pub gpu: String,
@@ -58,7 +60,7 @@ fn parse_kv(text: &str, d: &mut LocalTerminal) {
             "macs" => d.mac_set = v.to_string(),
             "disks" => d.disk_serial_set = v.to_string(),
             "brand" => d.brand_model = v.to_string(),
-            "kind" => d.terminal_kind = v.to_string(),
+            "chassis" => d.terminal_kind = kind_from_chassis(v),
             "memory" => d.memory = v.to_string(),
             "gpu" => d.gpu = v.to_string(),
             "capacity" => d.disk_capacity = v.to_string(),
@@ -68,6 +70,24 @@ fn parse_kv(text: &str, d: &mut LocalTerminal) {
             _ => {}
         }
     }
+}
+
+/// 机箱类型（SMBIOS ChassisTypes / `Win32_SystemEnclosure.ChassisTypes`）→ 中文设备形态。
+/// 取不到或未知返回空串，交由 best-effort 缺项处理。
+/// 映射按 DMTF SMBIOS 规范：笔记本含便携/平板/可翻转，台式机含塔式/迷你/一体以外机箱，
+/// 服务器含各类机架/刀片/扩展机箱；一体机单独成类。
+fn kind_from_chassis(raw: &str) -> String {
+    let Ok(code) = raw.trim().parse::<i32>() else {
+        return String::new();
+    };
+    let kind = match code {
+        8 | 9 | 10 | 14 | 30 | 31 | 32 => "笔记本", // Portable/Laptop/Notebook/Sub-Notebook/Tablet/Convertible/Detachable
+        13 => "一体机",                              // All-in-One
+        3 | 4 | 5 | 6 | 7 | 15 | 16 | 24 => "台式机", // Desktop/Low Profile/Pizza Box/Mini Tower/Tower/Space-saving/Lunch Box/Sealed-case
+        17..=23 | 25..=29 | 33..=36 => "服务器",     // Server/rack/blade/expansion chassis
+        _ => "",
+    };
+    kind.to_string()
 }
 
 /// Windows 采集：单条 PowerShell 取全部字段，不引入 WMI / 注册表 crate。
@@ -86,7 +106,7 @@ $disks = (Get-PhysicalDisk | ForEach-Object { $_.SerialNumber }) -join ','
 $gpu = (Get-CimInstance Win32_VideoController | Select-Object -First 1).Name
 $os = Get-CimInstance Win32_OperatingSystem
 $mons = (Get-CimInstance Win32_DesktopMonitor | ForEach-Object { $_.Name }) -join ','
-switch ([int]$cs.PCSystemType) { 1 { $kind = 'desktop' } 2 { $kind = 'laptop' } default { $kind = 'other' } }
+$chassis = @((Get-CimInstance Win32_SystemEnclosure | Select-Object -First 1).ChassisTypes)[0]
 $mem = if ($cs.TotalPhysicalMemory) { '{0}GB' -f [math]::Round($cs.TotalPhysicalMemory / 1GB) } else { '' }
 $capSum = (Get-PhysicalDisk | Measure-Object -Property Size -Sum).Sum
 $cap = if ($capSum) { '{0}GB' -f [math]::Round($capSum / 1GB) } else { '' }
@@ -97,7 +117,7 @@ Write-Output "cpu=$($c.ProcessorId)"
 Write-Output "macs=$macs"
 Write-Output "disks=$disks"
 Write-Output "brand=$($cs.Manufacturer) $($cs.Model)"
-Write-Output "kind=$kind"
+Write-Output "chassis=$chassis"
 Write-Output "memory=$mem"
 Write-Output "gpu=$gpu"
 Write-Output "capacity=$cap"
@@ -416,6 +436,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn kind_from_chassis_maps_smbios_codes() {
+        // 笔记本：便携 / 笔记本 / 平板 / 可翻转 / 可拆卸
+        for code in [8, 9, 10, 14, 30, 31, 32] {
+            assert_eq!(kind_from_chassis(&code.to_string()), "笔记本", "code={code}");
+        }
+        // 一体机
+        assert_eq!(kind_from_chassis("13"), "一体机");
+        // 台式机：桌面 / 矮式 / pizza box / 迷你塔 / 塔式 / 节省空间 / lunch box / 密封机箱
+        for code in [3, 4, 5, 6, 7, 15, 16, 24] {
+            assert_eq!(kind_from_chassis(&code.to_string()), "台式机", "code={code}");
+        }
+        // 服务器
+        for code in [17, 18, 19, 20, 21, 22, 23, 25, 26, 27, 28, 29, 33, 34, 35, 36] {
+            assert_eq!(kind_from_chassis(&code.to_string()), "服务器", "code={code}");
+        }
+        // 未知 / 非法 / 空 → 留空
+        for raw in ["", "1", "2", "11", "12", "0", "-1", "abc", " 13 "] {
+            let got = kind_from_chassis(raw);
+            if raw.trim() == "13" {
+                assert_eq!(got, "一体机", "raw={raw}");
+            } else {
+                assert!(got.is_empty(), "raw={raw} got={got}");
+            }
+        }
+    }
+
+    #[test]
     fn parse_kv_ignores_unknown_and_blank_lines() {
         let mut d = LocalTerminal::default();
         parse_kv(
@@ -426,6 +473,17 @@ mod tests {
         assert_eq!(d.mac_set, "AA-BB, CC-DD");
         assert_eq!(d.cpu, "i7");
         assert!(d.gpu.is_empty());
+    }
+
+    #[test]
+    fn parse_kv_chassis_becomes_chinese_kind() {
+        let mut d = LocalTerminal::default();
+        parse_kv("chassis=13\n", &mut d);
+        assert_eq!(d.terminal_kind, "一体机");
+        parse_kv("chassis=10\n", &mut d);
+        assert_eq!(d.terminal_kind, "笔记本");
+        parse_kv("chassis=\n", &mut d);
+        assert!(d.terminal_kind.is_empty());
     }
 
     #[test]
