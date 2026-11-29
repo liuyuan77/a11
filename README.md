@@ -230,7 +230,7 @@ HTTP 层基于 **Axum 0.8**（`axum-server 0.7` 提供进程内 rustls，`tower-
 
 - **自有基元排它**：`Id<OFFSET_MS>` 为 i64 位编码（14 位 kind + 48 位时间），负数表示删除；`DateTime<OFFSET_MS>` 以 2000-03-01 本地零点为基准；`Rgba8` / `SignalStatus` / `Marked<T>` 提供颜色与信号状态。
 - **时区泛型**：`BeijingId` / `BeijingDateTime` / `BeijingTimeRange` 等别名走 `Timezone::BEIJING` 常量；`Duration` 为精确毫秒，`Period` 为粗略年月。
-- **时间库独立成 `const-time`**：纯时间类型（`DateTime` / `Duration` / `Period` / `TimeRange` / `Timezone` 及浮点、字符串扩展，79 项测试）已提取为零第三方依赖、全 `const` 的独立 crate（`crates/const-time`，已备发布至 crates.io，包名 `const-time`）；`a11::time` / `a11::model::*` 一律重导出，内核引用零改动。`TimeId` 因依赖 serde 与 Id/IdKind 仍留在 `id` 模块。
+- **时间库独立成 `const-time`**：纯时间类型（`DateTime` / `Duration` / `Period` / `TimeRange` / `Timezone` 及浮点、字符串扩展，79 项测试）已提取为零第三方依赖、全 `const` 的独立 crate，已发布至 crates.io（<https://crates.io/crates/const-time>，v0.1.0）；源码独立存放于 `E:\source\const-time`，本仓库通过 `const-time = "0.1.0"` 从 crates.io 引用（不再含本地 path 依赖）。`a11::time` / `a11::model::*` 一律重导出，内核引用零改动。`TimeId` 因依赖 serde 与 Id/IdKind 仍留在 `id` 模块。
 - **主体与关系**：`User` / `Group` / `Terminal`，`Relation` + `RelationSet` 支持多父 DAG（祖先、后代、到根路径、防环）。
 - **资源数据化**：`ResourceKind` 是数据记录而非 Rust enum，`Resource` 的 payload 为 `Vec<u8>`。
 - **区间块同步**：`Block[id,end)` + `Changes(RawChange)`，无显式 ChangeOp，操作由资源 id 符号与块起点比较推断。
