@@ -2,12 +2,15 @@
 """a11 服务端端到端测试（HTTP 版）。
 
 用法：
-  1. 先启动服务端：cargo run --bin server
+  1. 先用盘古建库（身份库只能由盘古创建）：
+     cargo build --bin server --bin pangu
+     cargo run --bin pangu -- --init <临时目录>/a11_identity.db
+     A11_DB=<临时目录>/a11_identity.db cargo run --bin server
   2. 再运行：python tests/e2e.py
 
-服务端为纯 HTTP：静态网页 + /api/cmd（命令）+ /api/events（事件轮询），
+服务端为 HTTP(S)：静态网页 + /api/cmd（命令）+ /api/events（事件轮询），
 本测试用 urllib + Cookie 模拟浏览器会话，覆盖：
-单人录入、登录、角色权限、私聊复用、群聊、消息收发、离线缓存补发、
+单人录入、登录、全员权限、私聊复用、群聊、消息收发、离线缓存补发、
 历史分页、增量 Block 同步、静态网页服务。
 """
 import http.cookiejar

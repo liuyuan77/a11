@@ -2,7 +2,7 @@
 """e2e：单人信息录入（网页端无 Excel 导入，一人一人新建，检查严密）。
 
 独立临时库 + 独立端口起 server.exe，覆盖：
-  1. PANGU 首登强制改密；
+  1. 盘古 CLI 建库 + PANGU 首登（已无强制改密，主动改密验证命令可用）；
   2. 严格校验拒绝（姓名占位 / 手机号非 11 位 / 邮箱大写 / 身份证校验码错）；
   3. 合法单人录入成功 → 返回工号 + 初始密码，身份证落独立表；
   4. 库内查重拒绝（企业邮箱 / 身份证重复）；
@@ -20,8 +20,9 @@ import urllib.request
 
 PORT = 43277
 BASE = "http://127.0.0.1:%d" % PORT
-SERVER = os.path.join(os.path.dirname(__file__), "..", "..", "..",
-                      "target", "debug", "server.exe")
+_BIN = os.path.join(os.path.dirname(__file__), "..", "..", "..", "target", "debug")
+SERVER = os.path.join(_BIN, "server.exe")
+PANGU = os.path.join(_BIN, "pangu.exe")
 
 
 def cmd(opener, cmd_name, **args):
@@ -43,6 +44,9 @@ def main():
     tmp = tempfile.mkdtemp(prefix="a11_enroll_")
     db = os.path.join(tmp, "a11.db")
     audit = os.path.join(tmp, "audit.log")
+    # 身份库必须由盘古工具建（服务端只打开既有库，不自建）
+    subprocess.run([PANGU, "--init", db], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     env = dict(os.environ)
     env["A11_DB"] = db
     env["A11_AUDIT_LOG"] = audit

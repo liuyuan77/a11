@@ -1,29 +1,30 @@
-//! 数据库层：表结构、旧库迁移、创世种子、工号登录查找。
+//! 数据库层：身份库/资源库结构、建库（仅盘古）、开库校验（服务端）、工号登录查找。
 //!
 //! - 所有主键都是领域 `Id<i64>`（kind + time 位编码），数据库以 INTEGER 存储。
-//! - 旧版本使用 uuid TEXT id，检测到大版本变更时重映射为 i64 Id。
+//! - **建库能力只在盘古工具**（[`create_db_at`]：建表 + 注入 PANGU + 兜底终端）；
+//!   服务端只调 [`open_db`]（打开既有库并校验结构，不新建、不迁移、不注入），
+//!   避免任何"服务端自动生成身份"的逻辑形成后门（2026-11-29 定调）。
+//! - 开发初期无历史包袱：不做旧库迁移/补列，结构不符直接报错，由盘古重建。
 
-use std::collections::HashMap;
+use anyhow::{anyhow, bail, Context, Result};
+use rusqlite::{params, Connection, OpenFlags};
 
-use anyhow::{anyhow, Context, Result};
-use rusqlite::{params, Connection};
-
-use crate::model::{BeijingTimeId, IdKind};
+use crate::model::BeijingTimeId;
 
 use crate::util::{hash_password, now, to_wire};
 
 /// 身份库默认路径；可用环境变量 A11_DB 覆盖（便于独立测试实例）。
-/// 第一步分库（2026-11-29）：身份库含 users/groups/relations/id_cards/terminals；
-/// 资源库固定为同目录 `a11_resource.db`，含 messages/offline_queue。旧 `a11_server.db`
-/// 若存在则作为身份库一次性识别（仍由 A11_DB 指向，或显式改名）。
+/// 身份库含 users/groups/relations/id_cards/terminals，必须由盘古工具创建。
 pub const DB_PATH: &str = "a11_identity.db";
-/// 资源库文件名（与身份库同目录推导，不另设环境变量）。
+/// 资源库固定为身份库同目录 `a11_resource.db`，含 messages/offline_queue。
+/// 当前资源库若不存在由服务端创建空表（无身份数据）；
+/// 后续方向：按资源来源/修改权拆成多个文件（用户 2026-11-29 初步考虑）。
 pub const RESOURCE_DB_FILE: &str = "a11_resource.db";
-/// 创世种子（见 PANGU 设计文档）：只以 id 识别，不再有登录名
+/// 创世种子（见 PANGU 设计文档）：只以 id 识别，只在盘古建库时注入
 pub const PANGU_ID: i64 = 0;
 
-/// 新 schema：所有 id 列均为 INTEGER（领域 Id 的原始 i64）。
-const SCHEMA: &str = "PRAGMA journal_mode=WAL;
+/// 身份库表结构（仅盘古建库时执行）。所有 id 列均为 INTEGER（领域 Id 的原始 i64）。
+const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
          CREATE TABLE IF NOT EXISTS users (
              id INTEGER PRIMARY KEY,
              password_hash TEXT NOT NULL,
@@ -37,8 +38,7 @@ const SCHEMA: &str = "PRAGMA journal_mode=WAL;
              name TEXT NOT NULL DEFAULT '',
              created_at TEXT NOT NULL
          );
-         -- 身份证独立表（2026-11-28 定稿）：敏感字段不与 users 同资源，
-         -- 仅「人事」等少数角色可经专用接口查阅；user_id 关联，不进全员快照。
+         -- 身份证独立表：敏感字段不与 users 同资源，经专用接口查阅。
          CREATE TABLE IF NOT EXISTS id_cards (
              user_id INTEGER PRIMARY KEY,
              id_card_i64 INTEGER NOT NULL DEFAULT 0
@@ -47,19 +47,6 @@ const SCHEMA: &str = "PRAGMA journal_mode=WAL;
              id INTEGER NOT NULL,
              parent INTEGER NOT NULL,
              PRIMARY KEY (id, parent)
-         );
-         CREATE TABLE IF NOT EXISTS messages (
-             id INTEGER PRIMARY KEY,
-             conv_id INTEGER NOT NULL,
-             sender_id INTEGER NOT NULL,
-             sender_name TEXT NOT NULL,
-             content TEXT NOT NULL,
-             created_at TEXT NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS offline_queue (
-             user_id INTEGER NOT NULL,
-             message_id INTEGER NOT NULL,
-             PRIMARY KEY (user_id, message_id)
          );
          CREATE TABLE IF NOT EXISTS terminals (
              id INTEGER PRIMARY KEY,
@@ -86,10 +73,9 @@ const SCHEMA: &str = "PRAGMA journal_mode=WAL;
              last_hello TEXT NOT NULL DEFAULT '',
              audit TEXT NOT NULL DEFAULT '[]'         -- JSON 数组：差异与事件记录（IT 核实依据）
          );
-         CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conv_id, created_at);
          CREATE INDEX IF NOT EXISTS idx_terminals_guid ON terminals(machine_guid) WHERE machine_guid<>'';";
 
-/// 资源库表结构（第一步分库：原样搬 messages / offline_queue，表结构一字不改）。
+/// 资源库表结构（第一步分库：messages / offline_queue 原样搬入，表结构一字不改）。
 /// 建在 ATTACH 的 `res` 库；索引名带 `res.` 限定，表名用未限定名由 SQLite 路由。
 const RESOURCE_SCHEMA: &str = "
          CREATE TABLE IF NOT EXISTS res.messages (
@@ -107,6 +93,11 @@ const RESOURCE_SCHEMA: &str = "
          );
          CREATE INDEX IF NOT EXISTS res.idx_msg_conv ON messages(conv_id, created_at);";
 
+/// 唯一性索引（盘古建库时创建；服务端不建索引）。
+const INDEX_SCHEMA: &str = "
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_id_cards_card ON id_cards(id_card_i64) WHERE id_card_i64<>0;
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email) WHERE email<>'';";
+
 /// 资源库路径 = 身份库同目录 `a11_resource.db`（固定文件名，不另设环境变量）。
 fn resource_db_path(identity_path: &str) -> std::path::PathBuf {
     let p = std::path::Path::new(identity_path);
@@ -116,171 +107,64 @@ fn resource_db_path(identity_path: &str) -> std::path::PathBuf {
     }
 }
 
-/// 把 main（旧单库）中的 messages / offline_queue 原样搬到 ATTACH 的 res 库，
-/// 随后 DROP main 的表——业务 SQL 的未限定表名即自动落到 res，无需改一行查询。
-/// 幂等：main 无 messages 表时直接返回（已是分库结构）。
-fn move_resource_tables(conn: &Connection) -> Result<()> {
-    let has: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM main.sqlite_master WHERE type='table' AND name='messages'",
-        [],
-        |r| r.get(0),
-    )?;
-    if has == 0 {
-        return Ok(());
+/// 统计指定 schema（main / res）里的表数量。schema 只传内部常量，无注入风险。
+fn count_table(conn: &Connection, schema: &str, table: &str) -> Result<i64> {
+    let sql = format!(
+        "SELECT COUNT(*) FROM {schema}.sqlite_master WHERE type='table' AND name=?1"
+    );
+    Ok(conn.query_row(&sql, params![table], |r| r.get(0))?)
+}
+
+/// 服务端开库前的结构校验：身份库必须恰好是盘古建出的当前形态。
+/// 不做任何 ALTER/DROP；发现旧结构直接报错，让用户用盘古重建。
+fn verify_identity(conn: &Connection) -> Result<()> {
+    for table in ["users", "groups", "relations", "id_cards", "terminals"] {
+        if count_table(conn, "main", table)? == 0 {
+            bail!("身份库缺少必需表 {table}；请先用盘古工具建库");
+        }
     }
-    let count: i64 = conn.query_row("SELECT COUNT(*) FROM main.messages", [], |r| r.get(0))?;
-    conn.execute_batch(
-        "INSERT OR IGNORE INTO res.messages SELECT * FROM main.messages;
-         INSERT OR IGNORE INTO res.offline_queue SELECT * FROM main.offline_queue;
-         DROP TABLE main.messages;
-         DROP TABLE main.offline_queue;",
-    )?;
-    if count > 0 {
-        println!("[分库] 已把 {count} 条消息与离线队列从身份库搬入资源库");
+    let cols: Vec<String> = conn
+        .prepare("PRAGMA main.table_info(users)")?
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    for col in ["id", "password_hash", "name", "dept", "phone", "email"] {
+        if !cols.iter().any(|c| c == col) {
+            bail!("身份库 users 缺少列 {col}；请先用盘古工具重建库");
+        }
+    }
+    for col in ["username", "role", "created_at", "must_change_pwd", "id_card_i64"] {
+        if cols.iter().any(|c| c == col) {
+            bail!("身份库 users 含已废弃列 {col}；开发初期不做迁移，请用盘古工具重建库");
+        }
+    }
+    for table in ["messages", "offline_queue"] {
+        if count_table(conn, "main", table)? > 0 {
+            bail!("身份库不应含资源表 {table}；请用盘古工具重建库");
+        }
     }
     Ok(())
 }
 
-/// 旧版本使用 uuid TEXT id；检测到大版本变更时把历史数据重映射为 i64 Id。
-fn migrate_legacy(conn: &Connection, ids: &mut BeijingTimeId) -> Result<()> {
-    let mut stmt = conn.prepare("PRAGMA table_info(users)")?;
-    let cols = stmt.query_map([], |r| {
-        Ok((r.get::<_, String>(1)?, r.get::<_, String>(2)?))
-    })?;
-    let legacy = cols
-        .filter_map(std::result::Result::ok)
-        .any(|(name, ty)| name == "id" && ty.eq_ignore_ascii_case("TEXT"));
-    if !legacy {
-        return Ok(());
+/// 盘古工具专用：在指定路径创建身份库 + 同目录资源库。
+/// - 已存在库：打开复用（不删数据），仅补建缺失的表/索引；
+/// - 注入 PANGU 创世账号与兜底终端 Terminal:0（仅此路径有写身份数据能力）。
+/// `ids` 保留在签名里供调用方在返回的连接上继续分配领域 id（批量导入）。
+pub fn create_db_at(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connection> {
+    if std::path::Path::new(db_path).exists() {
+        println!("[盘古] 打开已有身份库（不删除数据）：{db_path}");
+    } else {
+        println!("[盘古] 新建身份库：{db_path}");
     }
-    println!("[迁移] 检测到旧版 TEXT id 架构，正在升级为 i64 Id ...");
+    let conn = Connection::open(db_path).context("打开/创建身份库失败")?;
+    conn.execute_batch(IDENTITY_SCHEMA).context("创建身份表失败")?;
 
-    // 先把旧数据全部读入内存（按 uuid 字符串）
-    let users: Vec<(String, String)> = {
-        let mut s = conn.prepare("SELECT id,password_hash FROM users")?;
-        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<std::result::Result<Vec<_>, _>>()?
-    };
-    let groups: Vec<(String, String, String)> = {
-        let mut s = conn.prepare("SELECT id,name,created_at FROM conversations")?;
-        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<std::result::Result<Vec<_>, _>>()?
-    };
-    let members: Vec<(String, String)> = {
-        let mut s = conn.prepare("SELECT conv_id,user_id FROM conversation_members")?;
-        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<std::result::Result<Vec<_>, _>>()?
-    };
-    let messages: Vec<(String, String, String, String, String, String)> = {
-        let mut s = conn.prepare(
-            "SELECT id,conv_id,sender_id,sender_name,content,created_at FROM messages",
-        )?;
-        s.query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?
-    };
-    let offline: Vec<(String, String)> = {
-        let mut s = conn.prepare("SELECT user_id,message_id FROM offline_queue")?;
-        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<std::result::Result<Vec<_>, _>>()?
-    };
-
-    // 为每条旧记录分配新的领域 id
-    let mut umap: HashMap<String, i64> = HashMap::new();
-    for (old, _) in &users {
-        umap.insert(old.clone(), ids.next_id(IdKind::User).as_i64());
-    }
-    let mut gmap: HashMap<String, i64> = HashMap::new();
-    for (old, _, _) in &groups {
-        gmap.insert(old.clone(), ids.next_id(IdKind::Group).as_i64());
-    }
-    let mut mmap: HashMap<String, i64> = HashMap::new();
-    for (old, _, _, _, _, _) in &messages {
-        mmap.insert(old.clone(), ids.next_id(IdKind::Resource).as_i64());
-    }
-
-    // 重建为新 schema
-    conn.execute_batch(
-        "DROP TABLE IF EXISTS offline_queue;
-         DROP TABLE IF EXISTS messages;
-         DROP TABLE IF EXISTS conversation_members;
-         DROP TABLE IF EXISTS conversations;
-         DROP TABLE IF EXISTS users;
-         DROP TABLE IF EXISTS groups;
-         DROP TABLE IF EXISTS relations;",
-    )?;
-    conn.execute_batch(SCHEMA)?;
-
-    let tx = conn.unchecked_transaction()?;
-    for (idx, (_, hash)) in users.iter().enumerate() {
-        // 旧数据顺序与 umap 插入顺序一致，按序号反查其原始 uuid
-        let raw = umap.get(&users[idx].0).copied().unwrap_or(0);
-        tx.execute(
-            "INSERT INTO users (id,password_hash) VALUES (?1,?2)",
-            params![raw, hash],
-        )?;
-    }
-    for (old, name, created) in &groups {
-        tx.execute(
-            "INSERT INTO groups (id,name,created_at) VALUES (?1,?2,?3)",
-            params![gmap[old], name, created],
-        )?;
-    }
-    for (conv, user) in &members {
-        if let (Some(&p), Some(&u)) = (gmap.get(conv), umap.get(user)) {
-            tx.execute(
-                "INSERT OR IGNORE INTO relations (id,parent) VALUES (?1,?2)",
-                params![u, p],
-            )?;
+    // 身份库不得残留资源表：有则拒绝，避免静默丢数据（开发初期无历史库需迁移）。
+    for table in ["messages", "offline_queue"] {
+        if count_table(&conn, "main", table)? > 0 {
+            bail!("身份库内发现资源表 {table}，请先用新版盘古重建库");
         }
     }
-    for (old, conv, sender, sender_name, content, created) in &messages {
-        let (Some(&mid), Some(&c), Some(&s)) =
-            (mmap.get(old), gmap.get(conv), umap.get(sender))
-        else {
-            continue;
-        };
-        tx.execute(
-            "INSERT INTO messages (id,conv_id,sender_id,sender_name,content,created_at)
-             VALUES (?1,?2,?3,?4,?5,?6)",
-            params![mid, c, s, sender_name, content, created],
-        )?;
-    }
-    for (user, msg) in &offline {
-        if let (Some(&u), Some(&m)) = (umap.get(user), mmap.get(msg)) {
-            tx.execute(
-                "INSERT OR IGNORE INTO offline_queue (user_id,message_id) VALUES (?1,?2)",
-                params![u, m],
-            )?;
-        }
-    }
-    tx.commit()?;
-    println!("[迁移] 完成：用户 {} / 会话 {} / 消息 {}", users.len(), groups.len(), messages.len());
-    Ok(())
-}
 
-/// 默认入口：按环境变量 `A11_DB`（缺省 `a11_identity.db`）打开/新建身份库，
-/// 同时 ATTACH 同目录 `a11_resource.db` 作为资源库。
-pub fn init_db(ids: &mut BeijingTimeId) -> Result<Connection> {
-    let db_path = std::env::var("A11_DB").unwrap_or_else(|_| DB_PATH.to_string());
-    init_db_at(&db_path, ids)
-}
-
-/// 按指定路径打开/新建身份库：迁移旧库、建表、补列、注入创世种子，
-/// 再 ATTACH 同目录资源库并原样搬入消息类表。
-/// pangu（初始化工具）用这个入口让用户自选保存位置。
-pub fn init_db_at(db_path: &str, ids: &mut BeijingTimeId) -> Result<Connection> {
-    if !std::path::Path::new(db_path).exists() {
-        println!("[初始化] 数据库不存在，新建 {db_path}");
-    }
-    let conn = Connection::open(db_path).context("打开身份库失败")?;
-    migrate_legacy(&conn, ids)?;
-    conn.execute_batch(SCHEMA).context("初始化表结构失败")?;
-
-    // 第一步分库：ATTACH 资源库（同目录固定文件名），建资源表并搬入消息/离线队列。
-    // 放在所有身份库迁移之后：旧单库经上述补列/剥离逻辑后，messages 仍在 main，
-    // 这里统一搬走；新库则 main 本就没有 messages，直接建 res 表即可。
     let res_path = resource_db_path(db_path);
     conn.execute(
         "ATTACH DATABASE ?1 AS res",
@@ -290,114 +174,10 @@ pub fn init_db_at(db_path: &str, ids: &mut BeijingTimeId) -> Result<Connection> 
     conn.execute_batch("PRAGMA res.journal_mode=WAL;")
         .context("资源库开启 WAL 失败")?;
     conn.execute_batch(RESOURCE_SCHEMA)
-        .context("初始化资源库表结构失败")?;
-    move_resource_tables(&conn).context("消息表分库搬迁失败")?;
+        .context("创建资源库表失败")?;
+    conn.execute_batch(INDEX_SCHEMA).context("创建索引失败")?;
 
-    // 兼容旧库：CREATE TABLE IF NOT EXISTS 不会给已存在的表加列，
-    // 这里按列是否存在幂等补齐企业通讯录字段（旧版导入只存了登录名）。
-    let existing: Vec<String> = conn
-        .prepare("PRAGMA table_info(users)")?
-        .query_map([], |r| r.get::<_, String>(1))?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    for (col, ddl) in [
-        ("name", "ALTER TABLE users ADD COLUMN name TEXT NOT NULL DEFAULT ''"),
-        ("dept", "ALTER TABLE users ADD COLUMN dept TEXT NOT NULL DEFAULT ''"),
-        ("phone", "ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''"),
-        ("email", "ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''"),
-    ] {
-        if !existing.iter().any(|c| c == col) {
-            conn.execute(ddl, [])?;
-            println!("[迁移] users 表已补充字段 {col}");
-        }
-    }
-
-    // 身份证剥离迁移（2026-11-28 定稿）：旧库 users.id_card_i64 → 独立表 id_cards，
-    // 迁完即删列（敏感字段不再与姓名/邮箱同表）。
-    let has_id_card_col = conn
-        .prepare("PRAGMA table_info(users)")?
-        .query_map([], |r| r.get::<_, String>(1))?
-        .collect::<std::result::Result<Vec<String>, _>>()?
-        .iter()
-        .any(|c| c == "id_card_i64");
-    if has_id_card_col {
-        conn.execute(
-            "INSERT OR IGNORE INTO id_cards (user_id, id_card_i64) \
-             SELECT id, id_card_i64 FROM users WHERE id_card_i64<>0",
-            [],
-        )?;
-        conn.execute_batch(
-            "DROP INDEX IF EXISTS idx_users_id_card_i64;\
-             ALTER TABLE users DROP COLUMN id_card_i64;",
-        )?;
-        println!("[迁移] 身份证已剥离至独立表 id_cards（users.id_card_i64 已删除）");
-    }
-
-    // username 剥离（2026-11-29 定稿）：登录只用工号 id，登录名列不再保留。
-    // username 带 UNIQUE 约束，SQLite 不能直接 DROP COLUMN，重建 users 表。
-    let has_username_col = conn
-        .prepare("PRAGMA table_info(users)")?
-        .query_map([], |r| r.get::<_, String>(1))?
-        .collect::<std::result::Result<Vec<String>, _>>()?
-        .iter()
-        .any(|c| c == "username");
-    if has_username_col {
-        conn.execute_batch(
-            "ALTER TABLE users RENAME TO users_old;
-             CREATE TABLE users (
-                 id INTEGER PRIMARY KEY,
-                 password_hash TEXT NOT NULL,
-                 name TEXT NOT NULL DEFAULT '',
-                 dept TEXT NOT NULL DEFAULT '',
-                 phone TEXT NOT NULL DEFAULT '',
-                 email TEXT NOT NULL DEFAULT ''
-             );
-             INSERT INTO users (id,password_hash,name,dept,phone,email)
-                 SELECT id,password_hash,name,dept,phone,email FROM users_old;
-             DROP TABLE users_old;",
-        )?;
-        println!("[迁移] username 列已剥离（登录只用工号 id）");
-    }
-
-    // role 剥离（2026-11-29 定稿）：权限全员一致，不再区分 admin/user/hr。
-    // 用 ALTER DROP COLUMN 幂等剥离（role 无索引无约束，可直接删列）。
-    let has_role_col = conn
-        .prepare("PRAGMA table_info(users)")?
-        .query_map([], |r| r.get::<_, String>(1))?
-        .collect::<std::result::Result<Vec<String>, _>>()?
-        .iter()
-        .any(|c| c == "role");
-    if has_role_col {
-        conn.execute("ALTER TABLE users DROP COLUMN role", [])?;
-        println!("[迁移] role 列已剥离（全员权限一致，写权即改权）");
-    }
-
-    // created_at / must_change_pwd 剥离（2026-11-29 定稿）：
-    // 账号创建时间由领域 Id 自带的 48 位时间戳表达（不精确到秒但足够），
-    // 强制改密机制取消（change_password 仍保留，改由用户主动触发）。
-    for col in ["created_at", "must_change_pwd"] {
-        let has = conn
-            .prepare("PRAGMA table_info(users)")?
-            .query_map([], |r| r.get::<_, String>(1))?
-            .collect::<std::result::Result<Vec<String>, _>>()?
-            .iter()
-            .any(|c| c == col);
-        if has {
-            conn.execute(&format!("ALTER TABLE users DROP COLUMN {col}"), [])?;
-            println!("[迁移] users.{col} 列已剥离");
-        }
-    }
-
-    // 可唯一登录标识的部分唯一索引（0 不参与，允许多人缺失该标识）。
-    // 必须在补列之后执行，否则旧库上会因列不存在而失败。
-    conn.execute_batch(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_id_cards_card ON id_cards(id_card_i64) WHERE id_card_i64<>0;
-         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email) WHERE email<>'';",
-    )?;
-
-    // 创世种子 PANGU（见 PANGU 设计文档）：
-    // 主体 ID = 0（IdKind::User + time 0，领域内核 Id::PANGU），不再有登录名、不再有角色。
-    // 硬编码初始密码（存哈希）；权限全员一致，无强制改密。
-    // 无论新旧库，保证 PANGU 记录存在。
+    // 创世种子 PANGU：id=0，硬编码初始密码（存哈希），权限全员一致，无强制改密。
     let has_pangu: i64 = conn.query_row(
         "SELECT COUNT(*) FROM users WHERE id=?1",
         params![PANGU_ID],
@@ -406,21 +186,61 @@ pub fn init_db_at(db_path: &str, ids: &mut BeijingTimeId) -> Result<Connection> 
     if has_pangu == 0 {
         let hash = hash_password("admin123")?;
         conn.execute(
-            "INSERT OR IGNORE INTO users (id,password_hash,name) VALUES (?1,?2,'PANGU')",
+            "INSERT INTO users (id,password_hash,name) VALUES (?1,?2,'PANGU')",
             params![PANGU_ID, hash],
         )?;
-        println!("[初始化] 已注入创世账号 PANGU（id=0）");
+        println!("[盘古] 已注入创世账号 PANGU（id=0）");
     }
 
-    // 兜底设备 Terminal:0（与 PANGU 同构的系统内置记录，全库一条、不属任何人）：
-    // 浏览器与未确认设备的 device_id 都用它，不采指纹（用户 2026-11-28 定调）。
+    // 兜底设备 Terminal:0：浏览器与未确认设备共用，不采指纹（用户 2026-11-28 定调）。
     conn.execute(
         "INSERT OR IGNORE INTO terminals (id, machine_guid, status, first_seen) \
          VALUES (?1, '', 'builtin', ?2)",
         params![crate::device::TERMINAL_FALLBACK_ID, now()],
     )?;
 
+    verify_identity(&conn)?;
     Ok(conn)
+}
+
+/// 服务端按指定路径打开既有身份库：只校验，不新建、不迁移、不注入种子。
+/// 资源库若不存在则创建一份空库（仅消息表，无身份数据）。
+pub fn open_db_at(db_path: &str) -> Result<Connection> {
+    if !std::path::Path::new(db_path).exists() {
+        bail!(
+            "身份库不存在：{db_path}\n请先用盘古工具建库：pangu.exe --init \"{db_path}\""
+        );
+    }
+    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .context("打开身份库失败（请用盘古工具建库）")?;
+    verify_identity(&conn)?;
+
+    let res_path = resource_db_path(db_path);
+    let res_existed = res_path.exists();
+    conn.execute(
+        "ATTACH DATABASE ?1 AS res",
+        params![res_path.to_string_lossy().as_ref()],
+    )
+    .context("ATTACH 资源库失败")?;
+    conn.execute_batch("PRAGMA res.journal_mode=WAL;")?;
+    if res_existed {
+        for table in ["messages", "offline_queue"] {
+            if count_table(&conn, "res", table)? == 0 {
+                bail!("资源库缺少必需表 {table}；请用盘古工具重建库");
+            }
+        }
+    } else {
+        println!("[资源库] 不存在，创建空库：{}", res_path.display());
+        conn.execute_batch(RESOURCE_SCHEMA).context("创建资源库失败")?;
+    }
+    Ok(conn)
+}
+
+/// 服务端入口：按环境变量 `A11_DB`（缺省 `a11_identity.db`）打开既有身份库。
+/// 与旧 `init_db()` 的区别：库不存在时报错退出，绝不自建身份库。
+pub fn open_db() -> Result<Connection> {
+    let db_path = std::env::var("A11_DB").unwrap_or_else(|_| DB_PATH.to_string());
+    open_db_at(&db_path)
 }
 
 /// 登录行：id / password_hash / name / dept / phone / email
@@ -453,7 +273,7 @@ fn query_login_rows(
 ///
 /// 合法号码范围 `0 ≤ n < [`NUMBER_LIMIT`]`；越界（非数字 / 负数 / 超界）直接判
 /// 「号码不存在」，不进入 argon2 校验（`api_auth::login` 对未命中统一处理）。
-/// PANGU = 0 也走号码登录，创世期特权由角色体现，登录路径无特殊分支。
+/// PANGU = 0 也走号码登录，无特殊登录分支。
 pub const NUMBER_LIMIT: u64 = 1u64 << 48;
 
 /// 把登录输入解析为号码：纯十进制数字（可含前导零）→ u64；其余 → None。
@@ -486,8 +306,7 @@ pub fn group_digits(s: &str) -> String {
 ///
 /// 工号 = 用户 `id` 本身（TimeId 生成），纯数字且 < 2^48 直查主键 `id=?1`；
 /// 越界 / 非数字 / 未命中统一返回错误（不进 argon2，`api_auth::login` 对外
-/// 统一口径「工号或密码错误」防枚举）。旧四类标识（姓名/邮箱/手机/身份证）
-/// 登录已关闭；身份证已剥离至 `id_cards` 表，仅人事角色可查阅。
+/// 统一口径「工号或密码错误」防枚举）。
 pub fn find_login(db: &Connection, input: &str) -> Result<LoginRow> {
     let n = parse_login_number(input).ok_or_else(|| anyhow!("工号或密码错误"))?;
     if n >= NUMBER_LIMIT {
@@ -505,12 +324,13 @@ pub fn is_pangu(uid: &str) -> bool {
 }
 
 // ============================================================
-// 测试：号码直登
+// 测试：建库归属、号码直登
 // ============================================================
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::IdKind;
     use crate::util::hash_password;
 
     #[test]
@@ -535,9 +355,9 @@ mod tests {
     }
 
     #[test]
-    fn split_moves_messages_to_attached_resource_db() {
+    fn pangu_creates_both_dbs_and_server_only_opens() {
         let dir = std::env::temp_dir().join(format!(
-            "a11_split_test_{}_{}",
+            "a11_pangu_test_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -548,48 +368,88 @@ mod tests {
         let id_path = dir.join("a11_identity.db");
         let path_s = id_path.to_string_lossy().to_string();
 
-        // 模拟旧单库：users + messages/offline_queue 都在 main
-        {
-            let c = Connection::open(&id_path).unwrap();
-            c.execute_batch(SCHEMA).unwrap();
-            c.execute(
-                "INSERT INTO messages (id,conv_id,sender_id,sender_name,content,created_at)
-                 VALUES (1,10,2,'张三','hi','2026-11-29')",
-                [],
-            )
-            .unwrap();
-            c.execute("INSERT INTO offline_queue (user_id,message_id) VALUES (2,1)", [])
-                .unwrap();
-        }
-        // 初始化：应把消息搬入资源库、DROP main 的表
+        // 只有盘古能建库：身份库 5 表 + 资源库 2 表，PANGU 与兜底终端已注入。
         let mut ids = BeijingTimeId::new(1);
-        let conn = init_db_at(&path_s, &mut ids).unwrap();
+        {
+            let conn = create_db_at(&path_s, &mut ids).unwrap();
+            let pangu: i64 = conn
+                .query_row("SELECT COUNT(*) FROM users WHERE id=0", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(pangu, 1, "PANGU 应由盘古注入");
+            let fallback: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM terminals WHERE id=?1",
+                    params![crate::device::TERMINAL_FALLBACK_ID],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(fallback, 1, "兜底终端应由盘古注入");
+            for table in ["messages", "offline_queue"] {
+                assert_eq!(count_table(&conn, "main", table).unwrap(), 0);
+                assert_eq!(count_table(&conn, "res", table).unwrap(), 1);
+            }
+        }
 
-        let main_tables: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM main.sqlite_master WHERE type='table' AND name IN ('messages','offline_queue')",
-                [],
-                |r| r.get(0),
+        // 服务端只打开：文件已存在时可读；再开仍幂等。
+        {
+            let conn = open_db_at(&path_s).unwrap();
+            let n: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0)).unwrap();
+            assert_eq!(n, 1);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn server_refuses_missing_identity_db() {
+        let dir = std::env::temp_dir().join(format!(
+            "a11_open_missing_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("no_such_identity.db");
+        let err = open_db_at(&path.to_string_lossy()).unwrap_err();
+        assert!(
+            err.to_string().contains("盘古"),
+            "报错应提示用盘古建库：{err}"
+        );
+        assert!(!path.exists(), "服务端不得创建身份库文件");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn server_refuses_legacy_identity_db() {
+        let dir = std::env::temp_dir().join(format!(
+            "a11_open_legacy_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("legacy.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, password_hash TEXT, role TEXT);",
             )
             .unwrap();
-        assert_eq!(main_tables, 0, "身份库不应再有消息表");
-        let res_msg: i64 = conn.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0)).unwrap();
-        let res_off: i64 = conn.query_row("SELECT COUNT(*) FROM offline_queue", [], |r| r.get(0)).unwrap();
-        assert_eq!((res_msg, res_off), (1, 1), "消息应原样搬入资源库");
-        drop(conn);
-
-        // 再开一次：幂等，不再搬迁、数据仍在
-        let conn = init_db_at(&path_s, &mut ids).unwrap();
-        let res_msg: i64 = conn.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0)).unwrap();
-        assert_eq!(res_msg, 1);
-        drop(conn);
+        }
+        let before: Vec<u8> = std::fs::read(&path).unwrap();
+        let err = open_db_at(&path.to_string_lossy()).unwrap_err();
+        assert!(err.to_string().contains("盘古"), "应提示重建：{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "不得改动旧库结构");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn find_login_by_number() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(IDENTITY_SCHEMA).unwrap();
         let mut ids = BeijingTimeId::new(1);
         let hash = hash_password("secret1").unwrap();
         let uid = ids.next_id(IdKind::User).as_i64();
@@ -612,7 +472,7 @@ mod tests {
         let e = find_login(&conn, &NUMBER_LIMIT.to_string()).unwrap_err();
         assert!(e.to_string().contains("工号不存在"));
 
-        // PANGU 0 号走号码登录（此处手工建表，创世种子另行注入）
+        // PANGU 0 号走号码登录（此处手工建表，创世种子由盘古注入）
         let pangu_hash = hash_password("pangu-test").unwrap();
         conn.execute(
             "INSERT INTO users (id,password_hash,name) VALUES (0,?1,'盘古')",

@@ -9,19 +9,20 @@
 //!   响应为 `{"ok":true,"responses":[ServerMsg...]}` 或 `{"ok":false,"error":"..."}`
 //! - `GET /api/events` —— 事件轮询：返回该会话积压的 `[ServerMsg...]`
 //!
-//! 花名册导入不在服务端：解析校验在 hongmeng（a11-core::roster），入库走
-//! pangu 本地初始化工具（crates/pangu）。
+//! 身份库与花名册导入都不在服务端：库由 pangu 本地初始化工具创建
+//! （`pangu.exe --init <库路径>`），Excel 解析/批量写入也只在 pangu；
+//! 服务端只打开既有库，不新建、不迁移、不注入创世账号——避免形成后门。
 //!
 //! # 文件分工（按阅读次序）
 //!
-//! 1. [`main`]     —— 本文件：参数、建库、绑端口、accept 循环
+//! 1. [`main`]     —— 本文件：参数、打开既有库、绑端口、accept 循环
 //! 2. [`state`]    —— 会话（cookie token → 用户）与全局状态、事件投递
-//! 3. [`db`]       —— 表结构、旧库迁移、创世种子、四类登录标识查找（re-export 自 a11-core::db）
+//! 3. [`db`]       —— 开库校验与工号登录查找（re-export 自 a11-core::db；建库能力不在服务端）
 //! 4. [`query`]    —— 用户/会话快照、建会话
 //! 5. [`api`]      —— 命令分发（ClientMsg → 各业务模块）
-//! 6. [`api_auth`] —— 注册 / 登录 / 登出
+//! 6. [`api_auth`] —— 登录 / 登出 / 主动改密
 //! 7. [`api_chat`] —— 通讯录、会话、消息分页、增量块
-//! 8. [`api_admin`]—— 改角色
+//! 8. [`api_admin`]—— 身份证查阅 / 单人录入
 //! 9. [`http`]     —— 手写 HTTP/1.1 编解码与路由
 //! 10. [`util`]    —— 通用工具（re-export 自 a11-core::util）
 //!
@@ -51,7 +52,7 @@ use tokio::net::TcpListener;
 
 use a11::model::BeijingTimeId;
 
-use crate::db::init_db;
+use crate::db::open_db;
 use crate::state::AppState;
 
 #[tokio::main]
@@ -60,8 +61,9 @@ async fn main() -> Result<()> {
         .nth(1)
         .unwrap_or_else(|| "127.0.0.1:42024".to_string());
     // 时间 id 生成器：next_id 每次读时钟并保证单调，初始值 0 即可
-    let mut ids = BeijingTimeId::new(0);
-    let conn = init_db(&mut ids)?;
+    let ids = BeijingTimeId::new(0);
+    // 只打开盘古建好的库：库不存在 / 结构不符直接报错退出，不自建、不迁移。
+    let conn = open_db()?;
     let cfg = config::SecurityConfig::from_env();
     let audit = match audit::AuditLog::open(&cfg.audit_log) {
         Ok(a) => Some(a),

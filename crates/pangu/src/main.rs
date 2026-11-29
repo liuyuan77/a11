@@ -1,12 +1,18 @@
-//! pangu：a11 数据库本地初始化工具（egui GUI）。
+//! pangu：a11 数据库本地初始化工具（egui GUI + 无界面 CLI）。
 //!
-//! 流程（宁少勿错，与网页版导入同一套规则）：
+//! **身份库只能由本工具创建**：服务端只打开既有库，不建库、不迁移、不注入
+//! 创世账号——避免任何服务端自动建身份的逻辑形成后门（2026-11-29 定调）。
+//! 花名册 Excel 解析/批量写入也只在本工具内（服务端无 Excel 导入入口）。
 //!
+//! GUI 流程（宁少勿错）：
 //! 1. 选择花名册 xlsx → [`a11::roster::parse_roster`] 解析 + 严格校验，
 //!    表格预览「用户清单 / 未导入清单（含中文原因）」；
-//! 2. 选择数据库保存位置（默认 `a11_server.db`）；
-//! 3. 「开天」→ [`a11::db::init_db_at`] 建库（含创世账号 PANGU）→
+//! 2. 选择数据库保存位置（默认 `a11_identity.db`）；
+//! 3. 「开天」→ [`a11::db::create_db_at`] 建库（含创世账号 PANGU）→
 //!    [`a11::roster::write_users`] 批量写库（写库前逐行复核 + 与库内查重）。
+//!
+//! CLI 模式：`pangu.exe --init <身份库路径> [--roster <花名册.xlsx>]`
+//! 只建库（可选带花名册），供 e2e 等自动化场景使用，不开 GUI 窗口。
 //!
 //! 导入是后台线程执行的（argon2 哈希逐个算，人多时需要点时间），
 //! 进度经 channel 回传 UI，避免界面假死。
@@ -22,6 +28,16 @@ use a11::model::BeijingTimeId;
 use a11::roster::{parse_roster, write_users, ImportSkipped, RosterUser};
 
 fn main() -> eframe::Result {
+    // 无界面建库模式：pangu.exe --init <身份库路径> [--roster <花名册.xlsx>]
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--init") {
+        if let Err(e) = cli_init(&args[1..]) {
+            eprintln!("[pangu] 建库失败：{e:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([960.0, 680.0])
@@ -32,6 +48,42 @@ fn main() -> eframe::Result {
         load_cjk_fonts(&cc.egui_ctx);
         Ok(Box::new(PanguApp::new()))
     }))
+}
+
+/// 无界面建库：供自动化测试与命令行运维使用（不写死任何服务端后门开关）。
+fn cli_init(args: &[String]) -> anyhow::Result<()> {
+    let db_path = args
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("用法：pangu.exe --init <身份库路径> [--roster <花名册.xlsx>]"))?;
+    let mut roster_path = None;
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--roster" {
+            roster_path = args.get(i + 1).cloned();
+            i += 2;
+        } else {
+            anyhow::bail!("未知参数：{}（用法：pangu.exe --init <库路径> [--roster <花名册>]）", args[i]);
+        }
+    }
+
+    let mut ids = BeijingTimeId::new(0);
+    let conn = a11::db::create_db_at(db_path, &mut ids).context("建库失败")?;
+    println!("[pangu] 身份库与资源库就绪：{db_path}");
+
+    if let Some(path) = roster_path {
+        let bytes = std::fs::read(&path)
+            .with_context(|| format!("读取花名册失败：{path}"))?;
+        let (users, skipped) = parse_roster(&bytes).context("花名册解析失败")?;
+        let (created, _skipped) = write_users(&conn, &mut ids, &users)?;
+        println!("[pangu] 花名册写入 {created} 人，落选 {} 行", skipped.len());
+        if created > 0 {
+            match export_number_csv(&conn, db_path) {
+                Ok(p) => println!("[pangu] 姓名-号码对照表：{p}"),
+                Err(e) => eprintln!("[pangu] 对照表导出失败：{e:#}"),
+            }
+        }
+    }
+    Ok(())
 }
 
 /// CSV 字段转义：含逗号 / 引号 / 换行的字段用引号包裹（内部引号翻倍）。
@@ -65,7 +117,7 @@ fn export_number_csv(conn: &a11::rusqlite::Connection, db_path: &str) -> anyhow:
     let stem = std::path::Path::new(db_path)
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or("a11_server")
+        .unwrap_or("a11_identity")
         .to_string();
     let path = format!(
         "{}-号码对照-{}.csv",
@@ -144,7 +196,7 @@ struct PanguApp {
 impl PanguApp {
     fn new() -> Self {
         Self {
-            db_path: "a11_server.db".to_string(),
+            db_path: "a11_identity.db".to_string(),
             ..Default::default()
         }
     }
@@ -190,7 +242,7 @@ impl PanguApp {
 
     fn pick_db(&mut self) {
         if let Some(path) = FileDialog::new()
-            .set_file_name("a11_server.db")
+            .set_file_name("a11_identity.db")
             .set_title("选择数据库保存位置")
             .save_file()
         {
@@ -219,9 +271,9 @@ impl PanguApp {
                     send(Progress::Log(format!("[警告] 目标库已存在，将被打开复用（不删除已有数据）：{db_path}")));
                 }
                 let mut ids = BeijingTimeId::new(0);
-                let conn = a11::db::init_db_at(&db_path, &mut ids)
+                let conn = a11::db::create_db_at(&db_path, &mut ids)
                     .context("建库失败")?;
-                send(Progress::Log("[建库] 完成：表结构就绪，创世账号 PANGU 已注入（需首次改密）".to_string()));
+                send(Progress::Log("[建库] 完成：身份库 + 资源库就绪，创世账号 PANGU 已注入".to_string()));
                 let (created, skipped) = write_users(&conn, &mut ids, &users)?;
                 send(Progress::Log(format!(
                     "[写入] 成功 {created} 人，落选 {} 行（原因见预览表）",
