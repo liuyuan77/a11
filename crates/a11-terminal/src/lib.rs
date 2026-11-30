@@ -91,6 +91,123 @@ fn kind_from_chassis(raw: &str) -> String {
     kind.to_string()
 }
 
+fn is_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// 在字节串中大小写不敏感地查找子串，返回字节偏移。
+fn find_ci(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > hay.len() {
+        return None;
+    }
+    (0..=hay.len() - needle.len()).find(|&i| hay[i..i + needle.len()].eq_ignore_ascii_case(needle))
+}
+
+/// CPU 完整型号 → 短名（资产 Excel 展示用）。
+///
+/// 移植自旧 pc_ledger 的 `short_name`，改为纯 std 实现，零依赖。
+/// 按优先级匹配：Intel Core `i5-4590` → Xeon `E-2224G` → AMD Ryzen `Ryzen 7 5800X`；
+/// 都不命中（Celeron / Pentium / 老 FX 等）则回退完整型号，不丢原值。
+pub fn short_cpu_model(full: &str) -> String {
+    let s = full.trim();
+    let b = s.as_bytes();
+
+    // 优先级1：Intel Core —— i[3579][ -]?\d{4,5}[a-z0-9]*
+    for i in 0..b.len() {
+        if !matches!(b[i], b'i' | b'I') || (i > 0 && is_word(b[i - 1])) {
+            continue;
+        }
+        let mut p = i + 1;
+        if p >= b.len() || !matches!(b[p], b'3' | b'5' | b'7' | b'9') {
+            continue;
+        }
+        p += 1;
+        if p < b.len() && (b[p].is_ascii_whitespace() || b[p] == b'-') {
+            p += 1;
+        }
+        let d0 = p;
+        while p < b.len() && b[p].is_ascii_digit() {
+            p += 1;
+        }
+        if p - d0 < 4 {
+            continue;
+        }
+        while p < b.len() && b[p].is_ascii_alphanumeric() {
+            p += 1;
+        }
+        if p == b.len() || !is_word(b[p]) {
+            return s[i..p].to_string();
+        }
+    }
+
+    // 优先级2：Xeon[(R)] <model> CPU → "Xeon <model>"
+    if let Some(pos) = find_ci(b, b"xeon") {
+        if pos == 0 || !is_word(b[pos - 1]) {
+            let mut p = pos + 4;
+            if b[p..].starts_with(b"(R)") {
+                p += 3;
+            }
+            let ws0 = p;
+            while p < b.len() && b[p].is_ascii_whitespace() {
+                p += 1;
+            }
+            if p > ws0 {
+                let m0 = p;
+                while p < b.len() && !b[p].is_ascii_whitespace() {
+                    p += 1;
+                }
+                let model = &s[m0..p];
+                let ws1 = p;
+                while p < b.len() && b[p].is_ascii_whitespace() {
+                    p += 1;
+                }
+                if p > ws1
+                    && b[p..].len() >= 3
+                    && b[p..p + 3].eq_ignore_ascii_case(b"cpu")
+                    && (p + 3 == b.len() || !is_word(b[p + 3]))
+                {
+                    return format!("Xeon {model}");
+                }
+            }
+        }
+    }
+
+    // 优先级3：AMD Ryzen —— Ryzen\s+\d\s+\d{4}[a-z0-9]*
+    if let Some(pos) = find_ci(b, b"ryzen") {
+        if pos == 0 || !is_word(b[pos - 1]) {
+            let mut p = pos + 5;
+            let w0 = p;
+            while p < b.len() && b[p].is_ascii_whitespace() {
+                p += 1;
+            }
+            if p > w0 && p < b.len() && b[p].is_ascii_digit() {
+                p += 1;
+                let w1 = p;
+                while p < b.len() && b[p].is_ascii_whitespace() {
+                    p += 1;
+                }
+                if p > w1 {
+                    let d0 = p;
+                    while p < b.len() && b[p].is_ascii_digit() {
+                        p += 1;
+                    }
+                    if p - d0 >= 4 {
+                        while p < b.len() && b[p].is_ascii_alphanumeric() {
+                            p += 1;
+                        }
+                        if p == b.len() || !is_word(b[p]) {
+                            return s[pos..p].to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 无法识别：回退完整型号
+    s.to_string()
+}
+
 /// Windows 采集：单条 PowerShell 取全部字段，不引入 WMI / 注册表 crate。
 #[cfg(windows)]
 pub fn collect() -> LocalTerminal {
@@ -455,6 +572,56 @@ mod tests {
             let got = kind_from_chassis(raw);
             assert!(got.is_empty(), "raw={raw} got={got}");
         }
+    }
+
+    #[test]
+    fn short_cpu_model_intel_core() {
+        assert_eq!(
+            short_cpu_model("Intel(R) Core(TM) i5-5200U CPU @ 2.20GHz"),
+            "i5-5200U"
+        );
+        assert_eq!(
+            short_cpu_model("12th Gen Intel(R) Core(TM) i7-12700K"),
+            "i7-12700K"
+        );
+        assert_eq!(short_cpu_model("Intel(R) Core(TM) i9 13900KS"), "i9 13900KS");
+        assert_eq!(
+            short_cpu_model("11th Gen Intel(R) Core(TM) i5-1135G7 @ 2.40GHz"),
+            "i5-1135G7"
+        );
+        assert_eq!(short_cpu_model("Intel(R) Core(TM) i5-4590 CPU @ 3.30GHz"), "i5-4590");
+    }
+
+    #[test]
+    fn short_cpu_model_xeon() {
+        assert_eq!(
+            short_cpu_model("Intel(R) Xeon(R) E-2224G CPU @ 3.50GHz"),
+            "Xeon E-2224G"
+        );
+    }
+
+    #[test]
+    fn short_cpu_model_amd_ryzen() {
+        assert_eq!(
+            short_cpu_model("AMD Ryzen 7 5800X 8-Core Processor"),
+            "Ryzen 7 5800X"
+        );
+        assert_eq!(
+            short_cpu_model("AMD Ryzen 5 5600G with Radeon Graphics"),
+            "Ryzen 5 5600G"
+        );
+        assert_eq!(
+            short_cpu_model("AMD Ryzen 7 7800X3D 8-Core Processor"),
+            "Ryzen 7 7800X3D"
+        );
+    }
+
+    #[test]
+    fn short_cpu_model_fallback_full_brand() {
+        let brand = "Intel(R) Celeron(R) N4020 CPU @ 1.10GHz";
+        assert_eq!(short_cpu_model(brand), brand);
+        // 空与纯空白
+        assert_eq!(short_cpu_model("  "), "");
     }
 
     #[test]
