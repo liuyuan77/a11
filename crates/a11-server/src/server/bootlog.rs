@@ -16,9 +16,10 @@
 //! 与身份库/会话库同一原则：服务端不建表、不迁移、不注入。这里只打开连接并确认表存在，
 //! 若表缺失则只警告并降级为纯文件日志，绝不自行 CREATE（避免服务端获得建表能力）。
 //!
-//! `app_log.id` 是领域 Id（同项目其它实体）：高 14 位为记录类型 [`IdKind::Log`]，
+//! `app_log.id` 是领域 Id（同项目其它实体）：高 14 位为日志类型 kind
+//! （`LogBoot` 启动诊断 / `LogAudit` 业务审计，见 [`IdKind::for_log_source`]），
 //! 低 48 位为内部时间（自 2000-03-01 起的毫秒，由 [`TimeId`] 单调生成器产生），
-//! 时间直接编码进 id，不再单设 ts 列；管理口按 `datetime_of_id` 还原可读时间。
+//! 时间直接编码进 id，不再单设 ts 列；管理口按 id 低 48 位还原时间、按高位 kind 解析类型。
 //! 早期日志（注册库之前）只写文件，不影响主流程。
 
 use std::io::Write;
@@ -45,10 +46,13 @@ fn log_path() -> PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("server.log"))
 }
 
-/// 生成下一条日志的领域 id：`Log` kind + 低 48 位单调时间。
-fn next_log_id() -> i64 {
+/// 生成下一条日志的领域 id：按来源选日志类型 kind + 低 48 位单调时间。
+///
+/// `source=boot` → `LogBoot`(0x0006)，其余 → `LogAudit`(0x0007)；
+/// 日志类型编码进 id 高位，低 48 位时间不变（用户默认 id 格式）。
+fn next_log_id(source: &str) -> i64 {
     let mut g = LOG_IDS.lock().unwrap_or_else(|e| e.into_inner());
-    g.next_id(IdKind::Log).as_i64()
+    g.next_id(IdKind::for_log_source(source)).as_i64()
 }
 
 /// 注册结构化日志库（资源库文件路径）。表由盘古建好，这里只打开并确认存在，
@@ -87,7 +91,7 @@ fn write_db(level: &str, source: &str, event: &str, subject: &str, detail: &str)
     if let Some(conn) = guard.as_ref() {
         let _ = conn.execute(
             "INSERT INTO app_log(id,level,source,event,subject,detail) VALUES(?1,?2,?3,?4,?5,?6)",
-            params![next_log_id(), level, source, event, subject, detail],
+            params![next_log_id(source), level, source, event, subject, detail],
         );
     }
 }
@@ -141,19 +145,24 @@ mod tests {
 
     #[test]
     fn log_id_encodes_kind_and_time() {
-        let id = next_log_id();
-        let parsed = a11::model::BeijingId::from_raw(id);
-        assert_eq!(parsed.kind(), Some(IdKind::Log), "高 14 位必须是 Log");
-        assert!(parsed.time_bits() > 0, "低 48 位是内部时间毫秒");
+        let boot = next_log_id("boot");
+        let audit = next_log_id("audit");
+        let pb = a11::model::BeijingId::from_raw(boot);
+        let pa = a11::model::BeijingId::from_raw(audit);
+        assert_eq!(pb.kind(), Some(IdKind::LogBoot), "启动日志高 14 位 = LogBoot");
+        assert_eq!(pa.kind(), Some(IdKind::LogAudit), "审计日志高 14 位 = LogAudit");
+        assert!(pb.is_log_kind(), "两类都属于日志 kind");
+        assert!(pa.is_log_kind(), "两类都属于日志 kind");
+        assert!(pb.time_bits() > 0, "低 48 位是内部时间毫秒");
         // 管理口展示：从 id 还原的时间非空且形如 YYYY-MM-DD HH:MM:SS。
-        let text = datetime_of_id(id);
+        let text = datetime_of_id(boot);
         assert_eq!(text.len(), 19, "时间应为 YYYY-MM-DD HH:MM:SS：{text}");
     }
 
     #[test]
     fn log_ids_are_monotonic_in_same_ms() {
-        let a = next_log_id();
-        let b = next_log_id();
+        let a = next_log_id("boot");
+        let b = next_log_id("boot");
         assert!(b > a, "单调生成器保证同毫秒也不撞主键");
         assert_eq!(
             a11::model::BeijingId::from_raw(a).kind(),

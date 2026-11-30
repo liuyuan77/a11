@@ -178,7 +178,7 @@ python3 crates/a11-server/tests/e2e.py
   `users` / `departments` / `department_members` / `id_cards` / `terminals`
 - `a11_message.db`（会话库，自动在身份库同目录推导，**不设独立环境变量**）：
   `groups` / `relations` / `messages` / `offline_queue`；旧库若把会话表留在身份库会直接拒绝启动，需先迁移
-- `a11_resource.db`（资源库，同目录推导，盘古建表服务端只填内容）：只放运行日志 `app_log`（启动诊断 + 业务审计）；`app_log.id` 是领域 Id（kind=`Log` + 低 48 位时间），时间编码进 id、无独立 ts 列，阅读页按 `datetime_of_id` 还原展示
+- `a11_resource.db`（资源库，同目录推导，盘古建表服务端只填内容）：只放运行日志 `app_log`（启动诊断 + 业务审计）；`app_log.id` 是领域 Id（低 48 位时间 + 高 14 位日志类型 kind：`LogBoot`=0x0006 启动诊断 / `LogAudit`=0x0007 业务审计 / `Log`=0x0005 兼容旧行），时间编码进 id、无独立 ts 列，阅读页按 `datetime_of_id` 还原展示并按低 48 位时间排序
 
 一个 SQLite 连接同时 ATTACH 三库（`AS msg` / `AS res`），业务 SQL 未限定表名自动路由，无需改查询代码。身份库不再承载任何会话数据。
 

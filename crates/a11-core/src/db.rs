@@ -112,7 +112,9 @@ const MESSAGE_SCHEMA: &str = "
          CREATE INDEX IF NOT EXISTS msg.idx_msg_conv ON messages(conv_id, created_at);";
 
 /// 资源库表结构：只放运行日志 `app_log`（盘古建表，服务端只填内容）。
-/// `id` 为领域 Id（`IdKind::Log` 高 14 位 + 低 48 位内部时间毫秒，时间编码进 id，无独立 ts 列），
+/// `id` 为领域 Id（高 14 位是日志类型 kind + 低 48 位内部时间毫秒，时间编码进 id，无独立 ts 列）：
+/// - `LogBoot`(0x0006) 启动诊断、`LogAudit`(0x0007) 业务审计；`Log`(0x0005) 仅供迁移前旧行兼容，不再新写入。
+/// - 时间位始终在低 48 位，类型细分不改变时间格式；管理口按低 48 位排序、按 id 还原时间。
 /// 由服务端单调生成；盘古只建空表结构，不写任何日志数据。
 const RESOURCE_SCHEMA: &str = "
          CREATE TABLE IF NOT EXISTS res.app_log (

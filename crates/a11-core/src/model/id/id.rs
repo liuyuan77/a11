@@ -170,6 +170,11 @@ impl<const OFFSET_MS: i64> Id<OFFSET_MS> {
     pub fn is_group(self) -> bool {
         self.kind_bits() == IdKind::Group.to_u16()
     }
+
+    /// 是否运行日志（Log / LogBoot / LogAudit 三类）
+    pub fn is_log_kind(self) -> bool {
+        self.kind().map(|k| k.is_log()).unwrap_or(false)
+    }
 }
 
 impl<const OFFSET_MS: i64> std::fmt::Display for Id<OFFSET_MS> {

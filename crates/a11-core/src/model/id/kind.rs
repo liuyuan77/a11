@@ -10,7 +10,9 @@
 //! 0x0002  Resource      资源实例
 //! 0x0003  ResourceKind  资源类型定义
 //! 0x0004  Department    部门（独立 departments 表，自包含 parent_id + 成员表）
-//! 0x0005  Log           运行日志记录（app_log；时间编码在低 48 位）
+//! 0x0005  Log           运行日志·通用（兼容旧数据；app_log 时间编码在低 48 位）
+//! 0x0006  LogBoot       运行日志·启动诊断（app_log；source=boot，时间编码在低 48 位）
+//! 0x0007  LogAudit      运行日志·业务审计（app_log；source=audit，时间编码在低 48 位）
 //! 0x3FFF  Group         组（会话 / 项目；不再承载部门）
 //! ```
 //!
@@ -171,11 +173,23 @@ pub enum IdKind {
     /// 独立表 `departments`（parent_id 自含层级）+ `department_members`（成员）。
     Department = 0x0004,
 
-    /// 运行日志记录
+    /// 运行日志·通用（兼容旧数据）
     ///
-    /// 资源库 `app_log.id`：高 14 位是本 kind，低 48 位为记录时间（内部 i64 毫秒），
+    /// 资源库 `app_log.id`：高 14 位是 kind，低 48 位为记录时间（内部 i64 毫秒），
     /// 时间直接编码进 id，不再单设 ts 列。同一毫秒多条由 TimeId 单调生成器递增区分。
+    /// 新日志按来源使用更精确的 [`Self::LogBoot`] / [`Self::LogAudit`]；本值仅用于
+    /// 读取迁移前 source 未细分的旧记录，不再新写入。
     Log = 0x0005,
+
+    /// 运行日志·启动诊断（对应 app_log.source=boot）
+    ///
+    /// 与 [`Self::Log`] 共用编码布局；区别仅在高 14 位 kind，便于按类型查询/归档。
+    LogBoot = 0x0006,
+
+    /// 运行日志·业务审计（对应 app_log.source=audit）
+    ///
+    /// 与 [`Self::Log`] 共用编码布局；区别仅在高 14 位 kind，便于按类型查询/归档。
+    LogAudit = 0x0007,
 
     /// 组
     ///
@@ -198,6 +212,8 @@ impl IdKind {
             0x0003 => Some(Self::ResourceKind),
             0x0004 => Some(Self::Department),
             0x0005 => Some(Self::Log),
+            0x0006 => Some(Self::LogBoot),
+            0x0007 => Some(Self::LogAudit),
             0x3FFF => Some(Self::Group),
             _ => None,
         }
@@ -237,9 +253,20 @@ impl IdKind {
         matches!(self, Self::Department)
     }
 
-    /// 是否是运行日志记录
+    /// 是否是运行日志记录（通用 / 启动诊断 / 业务审计三类都算）
     pub fn is_log(self) -> bool {
-        matches!(self, Self::Log)
+        matches!(self, Self::Log | Self::LogBoot | Self::LogAudit)
+    }
+
+    /// 由 app_log.source 选日志类型的 kind：boot → [`Self::LogBoot`]，其余 → [`Self::LogAudit`]。
+    ///
+    /// 只用于新写入；迁移前的旧行保留 `Log`（0x0005）兼容。
+    pub fn for_log_source(source: &str) -> Self {
+        if source == "boot" {
+            Self::LogBoot
+        } else {
+            Self::LogAudit
+        }
     }
 
     /// 是否是组
@@ -265,6 +292,8 @@ mod tests {
             IdKind::ResourceKind,
             IdKind::Department,
             IdKind::Log,
+            IdKind::LogBoot,
+            IdKind::LogAudit,
             IdKind::Group,
         ] {
             assert_eq!(IdKind::from_u16(k.to_u16()), Some(k));
@@ -279,12 +308,14 @@ mod tests {
         assert_eq!(IdKind::ResourceKind as u16, 0x0003);
         assert_eq!(IdKind::Department as u16, 0x0004);
         assert_eq!(IdKind::Log as u16, 0x0005);
+        assert_eq!(IdKind::LogBoot as u16, 0x0006);
+        assert_eq!(IdKind::LogAudit as u16, 0x0007);
         assert_eq!(IdKind::Group as u16, 0x3FFF);
     }
 
     #[test]
     fn test_unknown() {
-        assert_eq!(IdKind::from_u16(0x0006), None);
+        assert_eq!(IdKind::from_u16(0x0008), None);
         assert_eq!(IdKind::from_u16(0x1000), None);
         assert_eq!(IdKind::from_u16(0x3FFE), None);
         assert_eq!(IdKind::from_u16(0xFFFF), None);
@@ -299,6 +330,8 @@ mod tests {
             IdKind::ResourceKind,
             IdKind::Department,
             IdKind::Log,
+            IdKind::LogBoot,
+            IdKind::LogAudit,
             IdKind::Group,
         ] {
             assert!(k.to_u16() <= 0x3FFF, "kind {:?} exceeds 14 bits", k);
@@ -313,7 +346,16 @@ mod tests {
         assert!(IdKind::ResourceKind.is_resource_kind());
         assert!(IdKind::Department.is_department());
         assert!(IdKind::Log.is_log());
+        assert!(IdKind::LogBoot.is_log());
+        assert!(IdKind::LogAudit.is_log());
         assert!(IdKind::Group.is_group());
+    }
+
+    #[test]
+    fn test_log_kind_from_source() {
+        assert_eq!(IdKind::for_log_source("boot"), IdKind::LogBoot);
+        assert_eq!(IdKind::for_log_source("audit"), IdKind::LogAudit);
+        assert_eq!(IdKind::for_log_source(""), IdKind::LogAudit);
     }
 
     #[test]

@@ -165,6 +165,22 @@ def main():
             assert obj.get("ok"), obj
             if obj["rows"]:
                 assert len(obj["headers"]) == len(obj["rows"][0]), obj
+        # app_log：id 自带时间（低 48 位）+ 类型（高位 kind）；页面只显示一列“时间”（由 id 还原），
+        # 不再单列裸 id。类型列由 id 高位 kind 解析；boot=启动诊断(0x0006) / audit=业务审计(0x0007)。
+        code, obj = req(mgmt, MB + "/api/identity/table?name=app_log", expect=200)
+        assert obj.get("ok"), obj
+        assert "时间" in obj["headers"], obj["headers"]
+        assert "id" not in obj["headers"], "id 与时间应合并为一列时间，不再单列裸 id"
+        ti = obj["headers"].index("类型")
+        si = obj["headers"].index("来源")
+        tmi = obj["headers"].index("时间")
+        for row in obj["rows"]:
+            expected = "启动诊断" if row[si] == "boot" else "业务审计"
+            assert row[ti] in (expected, "通用(旧)"), row
+            # 时间列由 id 还原，形如 YYYY-MM-DD HH:MM:SS
+            assert len(row[tmi]) == 19 and row[tmi][4] == "-", row
+        print("  app_log id=time+type OK (one time column; boot=启动诊断 / audit=业务审计)")
+
         code, obj = req(mgmt, MB + "/api/identity/table?name=sqlite_master", expect=400)
         assert obj.get("ok") is False, obj
         print("  whitelist + all readable tables OK")

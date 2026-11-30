@@ -484,16 +484,26 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             cpu_cols: &[4],
             guid_cols: &[1, 2],
         },
-        // 运行日志在资源库（ATTACH 为 res）：id 自带时间（Log kind + 低 48 位），无 ts 列。
-        // 时间列由 id 还原（id_time_cols），id 本身按线上字符串输出避免精度丢失。
+        // 运行日志在资源库（ATTACH 为 res）：id 自带时间（低 48 位）与类型（高 14 位 kind），无 ts 列。
+        // 时间已编码进 id 低 48 位、类型在高 14 位（kind）：一列 id 直接还原成可读时间，
+        // 不再单列展示裸 id + 还原时间（那就成了重复的两列）。类型列由高位 kind 现算。
         "app_log" => IdentityTable {
             label: "运行日志（启动诊断 + 业务审计，结构化；存于资源库）",
-            headers: &["id", "时间", "级别", "来源", "事件", "主体", "详情"],
-            sql: "SELECT id, id, level, source, event, subject, detail FROM res.app_log ORDER BY id DESC",
+            headers: &["时间", "类型", "级别", "来源", "事件", "主体", "详情"],
+            // 第 0 列 id 按低 48 位还原成时间（id_time_cols）；第 1 列按高位 kind 现算类型名。
+            // 排序直接用 id（高位类型固定时，id 大小即时间先后）。
+            sql: "SELECT id, \
+                  CASE (id >> 48) & 0x3FFF \
+                    WHEN 0x0005 THEN '通用(旧)' \
+                    WHEN 0x0006 THEN '启动诊断' \
+                    WHEN 0x0007 THEN '业务审计' \
+                    ELSE '未知' END, \
+                  level, source, event, subject, detail \
+                  FROM res.app_log ORDER BY id DESC",
             decode_card_col: None,
             time_cols: &[],
-            id_time_cols: &[1],
-            wire_cols: &[0],
+            id_time_cols: &[0],
+            wire_cols: &[],
             cpu_cols: &[],
             guid_cols: &[],
         },
