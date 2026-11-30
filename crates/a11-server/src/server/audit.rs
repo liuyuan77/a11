@@ -1,11 +1,11 @@
-//! 审计日志：把关键操作以追加方式写入本地文件，便于事后追溯。
+//! 审计日志：把关键操作写入 a11_audit.log（文本）+ 资源库 app_log（结构化）。
 //!
-//! 只用标准库（不引 tracing / log）：每行一条，格式
-//! `时间 | 事件 | 主体 | 详情`。时间戳复用项目自有 `now()`（北京时间），
-//! 文件句柄用 Mutex 保护，避免并发请求交错写入。
+//! 文本格式 `时间 | 事件 | 主体 | 详情` 保留给人工 grep 与旧阅读页；
+//! 结构化行写入 `app_log`（level=AUDIT, source=audit），供管理口按列检索，
+//! 解决「纯文本列单一」的问题。结构化记录的时间编码在 `app_log.id` 低 48 位
+//! （领域 Id，kind=Log），文本侧仍用 `now()`；不记录密码明文、会话 token。
 //!
-//! 记录范围：登录成功/失败、登出、改角色、花名册导入、改密（第二批）。
-//! 不记录密码明文、会话 token 等敏感值。
+//! 两条写路径彼此独立：库未注册（启动早期）或写入失败都不影响文本文件与审计主流程。
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -25,12 +25,15 @@ impl AuditLog {
         Ok(AuditLog { file: Arc::new(Mutex::new(file)) })
     }
 
-    /// 追加一条审计记录。写失败只打印警告，不影响主流程。
+    /// 追加一条审计记录：文本文件 + 结构化库表。
     pub(crate) fn record(&self, event: &str, subject: &str, detail: &str) {
         let line = format!("{} | {} | {} | {}\n", now(), event, subject, detail);
         let mut file = self.file.lock().unwrap();
         if let Err(e) = file.write_all(line.as_bytes()).and_then(|_| file.flush()) {
-            crate::bootlog::log_line(&format!("[警告] 审计日志写入失败: {e}"));
+            // 文本写失败时不再调 bootlog（它现在也入库），避免交叉持锁；结构化表仍会记录。
+            println!("[警告] 审计日志写入失败: {e}");
         }
+        drop(file);
+        crate::bootlog::log_db("AUDIT", "audit", event, subject, detail);
     }
 }

@@ -187,13 +187,13 @@
         <div class="msg" id="id-msg"></div>
         <div class="btn-row"><button class="btn btn-ghost" id="btn-id-refresh">刷新总览</button></div>
         <div class="id-grid" id="id-overview" style="margin-top:14px"></div>
-        <div class="note">这里展示的是服务端<b>实际打开</b>的身份库/资源库文件与运行状态，任何视图均<b>不含密码哈希</b>。仅本机回环可读，每次阅读都写审计日志。</div>
+        <div class="note">这里展示的是服务端<b>实际打开</b>的身份库/会话库/资源库文件与运行状态，任何视图均<b>不含密码哈希</b>。仅本机回环可读，每次阅读都写审计日志。</div>
       </div>
 
       <div class="card">
         <h2><span class="dot"></span>结构核对（实行情况）</h2>
         <div id="id-schema"></div>
-        <div class="note">打勾表示表存在、必需列齐全且无废弃列；这与服务端开库校验用的是同一套清单。Resource 库只放消息与离线队列，不放身份数据。</div>
+        <div class="note">打勾表示表存在、必需列齐全且无废弃列；这与服务端开库校验用的是同一套清单。会话库 a11_message.db 放 groups/relations/messages/offline_queue；Resource 库只放运行日志 app_log（启动诊断 + 业务审计，按列展示）。身份库不放会话数据。</div>
       </div>
 
       <div class="card">
@@ -388,11 +388,13 @@ async function loadIdentityOverview() {
     const v = d.data, id = v.identity;
     const pairs = [
       ['身份库路径', id.db + (id.db_exists ? '  ✓' : '  ✗')],
+      ['会话库路径', id.message_db + (id.message_exists ? '  ✓' : '  ✗')],
       ['资源库路径', id.resource_db + (id.resource_exists ? '  ✓' : '  ✗')],
       ['审计日志', id.audit_log + '（' + id.audit_bytes + ' 字节）'],
       ['PANGU 创世账号', id.pangu_seed ? '已注入 ✓' : '缺失 ✗'],
       ['兜底终端 Terminal:0', id.fallback_terminal ? '已注入 ✓' : '缺失 ✗'],
       ['身份库表', (v.main_tables || []).join('、')],
+      ['会话库表', (v.message_tables || []).join('、')],
       ['资源库表', (v.resource_tables || []).join('、')],
     ];
     $('id-overview').innerHTML = pairs.map(([k, val]) =>

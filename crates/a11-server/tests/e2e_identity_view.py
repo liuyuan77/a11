@@ -128,18 +128,22 @@ def main():
         d = obj["data"]
         ident = d["identity"]
         assert os.path.normcase(ident["db"]) == os.path.normcase(db), ident
+        assert os.path.normcase(ident["message_db"]) == os.path.normcase(
+            os.path.join(tmp, "a11_message.db")), ident
         assert os.path.normcase(ident["resource_db"]) == os.path.normcase(
             os.path.join(tmp, "a11_resource.db")), ident
-        assert ident["db_exists"] and ident["resource_exists"], ident
+        assert ident["db_exists"] and ident["message_exists"] and ident["resource_exists"], ident
         assert os.path.normcase(ident["audit_log"]) == os.path.normcase(audit), ident
         assert ident["pangu_seed"] and ident["fallback_terminal"], ident
-        assert set(d["resource_tables"]) == {"messages", "offline_queue"}, d["resource_tables"]
+        assert set(d["message_tables"]) == {"groups", "relations", "messages", "offline_queue"}, d["message_tables"]
+        assert set(d["resource_tables"]) <= {"app_log", "sqlite_sequence"}, d["resource_tables"]
         assert all(s["ok"] for s in d["schema"]), d["schema"]
         users_schema = [s for s in d["schema"] if s["table"] == "users"][0]
         assert users_schema["actual"] == ["id", "password", "name", "phone", "email"], users_schema
         assert users_schema["rows"] == 2, users_schema  # PANGU + 新用户
         names = set(t["name"] for t in d["tables"])
-        assert {"users", "id_cards", "terminals", "groups", "relations"}.issubset(names), names
+        assert {"users", "id_cards", "terminals"}.issubset(names), names
+        assert not {"groups", "relations"}.intersection(names), names
         print("  overview paths/schema/seed OK")
 
         # 4. 单表阅读
@@ -156,7 +160,7 @@ def main():
         assert len(cards) == 1 and cards[0][2] == CARD, obj["rows"]
         print("  id_cards table OK (decoded %s)" % CARD)
 
-        for name in ("departments", "department_members", "groups", "relations", "terminals"):
+        for name in ("departments", "department_members", "terminals"):
             code, obj = req(mgmt, MB + "/api/identity/table?name=" + name, expect=200)
             assert obj.get("ok"), obj
             if obj["rows"]:

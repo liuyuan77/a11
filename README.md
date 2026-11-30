@@ -127,9 +127,9 @@ powershell -ExecutionPolicy Bypass -File scripts\sync-release.ps1
   - **优雅重启**：`POST /api/restart`，经 watch 通道发 `Restart`，等业务口与管理口都在途收尾退出、端口释放后，由旧进程用相同命令行参数与环境变量拉起新进程重新接管（`CREATE_NEW_CONSOLE` 独立控制台）；管理 token 只在内存，重启即失效需重新登录。审计事件 `mgmt_restart`。
   - **优雅关停**：`POST /api/shutdown`，同样收尾流程但不再拉起新进程，审计事件 `mgmt_shutdown`。两者都避免在途 SQLite 写入被强杀。
 - **身份库阅读**：为检查分库实行情况提供的**只读**视图，不提供任何写操作。
-  - 总览展示服务端**实际打开**的身份库/资源库路径、审计日志位置、PANGU 创世种子与兜底终端 `Terminal:0` 是否已注入；
+  - 总览展示服务端**实际打开**的身份库/会话库/资源库路径、审计日志位置、PANGU 创世种子与兜底终端 `Terminal:0` 是否已注入；
   - 结构核对按开库校验的同一套清单逐表列出必需列、实际列、缺失列与废弃列（如 `users` 不应再有 `id_card_i64` / `role` / `created_at`）；
-  - 表内容可切换 `users` / `id_cards` / `departments` / `department_members` / `groups` / `relations` / `terminals`，列全部显式白名单，**任何视图都不含 `password` 哈希**；身份证列默认打码，可勾选显示完整号码；id 一律按工号文本输出，避免浏览器精度丢失；
+  - 表内容可切换 `users` / `id_cards` / `departments` / `department_members` / `terminals` / `app_log`，列全部显式白名单，**任何视图都不含 `password` 哈希**；身份证列默认打码，可勾选显示完整号码；id 一律按工号文本输出，避免浏览器精度丢失；会话表在独立的 `a11_message.db`，不进身份库阅读页；
   - 审计日志尾部可直接查看，验证「每次阅读身份库都写审计」本身已落实。
 
 对应只读接口（均需管理口登录）：`GET /api/identity/overview`、`GET /api/identity/table?name=<白名单表名>`、`GET /api/identity/audit?lines=<1..500>`。每次阅读写一条 `mgmt_identity_read` 审计记录；表名白名单外一律 400。
@@ -172,15 +172,15 @@ python3 crates/a11-server/tests/e2e.py
 
 ## 数据存储
 
-第一步分库（2026-11-29）后，**盘古工具先建好两个** SQLite 库，服务端只打开/写入数据：
+分库后由**盘古工具先建好三个** SQLite 库，服务端只打开/写入数据：
 
 - `a11_identity.db`（身份库，可用 `A11_DB` 环境变量覆盖路径）：
-  `users` / `groups` / `relations` / `id_cards` / `terminals`
-  - `a11_resource.db`（资源库，自动在身份库同目录推导，**不设独立环境变量**）：
-  `messages` / `offline_queue`；库不存在时由服务端创建空表（只有消息结构，无身份数据）
+  `users` / `departments` / `department_members` / `id_cards` / `terminals`
+- `a11_message.db`（会话库，自动在身份库同目录推导，**不设独立环境变量**）：
+  `groups` / `relations` / `messages` / `offline_queue`；旧库若把会话表留在身份库会直接拒绝启动，需先迁移
+- `a11_resource.db`（资源库，同目录推导，盘古建表服务端只填内容）：只放运行日志 `app_log`（启动诊断 + 业务审计）；`app_log.id` 是领域 Id（kind=`Log` + 低 48 位时间），时间编码进 id、无独立 ts 列，阅读页按 `datetime_of_id` 还原展示
 
-一个 SQLite 连接同时打开两库（`ATTACH ... AS res`），业务 SQL 未限定表名自动路由，无需改查询代码。
-**后续方向**：资源按来源/修改权拆成多个文件（用户 2026-11-29 初步考虑），当前仍是单资源库。
+一个 SQLite 连接同时 ATTACH 三库（`AS msg` / `AS res`），业务 SQL 未限定表名自动路由，无需改查询代码。身份库不再承载任何会话数据。
 
 所有主键均为 **INTEGER i64**，由服务端 `BeijingTimeId` 单调生成器按 `IdKind` 位编码产生（高 14 位为类型，低 48 位为时间戳）。
 线上 JSON 仍用十进制字符串承载 id，在收发边界通过 `id_string()` / `parse_id()` 转换，避免 JS `Number` 精度丢失。
@@ -191,12 +191,13 @@ python3 crates/a11-server/tests/e2e.py
 | 身份 | `users` | 工号、argon2 密码哈希、真实姓名（`IdKind::User`） |
 | 身份 | `departments` | 部门树：id / name / parent_id（`IdKind::Department=0x0004`；根 = `0x0004<<48`） |
 | 身份 | `department_members` | 用户 ↔ 部门成员关系（复合主键） |
-| 身份 | `groups` | 统一会话，含 2 人私聊与多人群聊（`IdKind::Group`） |
-| 身份 | `relations` | 用户 ↔ 群成员关系：`id` = 用户，`parent` = 群 |
 | 身份 | `id_cards` | 身份证压缩值，经专用接口查阅（第二步移交人事库） |
 | 身份 | `terminals` | 终端台账（设备认定状态机） |
-| 资源 | `messages` | 全量消息历史（`IdKind::Resource`） |
-| 资源 | `offline_queue` | 离线用户的待投递消息 |
+| 会话 | `groups` | 统一会话，含 2 人私聊与多人群聊（`IdKind::Group`） |
+| 会话 | `relations` | 用户 ↔ 群成员关系：`id` = 用户，`parent` = 群 |
+| 会话 | `messages` | 全量消息历史（`IdKind::Resource`） |
+| 会话 | `offline_queue` | 离线用户的待投递消息 |
+| 资源 | `app_log` | 启动诊断 + 业务审计，按列展示 |
 
 **开发初期不做历史迁移**：服务端启动时校验身份库表/列，发现旧结构直接报错退出；重建请用盘古工具。所有结构变更由盘古统一落地，细节见 `docs/身份库结构清单.md`。
 

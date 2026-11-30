@@ -1,9 +1,12 @@
-//! 数据库层：身份库/资源库结构、建库（仅盘古）、开库校验（服务端）、工号登录查找。
+//! 数据库层：身份库/消息库/资源库结构、建库（仅盘古）、开库校验（服务端）、工号登录查找。
 //!
 //! - 所有主键都是领域 `Id<i64>`（kind + time 位编码），数据库以 INTEGER 存储。
 //! - **建库能力只在盘古工具**（[`create_db_at`]：建表 + 注入 PANGU + 兜底终端）；
 //!   服务端只调 [`open_db`]（打开既有库并校验结构，不新建、不迁移、不注入），
 //!   避免任何"服务端自动生成身份"的逻辑形成后门（2026-11-29 定调）。
+//! - 单连接 ATTACH 三库：`main` = 身份库（人/部门/设备/身份证），`msg` = 会话库
+//!   （groups/relations/messages/offline_queue），`res` = 资源库（运行日志 app_log）。
+//!   业务 SQL 一律用不限定表名，由 SQLite 自动路由到所属库。
 //! - 开发初期无历史包袱：不做旧库迁移/补列，结构不符直接报错，由盘古重建。
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -14,12 +17,16 @@ use crate::model::{BeijingTimeId, DEPARTMENT_ROOT_ID};
 use crate::util::{datetime_i64, hash_password, to_wire};
 
 /// 身份库默认路径；可用环境变量 A11_DB 覆盖（便于独立测试实例）。
-/// 身份库含 users/groups/relations/id_cards/terminals，必须由盘古工具创建。
+/// 身份库只含 users/departments/department_members/id_cards/terminals，必须由盘古工具创建。
 pub const DB_PATH: &str = "a11_identity.db";
-/// 资源库固定为身份库同目录 `a11_resource.db`，含 messages/offline_queue。
-/// 当前资源库若不存在由服务端创建空表（无身份数据）；
-/// 后续方向：按资源来源/修改权拆成多个文件（用户 2026-11-29 初步考虑）。
+/// 会话库固定为身份库同目录 `a11_message.db`，含 groups/relations/messages/offline_queue。
+/// 会话数据与身份数据分文件：身份库不再承载任何聊天/群成员关系。
+pub const MESSAGE_DB_FILE: &str = "a11_message.db";
+/// 资源库固定为身份库同目录 `a11_resource.db`，当前只放运行日志 app_log。
+/// 由盘古建库，服务端只填内容（与身份库/会话库同原则：建表权只在盘古）。
 pub const RESOURCE_DB_FILE: &str = "a11_resource.db";
+/// 运行日志表名（盘古建、服务端写、管理口读）。
+pub const APP_LOG_TABLE: &str = "app_log";
 /// 创世种子（见 PANGU 设计文档）：只以 id 识别，只在盘古建库时注入
 pub const PANGU_ID: i64 = 0;
 
@@ -43,19 +50,10 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              dept_id INTEGER NOT NULL,
              PRIMARY KEY (user_id, dept_id)
          );
-         CREATE TABLE IF NOT EXISTS groups (
-             id INTEGER PRIMARY KEY,
-             name TEXT NOT NULL DEFAULT ''
-         );
          -- 身份证独立表：敏感字段不与 users 同资源，经专用接口查阅。
          CREATE TABLE IF NOT EXISTS id_cards (
              user_id INTEGER PRIMARY KEY,
              id_card_i64 INTEGER NOT NULL DEFAULT 0
-         );
-         CREATE TABLE IF NOT EXISTS relations (
-             id INTEGER NOT NULL,
-             parent INTEGER NOT NULL,
-             PRIMARY KEY (id, parent)
          );
          CREATE TABLE IF NOT EXISTS terminals (
              id INTEGER PRIMARY KEY,
@@ -86,10 +84,19 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
          );
          CREATE INDEX IF NOT EXISTS idx_terminals_guid ON terminals(machine_guid) WHERE length(machine_guid)=16;";
 
-/// 资源库表结构（第一步分库：messages / offline_queue 原样搬入，表结构一字不改）。
-/// 建在 ATTACH 的 `res` 库；索引名带 `res.` 限定，表名用未限定名由 SQLite 路由。
-const RESOURCE_SCHEMA: &str = "
-         CREATE TABLE IF NOT EXISTS res.messages (
+/// 会话库表结构：groups/relations（会话与成员）+ messages/offline_queue（消息与离线补发）。
+/// 建在 ATTACH 的 `msg` 库；索引名带 `msg.` 限定，表名用未限定名由 SQLite 路由。
+const MESSAGE_SCHEMA: &str = "
+         CREATE TABLE IF NOT EXISTS msg.groups (
+             id INTEGER PRIMARY KEY,
+             name TEXT NOT NULL DEFAULT ''
+         );
+         CREATE TABLE IF NOT EXISTS msg.relations (
+             id INTEGER NOT NULL,
+             parent INTEGER NOT NULL,
+             PRIMARY KEY (id, parent)
+         );
+         CREATE TABLE IF NOT EXISTS msg.messages (
              id INTEGER PRIMARY KEY,
              conv_id INTEGER NOT NULL,
              sender_id INTEGER NOT NULL,
@@ -97,12 +104,25 @@ const RESOURCE_SCHEMA: &str = "
              content TEXT NOT NULL,
              created_at TEXT NOT NULL
          );
-         CREATE TABLE IF NOT EXISTS res.offline_queue (
+         CREATE TABLE IF NOT EXISTS msg.offline_queue (
              user_id INTEGER NOT NULL,
              message_id INTEGER NOT NULL,
              PRIMARY KEY (user_id, message_id)
          );
-         CREATE INDEX IF NOT EXISTS res.idx_msg_conv ON messages(conv_id, created_at);";
+         CREATE INDEX IF NOT EXISTS msg.idx_msg_conv ON messages(conv_id, created_at);";
+
+/// 资源库表结构：只放运行日志 `app_log`（盘古建表，服务端只填内容）。
+/// `id` 为领域 Id（`IdKind::Log` 高 14 位 + 低 48 位内部时间毫秒，时间编码进 id，无独立 ts 列），
+/// 由服务端单调生成；盘古只建空表结构，不写任何日志数据。
+const RESOURCE_SCHEMA: &str = "
+         CREATE TABLE IF NOT EXISTS res.app_log (
+             id INTEGER PRIMARY KEY,
+             level TEXT NOT NULL,
+             source TEXT NOT NULL,
+             event TEXT NOT NULL DEFAULT '',
+             subject TEXT NOT NULL DEFAULT '',
+             detail TEXT NOT NULL DEFAULT ''
+         );";
 
 /// 唯一性索引（盘古建库时创建；服务端不建索引）。
 const INDEX_SCHEMA: &str = "
@@ -124,17 +144,27 @@ pub fn identity_db_path() -> String {
     std::env::var("A11_DB").unwrap_or_else(|_| DB_PATH.to_string())
 }
 
-/// 资源库路径 = 身份库同目录 `a11_resource.db`（固定文件名，不另设环境变量）。
+/// 由身份库路径推导同目录分库文件（固定文件名，不另设环境变量）。
 /// 公开给管理口展示实际路径；推导规则仍只此一份。
-pub fn resource_db_path(identity_path: &str) -> std::path::PathBuf {
+fn sibling_db_path(identity_path: &str, file: &str) -> std::path::PathBuf {
     let p = std::path::Path::new(identity_path);
     match p.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.join(RESOURCE_DB_FILE),
-        _ => std::path::PathBuf::from(RESOURCE_DB_FILE),
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(file),
+        _ => std::path::PathBuf::from(file),
     }
 }
 
-/// 统计指定 schema（main / res）里的表数量。schema 只传内部常量，无注入风险。
+/// 会话库路径 = 身份库同目录 `a11_message.db`。
+pub fn message_db_path(identity_path: &str) -> std::path::PathBuf {
+    sibling_db_path(identity_path, MESSAGE_DB_FILE)
+}
+
+/// 资源库路径 = 身份库同目录 `a11_resource.db`。
+pub fn resource_db_path(identity_path: &str) -> std::path::PathBuf {
+    sibling_db_path(identity_path, RESOURCE_DB_FILE)
+}
+
+/// 统计指定 schema（main / msg / res）里的表数量。schema 只传内部常量，无注入风险。
 fn count_table(conn: &Connection, schema: &str, table: &str) -> Result<i64> {
     let sql = format!(
         "SELECT COUNT(*) FROM {schema}.sqlite_master WHERE type='table' AND name=?1"
@@ -145,9 +175,15 @@ fn count_table(conn: &Connection, schema: &str, table: &str) -> Result<i64> {
 /// 服务端开库前的结构校验：身份库必须恰好是盘古建出的当前形态。
 /// 不做任何 ALTER/DROP；发现旧结构直接报错，让用户用盘古重建。
 fn verify_identity(conn: &Connection) -> Result<()> {
-    for table in ["users", "groups", "relations", "id_cards", "terminals", "departments", "department_members"] {
+    for table in ["users", "id_cards", "terminals", "departments", "department_members"] {
         if count_table(conn, "main", table)? == 0 {
             bail!("身份库缺少必需表 {table}；请先用盘古工具建库");
+        }
+    }
+    // 旧库把会话表留在身份库：明确拒绝，要求先迁移到 a11_message.db。
+    for table in ["groups", "relations"] {
+        if count_table(conn, "main", table)? > 0 {
+            bail!("身份库残留会话表 {table}，请先迁移到 {MESSAGE_DB_FILE}");
         }
     }
     let cols: Vec<String> = conn
@@ -201,12 +237,23 @@ pub fn create_db_at(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connectio
     let schema = identity_schema();
     conn.execute_batch(&schema).context("创建身份表失败")?;
 
-    // 身份库不得残留资源表：有则拒绝，避免静默丢数据（开发初期无历史库需迁移）。
-    for table in ["messages", "offline_queue"] {
+    // 身份库不得残留会话/资源表：有则拒绝，避免静默丢数据（开发初期无历史库需迁移）。
+    for table in ["groups", "relations", "messages", "offline_queue"] {
         if count_table(&conn, "main", table)? > 0 {
-            bail!("身份库内发现资源表 {table}，请先用新版盘古重建库");
+            bail!("身份库内发现会话表 {table}，请先迁移到 {MESSAGE_DB_FILE} 再重建库");
         }
     }
+
+    let msg_path = message_db_path(db_path);
+    conn.execute(
+        "ATTACH DATABASE ?1 AS msg",
+        params![msg_path.to_string_lossy().as_ref()],
+    )
+    .context("ATTACH 会话库失败")?;
+    conn.execute_batch("PRAGMA msg.journal_mode=WAL;")
+        .context("会话库开启 WAL 失败")?;
+    conn.execute_batch(MESSAGE_SCHEMA)
+        .context("创建会话库表失败")?;
 
     let res_path = resource_db_path(db_path);
     conn.execute(
@@ -246,8 +293,8 @@ pub fn create_db_at(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connectio
     Ok(conn)
 }
 
-/// 服务端按指定路径打开既有身份库：只校验，不新建、不迁移、不注入种子。
-/// 资源库若不存在则创建一份空库（仅消息表，无身份数据）。
+/// 服务端按指定路径打开既有身份库：只校验，不新建、不迁移、不注入种子、不建表。
+/// 会话库与资源库都必须已存在且结构完整（由盘古建）；服务端只往 app_log 填内容。
 pub fn open_db_at(db_path: &str) -> Result<Connection> {
     if !std::path::Path::new(db_path).exists() {
         bail!(
@@ -258,23 +305,34 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
         .context("打开身份库失败（请用盘古工具建库）")?;
     verify_identity(&conn)?;
 
+    let msg_path = message_db_path(db_path);
+    if !msg_path.exists() {
+        bail!(
+            "会话库不存在：{}\n请迁移旧库的 groups/relations/messages/offline_queue 或用盘古重建",
+            msg_path.display()
+        );
+    }
+    conn.execute(
+        "ATTACH DATABASE ?1 AS msg",
+        params![msg_path.to_string_lossy().as_ref()],
+    )
+    .context("ATTACH 会话库失败")?;
+    conn.execute_batch("PRAGMA msg.journal_mode=WAL;")?;
+    for table in ["groups", "relations", "messages", "offline_queue"] {
+        if count_table(&conn, "msg", table)? == 0 {
+            bail!("会话库缺少必需表 {table}；请迁移旧数据或用盘古重建库");
+        }
+    }
+
     let res_path = resource_db_path(db_path);
-    let res_existed = res_path.exists();
     conn.execute(
         "ATTACH DATABASE ?1 AS res",
         params![res_path.to_string_lossy().as_ref()],
     )
     .context("ATTACH 资源库失败")?;
     conn.execute_batch("PRAGMA res.journal_mode=WAL;")?;
-    if res_existed {
-        for table in ["messages", "offline_queue"] {
-            if count_table(&conn, "res", table)? == 0 {
-                bail!("资源库缺少必需表 {table}；请用盘古工具重建库");
-            }
-        }
-    } else {
-        println!("[资源库] 不存在，创建空库：{}", res_path.display());
-        conn.execute_batch(RESOURCE_SCHEMA).context("创建资源库失败")?;
+    if count_table(&conn, "res", APP_LOG_TABLE)? == 0 {
+        bail!("资源库缺少必需表 {APP_LOG_TABLE}；请用盘古重建库（服务端不建表）");
     }
     Ok(conn)
 }
@@ -392,11 +450,16 @@ mod tests {
     }
 
     #[test]
-    fn resource_db_path_is_next_to_identity_db() {
+    fn sibling_db_paths_are_next_to_identity_db() {
         let dir = std::env::temp_dir().join("a11_path_helper_test");
         let id = dir.join(DB_PATH);
+        assert_eq!(message_db_path(id.to_str().unwrap()), dir.join(MESSAGE_DB_FILE));
         assert_eq!(resource_db_path(id.to_str().unwrap()), dir.join(RESOURCE_DB_FILE));
         // 相对路径（无父目录）时回落为当前目录的文件名。
+        assert_eq!(
+            message_db_path(DB_PATH),
+            std::path::PathBuf::from(MESSAGE_DB_FILE)
+        );
         assert_eq!(
             resource_db_path(DB_PATH),
             std::path::PathBuf::from(RESOURCE_DB_FILE)
@@ -425,7 +488,7 @@ mod tests {
     }
 
     #[test]
-    fn pangu_creates_both_dbs_and_server_only_opens() {
+    fn pangu_creates_three_dbs_and_server_only_opens() {
         let dir = std::env::temp_dir().join(format!(
             "a11_pangu_test_{}_{}",
             std::process::id(),
@@ -438,7 +501,7 @@ mod tests {
         let id_path = dir.join("a11_identity.db");
         let path_s = id_path.to_string_lossy().to_string();
 
-        // 只有盘古能建库：身份库 5 表 + 资源库 2 表，PANGU 与兜底终端已注入。
+        // 只有盘古能建库：身份库 5 表（无会话表）+ 会话库 4 表，PANGU 与兜底终端已注入。
         let mut ids = BeijingTimeId::new(1);
         {
             let conn = create_db_at(&path_s, &mut ids).unwrap();
@@ -454,10 +517,27 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(fallback, 1, "兜底终端应由盘古注入");
+            for table in ["groups", "relations"] {
+                assert_eq!(count_table(&conn, "main", table).unwrap(), 0);
+                assert_eq!(count_table(&conn, "msg", table).unwrap(), 1);
+            }
             for table in ["messages", "offline_queue"] {
                 assert_eq!(count_table(&conn, "main", table).unwrap(), 0);
-                assert_eq!(count_table(&conn, "res", table).unwrap(), 1);
+                assert_eq!(count_table(&conn, "msg", table).unwrap(), 1);
             }
+            // app_log 也由盘古建在资源库：身份/会话库都不该有它。
+            assert_eq!(count_table(&conn, "res", APP_LOG_TABLE).unwrap(), 1);
+            assert_eq!(count_table(&conn, "main", APP_LOG_TABLE).unwrap(), 0);
+            assert_eq!(count_table(&conn, "msg", APP_LOG_TABLE).unwrap(), 0);
+            // app_log 列：id 自带时间（无独立 ts 列），服务端只 INSERT。
+            let cols: Vec<String> = conn
+                .prepare("PRAGMA res.table_info(app_log)")
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(1))
+                .unwrap()
+                .collect::<std::result::Result<_, _>>()
+                .unwrap();
+            assert_eq!(cols, ["id", "level", "source", "event", "subject", "detail"]);
         }
 
         // 服务端只打开：文件已存在时可读；再开仍幂等。

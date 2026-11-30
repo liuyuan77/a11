@@ -41,7 +41,7 @@ use crate::config::{addr_port, valid_addr, ConfigFile, SecurityConfig};
 use crate::db::find_login;
 use crate::state::AppState;
 use crate::util::{to_wire, verify_password};
-use a11::util::{datetime_i64_from_text, datetime_text};
+use a11::util::{datetime_i64_from_text, datetime_of_id, datetime_text};
 
 /// 管理会话 cookie（与业务 `a11_sid` 完全隔离；本机回环，不加 Secure）。
 const MGMT_COOKIE: &str = "a11_mgmt";
@@ -398,6 +398,8 @@ struct IdentityTable {
     decode_card_col: Option<usize>,
     /// 这些列是 DateTime 内部 i64 毫秒，显示时换算成 `YYYY-MM-DD HH:MM:SS`。
     time_cols: &'static [usize],
+    /// 这些列是领域 id（i64），时间编码在低 48 位，显示时经 datetime_of_id 还原。
+    id_time_cols: &'static [usize],
     /// 这些列是领域 id（i64），须转成线上字符串。
     wire_cols: &'static [usize],
     /// 这些列存 ProcessorId 的 i64 位模式，显示时还原成 16 位 hex（兼容旧 TEXT 行）。
@@ -406,14 +408,16 @@ struct IdentityTable {
     guid_cols: &'static [usize],
 }
 
-const IDENTITY_TABLE_NAMES: &[&str] = &[
+/// 阅读页「表内容」可点开的表 = 身份库表（EXPECTED_IDENTITY_SCHEMA 一一对应）
+/// + 运行日志（资源库 app_log，非身份结构，不参与开库校验，只按列展示诊断与审计）。
+/// 会话表 groups/relations/messages 已迁至独立会话库 a11_message.db，不在身份阅读页。
+const READABLE_TABLE_NAMES: &[&str] = &[
     "users",
     "id_cards",
     "departments",
     "department_members",
-    "groups",
-    "relations",
     "terminals",
+    "app_log",
 ];
 
 fn identity_table_spec(name: &str) -> Option<IdentityTable> {
@@ -424,6 +428,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             sql: "SELECT id, name, phone, COALESCE(email,'') FROM users ORDER BY name",
             decode_card_col: None,
             time_cols: &[],
+            id_time_cols: &[],
             wire_cols: &[0],
             cpu_cols: &[],
             guid_cols: &[],
@@ -435,6 +440,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
                   FROM id_cards c LEFT JOIN users u ON u.id = c.user_id ORDER BY u.name",
             decode_card_col: Some(2),
             time_cols: &[],
+            id_time_cols: &[],
             wire_cols: &[0],
             cpu_cols: &[],
             guid_cols: &[],
@@ -445,6 +451,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             sql: "SELECT id, name, parent_id FROM departments ORDER BY name",
             decode_card_col: None,
             time_cols: &[],
+            id_time_cols: &[],
             wire_cols: &[0, 2],
             cpu_cols: &[],
             guid_cols: &[],
@@ -455,26 +462,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             sql: "SELECT user_id, dept_id FROM department_members ORDER BY dept_id, user_id",
             decode_card_col: None,
             time_cols: &[],
-            wire_cols: &[0, 1],
-            cpu_cols: &[],
-            guid_cols: &[],
-        },
-        "groups" => IdentityTable {
-            label: "会话 Group",
-            headers: &["会话号", "名称"],
-            sql: "SELECT id, name FROM groups ORDER BY id DESC",
-            decode_card_col: None,
-            time_cols: &[],
-            wire_cols: &[0],
-            cpu_cols: &[],
-            guid_cols: &[],
-        },
-        "relations" => IdentityTable {
-            label: "会话成员（id=用户，parent=会话）",
-            headers: &["工号", "会话号"],
-            sql: "SELECT id, parent FROM relations ORDER BY parent, id",
-            decode_card_col: None,
-            time_cols: &[],
+            id_time_cols: &[],
             wire_cols: &[0, 1],
             cpu_cols: &[],
             guid_cols: &[],
@@ -491,9 +479,23 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
                   monitors, status, review, first_seen, last_hello, audit, cpu_model FROM terminals ORDER BY id",
             decode_card_col: None,
             time_cols: &[13, 17, 18],
+            id_time_cols: &[],
             wire_cols: &[0],
             cpu_cols: &[4],
             guid_cols: &[1, 2],
+        },
+        // 运行日志在资源库（ATTACH 为 res）：id 自带时间（Log kind + 低 48 位），无 ts 列。
+        // 时间列由 id 还原（id_time_cols），id 本身按线上字符串输出避免精度丢失。
+        "app_log" => IdentityTable {
+            label: "运行日志（启动诊断 + 业务审计，结构化；存于资源库）",
+            headers: &["id", "时间", "级别", "来源", "事件", "主体", "详情"],
+            sql: "SELECT id, id, level, source, event, subject, detail FROM res.app_log ORDER BY id DESC",
+            decode_card_col: None,
+            time_cols: &[],
+            id_time_cols: &[1],
+            wire_cols: &[0],
+            cpu_cols: &[],
+            guid_cols: &[],
         },
         _ => return None,
     })
@@ -505,8 +507,6 @@ const EXPECTED_IDENTITY_SCHEMA: &[(&str, &[&str])] = &[
     ("id_cards", &["user_id", "id_card_i64"]),
     ("departments", &["id", "name", "parent_id"]),
     ("department_members", &["user_id", "dept_id"]),
-    ("groups", &["id", "name"]),
-    ("relations", &["id", "parent"]),
     (
         "terminals",
         &[
@@ -540,6 +540,7 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
     use rusqlite::params;
 
     let db_path = a11::db::identity_db_path();
+    let msg_path = a11::db::message_db_path(&db_path).to_string_lossy().into_owned();
     let res_path = a11::db::resource_db_path(&db_path).to_string_lossy().into_owned();
     let db = st.app.db.lock().unwrap();
 
@@ -551,6 +552,7 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
             .collect::<std::result::Result<Vec<_>, _>>()?)
     };
     let main_tables = table_names("main")?;
+    let msg_tables = table_names("msg")?;
     let res_tables = table_names("res")?;
 
     let mut schema_view = Vec::new();
@@ -604,7 +606,7 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
 
     let audit_path = st.app.config.audit_log.clone();
     let audit_bytes = std::fs::metadata(&audit_path).map(|m| m.len()).unwrap_or(0);
-    let tables: Vec<Value> = IDENTITY_TABLE_NAMES
+    let tables: Vec<Value> = READABLE_TABLE_NAMES
         .iter()
         .map(|name| {
             let spec = identity_table_spec(name).unwrap();
@@ -615,8 +617,10 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
     Ok(json!({
         "identity": {
             "db": db_path,
+            "message_db": msg_path,
             "resource_db": res_path,
             "db_exists": std::path::Path::new(&db_path).exists(),
+            "message_exists": std::path::Path::new(&msg_path).exists(),
             "resource_exists": std::path::Path::new(&res_path).exists(),
             "audit_log": audit_path,
             "audit_bytes": audit_bytes,
@@ -625,6 +629,7 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
         },
         "schema": schema_view,
         "main_tables": main_tables,
+        "message_tables": msg_tables,
         "resource_tables": res_tables,
         "tables": tables,
     }))
@@ -704,6 +709,15 @@ fn read_identity_table(db: &Connection, spec: &IdentityTable) -> Result<(Vec<Str
                 *v = json!(match v {
                     Value::Number(n) => n.as_i64().map(datetime_text).unwrap_or_default(),
                     Value::String(s) => datetime_text(datetime_i64_from_text(s)),
+                    _ => String::new(),
+                });
+            }
+        }
+        // 时间编码在领域 id 的低 48 位：从 id 还原可读时间（app_log 用）。
+        for &i in spec.id_time_cols {
+            if let Some(v) = cells.get_mut(i) {
+                *v = json!(match v {
+                    Value::Number(n) => n.as_i64().map(datetime_of_id).unwrap_or_default(),
                     _ => String::new(),
                 });
             }
@@ -820,7 +834,7 @@ mod tests {
 
     #[test]
     fn identity_whitelist_never_reads_password() {
-        for name in IDENTITY_TABLE_NAMES {
+        for name in READABLE_TABLE_NAMES {
             let spec = identity_table_spec(name).unwrap();
             assert!(!spec.sql.contains("password"), "{name} 不得读取 password");
             assert!(!spec.headers.is_empty(), "{name} 缺少表头");
@@ -830,7 +844,7 @@ mod tests {
             assert!(identity_table_spec(bad).is_none(), "{bad} 不应可读");
         }
         // 只有 id_cards 需要解压身份证列。
-        for name in IDENTITY_TABLE_NAMES {
+        for name in READABLE_TABLE_NAMES {
             let spec = identity_table_spec(name).unwrap();
             assert_eq!(spec.decode_card_col.is_some(), *name == "id_cards");
         }
@@ -838,12 +852,17 @@ mod tests {
 
     #[test]
     fn expected_schema_covers_all_readable_tables() {
-        for name in IDENTITY_TABLE_NAMES {
+        for (name, _) in EXPECTED_IDENTITY_SCHEMA {
             assert!(
-                EXPECTED_IDENTITY_SCHEMA.iter().any(|(t, _)| t == name),
-                "可读表 {name} 必须有结构核对项"
+                READABLE_TABLE_NAMES.contains(name),
+                "身份表 {name} 必须可阅读"
             );
         }
+        // app_log 是运行日志（资源库），可读但不属于身份结构核对项，属预期例外。
+        assert_eq!(
+            READABLE_TABLE_NAMES.len(),
+            EXPECTED_IDENTITY_SCHEMA.len() + 1
+        );
     }
 
     #[test]

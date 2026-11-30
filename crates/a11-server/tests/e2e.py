@@ -8,11 +8,15 @@
      A11_DB=<临时目录>/a11_identity.db cargo run --bin server
   2. 再运行：python tests/e2e.py
 
+注意：本脚本会临时把 PANGU 密码改成随机值，退出时由 atexit 自动还原为 admin123；
+      仍请勿对生产库运行，以免中途异常中断留下脏数据。
+
 服务端为 HTTP(S)：静态网页 + /api/cmd（命令）+ /api/events（事件轮询），
 本测试用 urllib + Cookie 模拟浏览器会话，覆盖：
 单人录入、登录、全员权限、私聊复用、群聊、消息收发、离线缓存补发、
 历史分页、增量 Block 同步、静态网页服务。
 """
+import atexit
 import http.cookiejar
 import json
 import secrets
@@ -122,7 +126,19 @@ def main():
     assert all(d["parent_id"] != "0" for d in depts), f"根节点仍是裸 0：{depts}"
     assert not depts or any(d["parent_id"] == dept_root for d in depts), \
         f"缺少高位 0x0004 的根节点：{depts}"
-    admin.call("change_password", old_password="admin123", new_password="e2e_admin_pwd")
+    # 验证 change_password 仍可用；务必在进程退出时还原 admin123，
+    # 否则本脚本跑在常驻库上会把运维口密码改成随机值（曾发生过）。
+    E2E_PWD = "e2e_admin_pwd"
+    admin.call("change_password", old_password="admin123", new_password=E2E_PWD)
+
+    def _restore_admin_password():
+        try:
+            admin.call("change_password", old_password=E2E_PWD, new_password="admin123")
+            print("[cleanup] PANGU 密码已还原为 admin123")
+        except Exception as exc:
+            print("[警告] 还原 admin123 失败，请手动改回：", exc)
+
+    atexit.register(_restore_admin_password)
 
     # 每个测试用户用唯一手机号 / 邮箱 / 身份证，保证可在同一库重复执行
     def enroll(name, phone_tail, email_local, idcard):

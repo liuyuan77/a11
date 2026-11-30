@@ -10,6 +10,7 @@
 //! 0x0002  Resource      资源实例
 //! 0x0003  ResourceKind  资源类型定义
 //! 0x0004  Department    部门（独立 departments 表，自包含 parent_id + 成员表）
+//! 0x0005  Log           运行日志记录（app_log；时间编码在低 48 位）
 //! 0x3FFF  Group         组（会话 / 项目；不再承载部门）
 //! ```
 //!
@@ -128,10 +129,10 @@
 //! # 扩展性
 //!
 //! 资源细分不扩展 kind 枚举，而是新增 `ResourceKind` 记录。
-//! `IdKind` 保持 6 个粗分类，长期稳定。
+//! `IdKind` 只放长期稳定的粗分类（当前 7 个：含日志 Log）。
 //!
 //! 未来需要新的大类（如“流程节点”、“归档”等）时，
-//! 在 0x0005 ~ 0x3FFE 之间分配新值。
+//! 在 0x0006 ~ 0x3FFE 之间分配新值（0x0005 已分配给 Log）。
 
 use serde::{Deserialize, Serialize};
 
@@ -170,6 +171,12 @@ pub enum IdKind {
     /// 独立表 `departments`（parent_id 自含层级）+ `department_members`（成员）。
     Department = 0x0004,
 
+    /// 运行日志记录
+    ///
+    /// 资源库 `app_log.id`：高 14 位是本 kind，低 48 位为记录时间（内部 i64 毫秒），
+    /// 时间直接编码进 id，不再单设 ts 列。同一毫秒多条由 TimeId 单调生成器递增区分。
+    Log = 0x0005,
+
     /// 组
     ///
     /// 事实拥有者通过 `groups.owner_id`，层级通过 `org_edges`，
@@ -190,6 +197,7 @@ impl IdKind {
             0x0002 => Some(Self::Resource),
             0x0003 => Some(Self::ResourceKind),
             0x0004 => Some(Self::Department),
+            0x0005 => Some(Self::Log),
             0x3FFF => Some(Self::Group),
             _ => None,
         }
@@ -229,6 +237,11 @@ impl IdKind {
         matches!(self, Self::Department)
     }
 
+    /// 是否是运行日志记录
+    pub fn is_log(self) -> bool {
+        matches!(self, Self::Log)
+    }
+
     /// 是否是组
     pub fn is_group(self) -> bool {
         matches!(self, Self::Group)
@@ -251,6 +264,7 @@ mod tests {
             IdKind::Resource,
             IdKind::ResourceKind,
             IdKind::Department,
+            IdKind::Log,
             IdKind::Group,
         ] {
             assert_eq!(IdKind::from_u16(k.to_u16()), Some(k));
@@ -264,12 +278,13 @@ mod tests {
         assert_eq!(IdKind::Resource as u16, 0x0002);
         assert_eq!(IdKind::ResourceKind as u16, 0x0003);
         assert_eq!(IdKind::Department as u16, 0x0004);
+        assert_eq!(IdKind::Log as u16, 0x0005);
         assert_eq!(IdKind::Group as u16, 0x3FFF);
     }
 
     #[test]
     fn test_unknown() {
-        assert_eq!(IdKind::from_u16(0x0005), None);
+        assert_eq!(IdKind::from_u16(0x0006), None);
         assert_eq!(IdKind::from_u16(0x1000), None);
         assert_eq!(IdKind::from_u16(0x3FFE), None);
         assert_eq!(IdKind::from_u16(0xFFFF), None);
@@ -283,6 +298,7 @@ mod tests {
             IdKind::Resource,
             IdKind::ResourceKind,
             IdKind::Department,
+            IdKind::Log,
             IdKind::Group,
         ] {
             assert!(k.to_u16() <= 0x3FFF, "kind {:?} exceeds 14 bits", k);
@@ -296,6 +312,7 @@ mod tests {
         assert!(IdKind::Resource.is_resource());
         assert!(IdKind::ResourceKind.is_resource_kind());
         assert!(IdKind::Department.is_department());
+        assert!(IdKind::Log.is_log());
         assert!(IdKind::Group.is_group());
     }
 

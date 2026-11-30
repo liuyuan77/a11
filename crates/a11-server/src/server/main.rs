@@ -112,12 +112,13 @@ fn respawn_self() -> Result<()> {
 /// release 启动成功后，用系统默认浏览器打开回环管理口配置页，替代原来的 cmd 黑窗
 /// ——弹出来的是网页配置（状态/配置/优雅关停），比一个只有几行字的控制台有用。
 ///
+/// `scheme` 与业务口保持一致：TLS 开启时管理口也是 HTTPS，故这里传 "https"。
 /// 三重保护，避免误弹 / 重复弹：
 /// - 仅 release（非 debug）构建启用；debug 与 e2e 不受影响；
 /// - `A11_RESPAWNED=1` 的重启子进程不弹（只有用户最初启动那次弹）；
 /// - `A11_NO_OPEN_MANAGE=1` 可显式关闭（无人值守 / 服务器无桌面场景）。
 #[cfg(not(debug_assertions))]
-fn open_manage_page(manage_addr: &str) {
+fn open_manage_page(manage_addr: &str, scheme: &str) {
     use std::process::Command;
     #[cfg(windows)]
     use std::os::windows::process::CommandExt;
@@ -127,7 +128,7 @@ fn open_manage_page(manage_addr: &str) {
     {
         return;
     }
-    let url = format!("http://{manage_addr}/");
+    let url = format!("{scheme}://{manage_addr}/");
     let mut cmd = Command::new("cmd");
     cmd.args(["/c", "start", "", &url]);
     #[cfg(windows)]
@@ -142,7 +143,7 @@ fn open_manage_page(manage_addr: &str) {
 }
 
 #[cfg(debug_assertions)]
-fn open_manage_page(_manage_addr: &str) {}
+fn open_manage_page(_manage_addr: &str, _scheme: &str) {}
 
 /// 入口薄壳：GUI 子系统下没有控制台，顶层 `Err`（端口占用 / 库打不开 / 证书失败等）
 /// 若直接由运行时打印会看不到，这里统一落盘到 server.log 再以非 0 退出。
@@ -171,6 +172,10 @@ async fn run() -> Result<()> {
     let ids = BeijingTimeId::new(0);
     // 只打开盘古建好的库：库不存在 / 结构不符直接报错退出，不自建、不迁移。
     let conn = open_db()?;
+    // 日志结构化入库：资源库路径 = 身份库同目录，注册独立连接往盘古建好的 app_log 填内容。
+    // 服务端不建表；失败不影响启动（日志仍落 server.log 文本文件），故只警告不中断。
+    let res_path = a11::db::resource_db_path(&a11::db::identity_db_path());
+    bootlog::attach_log_db(&res_path);
     let cfg = config::SecurityConfig::from_env();
     let audit = match audit::AuditLog::open(&cfg.audit_log) {
         Ok(a) => Some(a),
@@ -194,7 +199,8 @@ async fn run() -> Result<()> {
     );
     let app = http::build_router(state.clone());
 
-    // 管理口只绑回环、永远明文 HTTP（不经外部 TLS），两个服务共享关停信号。
+    // 管理口只绑回环；TLS 开启时与业务口共用同一套 rustls 配置（同一张自签证书，
+    // SAN 含 127.0.0.1），也走 HTTPS，避免「明文不安全」；两服务共享关停信号。
     let manage_state = ManageState::new(
         state,
         shutdown_tx,
@@ -208,13 +214,17 @@ async fn run() -> Result<()> {
         // 进程内 HTTPS：rustls 终结 TLS，自签证书首次启动自动生成
         tls::ensure_cert(&tls_cert, &tls_key).context("准备 TLS 证书失败")?;
         let server_cfg = tls::server_config(&tls_cert, &tls_key)?;
-        let tls_cfg = axum_server::tls_rustls::RustlsConfig::from_config(server_cfg);
+        let tls_cfg = axum_server::tls_rustls::RustlsConfig::from_config(server_cfg.clone());
+        let manage_tls_cfg = axum_server::tls_rustls::RustlsConfig::from_config(server_cfg);
         let addr: SocketAddr = addr.parse().context("地址格式错误")?;
+        let manage_addr_sock: SocketAddr = manage_addr.parse().context("管理口地址格式错误")?;
         bootlog::log_line(&format!("[a11 服务端] 已启动（HTTPS），浏览器访问 https://{addr}"));
         bootlog::log_line("[提示] 自签证书首次访问会有“不安全”警告，选“高级 → 继续前往”即可");
-        bootlog::log_line(&format!("[a11 管理口] 已启动（仅本机）：http://{manage_addr}"));
+        bootlog::log_line(&format!(
+            "[a11 管理口] 已启动（仅本机 · HTTPS）：https://{manage_addr}"
+        ));
         bootlog::log_line("[提示] 配置修改与优雅关停请访问管理口，业务口不提供这些能力");
-        open_manage_page(&manage_addr);
+        open_manage_page(&manage_addr, "https");
 
         let handle = axum_server::Handle::new();
         let h2 = handle.clone();
@@ -224,13 +234,18 @@ async fn run() -> Result<()> {
             h2.graceful_shutdown(Some(Duration::from_secs(8)));
         });
 
-        let manage_rx = shutdown_rx.clone();
+        // 管理口同样用 bind_rustls + Handle 做优雅关停，与业务口共享关停信号。
+        let manage_handle = axum_server::Handle::new();
+        let mh2 = manage_handle.clone();
+        let mrx = shutdown_rx.clone();
+        tokio::spawn(async move {
+            wait_shutdown(mrx).await;
+            mh2.graceful_shutdown(Some(Duration::from_secs(8)));
+        });
         let manage_task = tokio::spawn(async move {
-            let listener = TcpListener::bind(&manage_addr)
-                .await
-                .expect("管理口绑定端口失败");
-            axum::serve(listener, manage_app.into_make_service())
-                .with_graceful_shutdown(wait_shutdown(manage_rx))
+            axum_server::bind_rustls(manage_addr_sock, manage_tls_cfg)
+                .handle(manage_handle)
+                .serve(manage_app.into_make_service())
                 .await
         });
 
@@ -245,7 +260,7 @@ async fn run() -> Result<()> {
         let listener = TcpListener::bind(&addr).await.context("绑定端口失败")?;
         bootlog::log_line(&format!("[a11 服务端] 已启动，浏览器访问 http://{addr}"));
         bootlog::log_line(&format!("[a11 管理口] 已启动（仅本机）：http://{manage_addr}"));
-        open_manage_page(&manage_addr);
+        open_manage_page(&manage_addr, "http");
 
         let manage_rx = shutdown_rx.clone();
         let manage_task = tokio::spawn(async move {
