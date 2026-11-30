@@ -32,6 +32,9 @@ use a11::util::{datetime_i64_from_text, datetime_text};
 use a11::roster::{parse_roster, write_users, ImportSkipped, RosterUser};
 use a11_terminal::{list_terminals, seed_local_terminal, LocalTerminal, TerminalBrief};
 
+mod db_preview;
+use db_preview::DbPreview;
+
 fn main() -> eframe::Result {
     // 无界面建库模式：pangu.exe --init <身份库路径> [--roster <花名册.xlsx>]
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -263,15 +266,19 @@ struct PanguApp {
     devices: Vec<TerminalBrief>,
     /// 设备补录/刷新提示
     device_msg: Option<String>,
+    /// 身份库结构与表内容只读预览
+    preview: DbPreview,
 }
 
 impl PanguApp {
     fn new() -> Self {
-        Self {
+        let mut app = Self {
             db_path: "a11_identity.db".to_string(),
             local: a11_terminal::collect(),
             ..Default::default()
-        }
+        };
+        app.preview.refresh(&app.db_path.clone());
+        app
     }
 
     /// 读取目标库设备台账；`do_seed=true` 时先把本机补录/刷新进去。
@@ -367,6 +374,7 @@ impl PanguApp {
             self.db_path = path.display().to_string();
             self.confirm_overwrite = false;
             self.refresh_devices(false);
+            self.preview.refresh(&self.db_path.clone());
         }
     }
 
@@ -456,6 +464,7 @@ impl PanguApp {
         if finished {
             self.busy = false;
             self.refresh_devices(false);
+            self.preview.refresh(&self.db_path.clone());
         } else {
             self.rx = Some(rx);
         }
@@ -579,6 +588,7 @@ impl eframe::App for PanguApp {
         });
 
         egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(8.0);
             // 第 1 步：花名册
             ui.group(|ui| {
@@ -668,6 +678,10 @@ impl eframe::App for PanguApp {
                     "把生成的库文件放到 server.exe 同目录（命名 a11_server.db）或设 A11_DB 指向它，即可启动服务端。",
                 );
             }
+            ui.add_space(10.0);
+            let preview_path = self.db_path.clone();
+            self.preview.ui(ui, &preview_path);
+            });
         });
     }
 }

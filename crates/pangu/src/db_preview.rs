@@ -1,0 +1,441 @@
+//! 身份库只读预览：表结构（字段信息）+ 表内容。
+//!
+//! 口径与管理口「身份库阅读」一致：
+//! - 只覆盖盘古建出的身份库 5 张表（users / id_cards / departments /
+//!   department_members / terminals），会话库与资源库不在本工具预览范围；
+//! - 结构信息展示真实列（含 password 列名，便于核对建库结果），
+//!   但表内容**永不展示 password 哈希**；
+//! - 领域 id 转线上字符串、身份证解压、UUID / ProcessorId / 时间列解码后展示，
+//!   与管理页看到的内容一致。
+//! - 全程只读打开，不写库、不写审计（本地建库工具，服务端才写审计）。
+
+use a11::rusqlite::types::Value;
+use a11::rusqlite::{Connection, OpenFlags};
+use eframe::egui;
+
+/// 表内容预览最多渲染的行数，避免大库把 GUI 卡住。
+const PREVIEW_ROWS: usize = 200;
+
+/// 一张可读表的取数口径（与管理口 identity_table_spec 对齐，去掉资源库 app_log）。
+struct TableSpec {
+    name: &'static str,
+    label: &'static str,
+    headers: &'static [&'static str],
+    sql: &'static str,
+}
+
+const TABLE_SPECS: &[TableSpec] = &[
+    TableSpec {
+        name: "users",
+        label: "用户（不含密码哈希）",
+        headers: &["工号", "姓名", "手机", "邮箱"],
+        sql: "SELECT id, name, phone, COALESCE(email,'') FROM users ORDER BY name LIMIT 200",
+    },
+    TableSpec {
+        name: "id_cards",
+        label: "身份证（独立表）",
+        headers: &["工号", "姓名", "身份证"],
+        sql: "SELECT c.user_id, COALESCE(u.name,''), c.id_card_i64 \
+              FROM id_cards c LEFT JOIN users u ON u.id = c.user_id ORDER BY u.name LIMIT 200",
+    },
+    TableSpec {
+        name: "departments",
+        label: "部门（parent_id 自含层级）",
+        headers: &["部门号", "名称", "上级部门号"],
+        sql: "SELECT id, name, parent_id FROM departments ORDER BY name LIMIT 200",
+    },
+    TableSpec {
+        name: "department_members",
+        label: "部门成员",
+        headers: &["工号", "部门号"],
+        sql: "SELECT user_id, dept_id FROM department_members ORDER BY dept_id, user_id LIMIT 200",
+    },
+    TableSpec {
+        name: "terminals",
+        label: "终端台账（锚点 / 资产 / 显示器）",
+        headers: &[
+            "id", "machine_guid", "system_uuid", "terminal_sn", "cpu", "mac_set",
+            "disk_serial_set", "brand_model", "terminal_kind", "memory", "gpu",
+            "disk_capacity", "os_version", "os_install_time", "monitors", "status",
+            "review", "first_seen", "last_hello", "audit", "cpu_model",
+        ],
+        sql: "SELECT id, machine_guid, system_uuid, terminal_sn, cpu, mac_set, disk_serial_set, \
+              brand_model, terminal_kind, memory, gpu, disk_capacity, os_version, os_install_time, \
+              monitors, status, review, first_seen, last_hello, audit, cpu_model \
+              FROM terminals ORDER BY id LIMIT 200",
+    },
+];
+
+/// 字段信息（PRAGMA table_info 的一行）。
+struct ColumnInfo {
+    name: String,
+    ty: String,
+    notnull: bool,
+    pk: i64,
+    dflt: String,
+}
+
+/// 一张表的完整预览数据。
+struct TablePreview {
+    name: String,
+    label: String,
+    columns: Vec<ColumnInfo>,
+    headers: Vec<String>,
+    rows: Vec<Vec<String>>,
+    total_rows: i64,
+}
+
+/// 盘古 GUI 内嵌的身份库预览状态。
+pub struct DbPreview {
+    tables: Vec<TablePreview>,
+    selected: String,
+    error: Option<String>,
+    /// 当前展示的是哪个库文件（用于界面提示）。
+    loaded_path: String,
+}
+
+impl Default for DbPreview {
+    fn default() -> Self {
+        Self {
+            tables: Vec::new(),
+            selected: String::new(),
+            error: None,
+            loaded_path: String::new(),
+        }
+    }
+}
+
+impl DbPreview {
+    /// 从指定库重新读取结构与表内容（只读，失败只记错误不抛）。
+    pub fn refresh(&mut self, path: &str) {
+        self.tables.clear();
+        self.loaded_path = path.to_string();
+        if path.trim().is_empty() {
+            self.error = Some("请先选择数据库保存位置".to_string());
+            return;
+        }
+        if !std::path::Path::new(path).exists() {
+            self.error = Some(format!("数据库不存在：{path}（先开天建库）"));
+            return;
+        }
+        let conn = match Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+            Ok(c) => c,
+            Err(e) => {
+                self.error = Some(format!("打开库失败：{e}"));
+                return;
+            }
+        };
+        let mut tables = Vec::new();
+        for spec in TABLE_SPECS {
+            match load_table(&conn, spec) {
+                Ok(t) => tables.push(t),
+                Err(e) => {
+                    self.error = Some(format!("读取表 {} 失败：{e}", spec.name));
+                    return;
+                }
+            }
+        }
+        if !tables.iter().any(|t| t.name == self.selected) {
+            self.selected = tables
+                .first()
+                .map(|t| t.name.clone())
+                .unwrap_or_default();
+        }
+        self.tables = tables;
+        self.error = None;
+    }
+
+    /// 渲染预览面板（放在盘古中央面板）。`current_path` 是界面上的库路径输入框，
+    /// 点「刷新」时按它重新读取，用户直接改文本框也能生效。
+    pub fn ui(&mut self, ui: &mut egui::Ui, current_path: &str) {
+        ui.group(|ui| {
+            ui.horizontal(|ui| {
+                ui.strong("⑤ 库结构与表内容（只读预览）");
+                if ui.button("刷新").clicked() {
+                    self.refresh(current_path);
+                }
+                if !self.loaded_path.is_empty() && self.loaded_path != current_path {
+                    ui.label(
+                        egui::RichText::new(format!("（当前显示：{}）", self.loaded_path))
+                            .weak()
+                            .small(),
+                    );
+                }
+            });
+
+            if let Some(err) = &self.error {
+                ui.colored_label(egui::Color32::YELLOW, err);
+                return;
+            }
+            if self.tables.is_empty() {
+                ui.label(egui::RichText::new("尚未载入：先开天建库，或选择已有库后点「刷新」").weak());
+                return;
+            }
+
+            // 表选择：ComboBox 避免 5 个按钮挤占宽度。
+            let choices: Vec<(String, String)> = self
+                .tables
+                .iter()
+                .map(|t| (t.name.clone(), t.label.clone()))
+                .collect();
+            ui.horizontal(|ui| {
+                ui.label("表：");
+                egui::ComboBox::from_id_salt("db_preview_table")
+                    .selected_text(
+                        choices
+                            .iter()
+                            .find(|(n, _)| *n == self.selected)
+                            .map(|(_, l)| l.as_str())
+                            .unwrap_or(""),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (name, label) in &choices {
+                            ui.selectable_value(&mut self.selected, name.clone(), label);
+                        }
+                    });
+            });
+
+            let Some(table) = self.tables.iter().find(|t| t.name == self.selected) else {
+                return;
+            };
+
+            ui.add_space(6.0);
+            ui.collapsing("字段信息（PRAGMA table_info）", |ui| {
+                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                    egui::Grid::new(format!("db_cols_{}", table.name))
+                        .striped(true)
+                        .show(ui, |ui| {
+                            ui.strong("列名");
+                            ui.strong("类型");
+                            ui.strong("非空");
+                            ui.strong("主键");
+                            ui.strong("默认值");
+                            ui.end_row();
+                            for c in &table.columns {
+                                ui.label(&c.name);
+                                ui.label(&c.ty);
+                                ui.label(if c.notnull { "是" } else { "否" });
+                                if c.pk > 0 {
+                                    ui.label(c.pk.to_string());
+                                } else {
+                                    ui.label("");
+                                }
+                                ui.label(truncate(&c.dflt, 40));
+                                ui.end_row();
+                            }
+                        });
+                });
+            });
+
+            ui.add_space(6.0);
+            ui.strong(format!(
+                "{}（显示 {} / 共 {} 行）",
+                table.label,
+                table.rows.len(),
+                table.total_rows
+            ));
+            egui::ScrollArea::both()
+                .max_height(320.0)
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    egui::Grid::new(format!("db_rows_{}", table.name))
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for h in &table.headers {
+                                ui.strong(h);
+                            }
+                            ui.end_row();
+                            for row in &table.rows {
+                                for cell in row {
+                                    ui.label(cell);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+            if table.name == "users" {
+                ui.label(
+                    egui::RichText::new(
+                        "说明：password 列（密码哈希）按管理口同一口径不展示内容。",
+                    )
+                    .weak()
+                    .small(),
+                );
+            }
+        });
+    }
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let head: String = s.chars().take(max).collect();
+        format!("{head}…")
+    }
+}
+
+fn load_table(conn: &Connection, spec: &TableSpec) -> anyhow::Result<TablePreview> {
+    // 表名来自内部常量（非用户输入），无注入风险。
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", spec.name))?;
+    let columns = stmt
+        .query_map([], |r| {
+            Ok(ColumnInfo {
+                name: r.get(1)?,
+                ty: r.get(2)?,
+                notnull: r.get(3)?,
+                pk: r.get(5)?,
+                dflt: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+            })
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    let total_rows: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM {}", spec.name),
+        [],
+        |r| r.get(0),
+    )?;
+
+    let ncols = spec.headers.len();
+    let rows: Vec<Vec<String>> = {
+        let mut stmt = conn.prepare(spec.sql)?;
+        let mut mapped = stmt.query_map([], |row| {
+            (0..ncols)
+                .map(|i| Ok(cell_text(spec.name, i, row.get::<_, Value>(i)?)))
+                .collect::<std::result::Result<Vec<_>, a11::rusqlite::Error>>()
+        })?;
+        let mut out = Vec::new();
+        while let Some(row) = mapped.next() {
+            out.push(row?);
+            if out.len() >= PREVIEW_ROWS {
+                break;
+            }
+        }
+        out
+    };
+
+    Ok(TablePreview {
+        name: spec.name.to_string(),
+        label: spec.label.to_string(),
+        columns,
+        headers: spec.headers.iter().map(|s| s.to_string()).collect(),
+        rows,
+        total_rows,
+    })
+}
+
+/// 按管理口同一口径解码单元格（password 列根本没进 SQL，不会到这里）。
+fn cell_text(table: &str, col: usize, v: Value) -> String {
+    match table {
+        "users" if col == 0 => wire(v),
+        "id_cards" if col == 0 => wire(v),
+        "id_cards" if col == 2 => id_card(v),
+        "departments" if col == 0 || col == 2 => wire(v),
+        "department_members" => wire(v),
+        "terminals" => match col {
+            0 => wire(v),
+            1 | 2 => guid(v),
+            4 => cpu(v),
+            13 | 17 | 18 => time_text(v),
+            _ => plain(v),
+        },
+        _ => plain(v),
+    }
+}
+
+fn plain(v: Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::Integer(i) => i.to_string(),
+        Value::Real(f) => f.to_string(),
+        Value::Text(t) => t,
+        Value::Blob(b) => format!("<blob {} 字节>", b.len()),
+    }
+}
+
+fn wire(v: Value) -> String {
+    match v {
+        Value::Integer(i) => a11::util::to_wire(i),
+        _ => plain(v),
+    }
+}
+
+fn id_card(v: Value) -> String {
+    match v {
+        Value::Integer(0) | Value::Null => String::new(),
+        Value::Integer(i) => a11::model::IdCard::from_i64(i).to_string(),
+        _ => plain(v),
+    }
+}
+
+fn guid(v: Value) -> String {
+    a11::util::guid_hex_from_value(&v)
+}
+
+fn cpu(v: Value) -> String {
+    match v {
+        Value::Integer(i) => a11::util::cpu_i64_to_hex(i),
+        _ => plain(v),
+    }
+}
+
+fn time_text(v: Value) -> String {
+    match v {
+        Value::Integer(i) => a11::util::datetime_text(i),
+        Value::Text(t) => a11::util::datetime_text(a11::util::datetime_i64_from_text(&t)),
+        _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use a11::model::{BeijingTimeId, IdCard};
+
+    fn temp_db() -> (String, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "a11_pangu_preview_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a11_identity.db");
+        let path_s = path.to_string_lossy().to_string();
+        let mut ids = BeijingTimeId::new(1);
+        drop(a11::db::create_db_at(&path_s, &mut ids).unwrap());
+        (path_s, dir)
+    }
+
+    #[test]
+    fn preview_reads_identity_tables_without_password_hash() {
+        let (path, dir) = temp_db();
+        let mut p = DbPreview::default();
+        p.refresh(&path);
+        assert!(p.error.is_none(), "预览读取失败：{:?}", p.error);
+        assert_eq!(p.tables.len(), 5, "身份库应只有 5 张表");
+        let users = p.tables.iter().find(|t| t.name == "users").unwrap();
+        // 结构信息展示真实列（含 password 列名，便于核对建库结果）。
+        assert!(users.columns.iter().any(|c| c.name == "password"));
+        // 表内容绝不展示 password 值（SQL 未选中该列）。
+        assert!(!users.headers.iter().any(|h| h == "password"));
+        assert_eq!(users.headers.len(), 4);
+        assert!(users.rows.iter().any(|r| r[1] == "PANGU"), "应能看到创世种子");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cell_decoders_match_management_page() {
+        // 校验位由压缩值重算，测试样本须用校验码正确的号码。
+        let raw = IdCard::parse("110101199003075613").unwrap().as_i64();
+        assert_eq!(
+            cell_text("id_cards", 2, Value::Integer(raw)),
+            "110101199003075613"
+        );
+        assert_eq!(cell_text("users", 0, Value::Integer(0)), a11::util::to_wire(0));
+        assert_eq!(cell_text("users", 1, Value::Text("张三".into())), "张三");
+    }
+}
