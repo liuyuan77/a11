@@ -125,6 +125,41 @@ pub fn cpu_hex_from_value(v: &crate::rusqlite::types::Value) -> String {
     }
 }
 
+/// GUID/UUID 文本（36 字符，含连字符）→ 16 字节二进制，库内以 BLOB(16) 压缩存储。
+/// 只取 32 位十六进制数字；不足或为空返回空 Vec（对应 SQLite 空 BLOB）。
+pub fn guid_text_to_blob(text: &str) -> Vec<u8> {
+    let hex: Vec<u8> = text.bytes().filter(|b| b.is_ascii_hexdigit()).collect();
+    if hex.len() != 32 {
+        return Vec::new();
+    }
+    let nib = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8;
+    hex.chunks_exact(2)
+        .map(|p| (nib(p[0]) << 4) | nib(p[1]))
+        .collect()
+}
+
+/// 数据库单元格（BLOB(16) 或旧 TEXT）→ 标准小写连字符 GUID 文本。
+/// 空 BLOB / 空值返回空串；旧库 TEXT 原样小写透传（后续仍经 normalize_guid 兜底）。
+pub fn guid_hex_from_value(v: &crate::rusqlite::types::Value) -> String {
+    use crate::rusqlite::types::Value;
+    match v {
+        Value::Blob(b) if b.len() == 16 => {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            let mut h = String::with_capacity(32);
+            for x in b {
+                h.push(HEX[(x >> 4) as usize] as char);
+                h.push(HEX[(x & 0x0f) as usize] as char);
+            }
+            format!(
+                "{}-{}-{}-{}-{}",
+                &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32]
+            )
+        }
+        Value::Text(s) => s.trim().to_lowercase(),
+        _ => String::new(),
+    }
+}
+
 /// 从领域 Id 的 48 位时间戳还原 `YYYY-MM-DD HH:MM:SS`（与 [`now`] 同格式）。
 /// 用于已去掉 `created_at` 列的表（如 `groups`），协议层继续输出时间。
 pub fn datetime_of_id(raw: i64) -> String {
@@ -224,5 +259,42 @@ mod tests {
         let v = cpu_hex_to_i64("BFEBFBFF000306C3");
         assert_eq!(cpu_hex_from_value(&Value::Integer(v)), "BFEBFBFF000306C3");
         assert_eq!(cpu_hex_from_value(&Value::Null), "");
+    }
+
+    #[test]
+    fn guid_blob_roundtrip() {
+        let text = "0ea3ea04-b02a-4155-a749-0e34802eca66";
+        let blob = guid_text_to_blob(text);
+        assert_eq!(blob.len(), 16);
+        assert_eq!(
+            guid_hex_from_value(&crate::rusqlite::types::Value::Blob(blob)),
+            text
+        );
+        // 大写输入也还原成小写标准形态。
+        let upper = "0EA3EA04-B02A-4155-A749-0E34802ECA66";
+        assert_eq!(
+            guid_hex_from_value(&crate::rusqlite::types::Value::Blob(guid_text_to_blob(upper))),
+            text
+        );
+    }
+
+    #[test]
+    fn guid_blob_handles_empty_invalid_legacy_text() {
+        use crate::rusqlite::types::Value;
+        // 空 / 非 32 hex → 空 BLOB，读回空串。
+        for s in ["", "  ", "abc", "not-a-guid"] {
+            let b = guid_text_to_blob(s);
+            assert!(b.is_empty(), "s={s}");
+            assert_eq!(guid_hex_from_value(&Value::Blob(b)), "");
+        }
+        // 空 blob / 非 16 长度 blob / Null → 空串。
+        assert_eq!(guid_hex_from_value(&Value::Blob(vec![])), "");
+        assert_eq!(guid_hex_from_value(&Value::Blob(vec![0; 15])), "");
+        assert_eq!(guid_hex_from_value(&Value::Null), "");
+        // 旧库 TEXT 原样小写透传。
+        assert_eq!(
+            guid_hex_from_value(&Value::Text("0EA3EA04-B02A-4155-A749-0E34802ECA66".into())),
+            "0ea3ea04-b02a-4155-a749-0e34802eca66"
+        );
     }
 }

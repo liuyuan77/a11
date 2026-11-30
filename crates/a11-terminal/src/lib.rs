@@ -332,9 +332,11 @@ pub fn list_terminals(conn: &Connection) -> Result<Vec<TerminalBrief>> {
     )?;
     let rows = stmt
         .query_map([], |r| {
+            use a11::rusqlite::types::Value;
+            let guid: Value = r.get(1)?;
             Ok(TerminalBrief {
                 id: r.get(0)?,
-                machine_guid: r.get(1)?,
+                machine_guid: a11::util::guid_hex_from_value(&guid),
                 brand_model: r.get(2)?,
                 status: r.get(3)?,
                 review: r.get::<_, i64>(4)? != 0,
@@ -404,11 +406,14 @@ pub fn seed_local_terminal_with(
         .query_row(
             "SELECT id, system_uuid, terminal_sn, cpu, mac_set, disk_serial_set, review, audit \
              FROM terminals WHERE machine_guid=?1",
-            params![a.machine_guid],
+            params![a11::util::guid_text_to_blob(&a.machine_guid)],
             |r| {
-                let cpu: a11::rusqlite::types::Value = r.get(3)?;
+                use a11::rusqlite::types::Value;
+                let uuid: Value = r.get(1)?;
+                let cpu: Value = r.get(3)?;
                 Ok((
-                    r.get(0)?, r.get(1)?, r.get(2)?, a11::util::cpu_hex_from_value(&cpu),
+                    r.get(0)?, a11::util::guid_hex_from_value(&uuid), r.get(2)?,
+                    a11::util::cpu_hex_from_value(&cpu),
                     r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?,
                 ))
             },
@@ -456,9 +461,14 @@ pub fn seed_local_terminal_with(
     )?;
     let candidates: Vec<(i64, String, String, String, String, String, String, String)> = stmt
         .query_map([], |r| {
-            let cpu: a11::rusqlite::types::Value = r.get(4)?;
+            use a11::rusqlite::types::Value;
+            let guid: Value = r.get(1)?;
+            let uuid: Value = r.get(2)?;
+            let cpu: Value = r.get(4)?;
             Ok((
-                r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, a11::util::cpu_hex_from_value(&cpu),
+                r.get(0)?, a11::util::guid_hex_from_value(&guid),
+                a11::util::guid_hex_from_value(&uuid), r.get(3)?,
+                a11::util::cpu_hex_from_value(&cpu),
                 r.get(5)?, r.get(6)?, r.get(7)?,
             ))
         })?
@@ -479,7 +489,9 @@ pub fn seed_local_terminal_with(
              gpu=?11, disk_capacity=?12, os_version=?13, os_install_time=?14, monitors=?15, \
              review=1, last_hello=?16, audit=?17 WHERE id=?18",
             params![
-                a.machine_guid, a.system_uuid, a.terminal_sn, a11::util::cpu_hex_to_i64(&a.cpu),
+                a11::util::guid_text_to_blob(&a.machine_guid),
+                a11::util::guid_text_to_blob(&a.system_uuid),
+                a.terminal_sn, a11::util::cpu_hex_to_i64(&a.cpu),
                 a.mac_set, a.disk_serial_set, d.cpu_model.trim(),
                 check.0, check.1, check.2, check.3, check.4, check.5, check.6, check.7,
                 at_i64, push_audit(&old_audit, event), tid,
@@ -502,8 +514,8 @@ pub fn seed_local_terminal_with(
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
         params![
             id,
-            a.machine_guid,
-            a.system_uuid,
+            a11::util::guid_text_to_blob(&a.machine_guid),
+            a11::util::guid_text_to_blob(&a.system_uuid),
             a.terminal_sn,
             a11::util::cpu_hex_to_i64(&a.cpu),
             a.mac_set,
@@ -576,6 +588,32 @@ pub fn migrate_terminal_cpu(conn: &Connection) -> Result<usize> {
             conn.execute(
                 "UPDATE terminals SET cpu=?1 WHERE id=?2",
                 params![a11::util::cpu_hex_to_i64(&a11::util::cpu_hex_from_value(&cpu)), id],
+            )?;
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
+/// 把旧库里仍以 TEXT 保存的 `machine_guid` / `system_uuid`（36 位连字符 UUID）
+/// 转成 BLOB(16) 压缩存储。SQLite 动态 typing，列声明无需 ALTER，逐行写回即可。
+/// 与 `migrate_terminal_times` / `migrate_terminal_cpu` 一样由盘古在打开/刷新台账时调用；
+/// 读取侧（`guid_hex_from_value`）兼容未迁移的旧库。
+pub fn migrate_terminal_guids(conn: &Connection) -> Result<usize> {
+    use a11::rusqlite::types::Value;
+    let mut stmt = conn.prepare("SELECT id, machine_guid, system_uuid FROM terminals")?;
+    let rows: Vec<(i64, Value, Value)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(stmt);
+    let mut changed = 0usize;
+    for (id, guid, uuid) in rows {
+        let guid_blob = a11::util::guid_text_to_blob(&a11::util::guid_hex_from_value(&guid));
+        let uuid_blob = a11::util::guid_text_to_blob(&a11::util::guid_hex_from_value(&uuid));
+        if !matches!(guid, Value::Blob(_)) || !matches!(uuid, Value::Blob(_)) {
+            conn.execute(
+                "UPDATE terminals SET machine_guid=?1, system_uuid=?2 WHERE id=?3",
+                params![guid_blob, uuid_blob, id],
             )?;
             changed += 1;
         }
@@ -721,7 +759,7 @@ mod tests {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(
             "CREATE TABLE terminals (\
-             id INTEGER PRIMARY KEY, machine_guid TEXT, system_uuid TEXT, terminal_sn TEXT, \
+             id INTEGER PRIMARY KEY, machine_guid BLOB, system_uuid BLOB, terminal_sn TEXT, \
              cpu INTEGER, mac_set TEXT, disk_serial_set TEXT, cpu_model TEXT, \
              brand_model TEXT, terminal_kind TEXT, \
              memory TEXT, gpu TEXT, disk_capacity TEXT, os_version TEXT, os_install_time INTEGER, \
@@ -807,7 +845,11 @@ mod tests {
             .query_row(
                 "SELECT COUNT(*), MAX(machine_guid), MAX(review) FROM terminals",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| {
+                    use a11::rusqlite::types::Value;
+                    let g: Value = r.get(1)?;
+                    Ok((r.get(0)?, a11::util::guid_hex_from_value(&g), r.get(2)?))
+                },
             )
             .unwrap();
         assert_eq!(n, 1);
@@ -929,5 +971,58 @@ mod tests {
         let stored: i64 = c.query_row("SELECT cpu FROM terminals", [], |r| r.get(0)).unwrap();
         assert_eq!(a11::util::cpu_i64_to_hex(stored), "BFEBFBFF000306C3");
         assert_eq!(migrate_terminal_cpu(&c).unwrap(), 0);
+    }
+
+    #[test]
+    fn guids_stored_as_blob_and_roundtrip_via_list() {
+        let c = test_conn();
+        let mut ids = BeijingTimeId::new(0);
+        let d = dev(
+            "0ea3ea04-b02a-4155-a749-0e34802eca66",
+            "abcdef01-2222-3333-4444-555566667777",
+            "sn-1",
+            "0000000000000001",
+        );
+        seed_local_terminal_with(&c, &mut ids, "test", &d).unwrap();
+        let (gt, ut): (String, String) = c
+            .query_row(
+                "SELECT typeof(machine_guid), typeof(system_uuid) FROM terminals",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(gt, "blob");
+        assert_eq!(ut, "blob");
+        let rows = list_terminals(&c).unwrap();
+        assert_eq!(rows[0].machine_guid, d.machine_guid);
+        // 再次补录（同 guid）应命中路径一，不重复建行。
+        seed_local_terminal_with(&c, &mut ids, "test", &d).unwrap();
+        let n: i64 = c.query_row("SELECT COUNT(*) FROM terminals", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn migrate_legacy_text_guids_to_blob() {
+        let c = test_conn();
+        // 旧库把两个 GUID 存成 36 位 TEXT。
+        c.execute(
+            "INSERT INTO terminals (id, machine_guid, system_uuid, brand_model, status, review) \
+             VALUES (1, '0EA3EA04-B02A-4155-A749-0E34802ECA66', 'ABCDEF01-2222-3333-4444-555566667777', 'ACME Box', 'confirmed', 0)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(migrate_terminal_guids(&c).unwrap(), 1);
+        let (gt, ut): (String, String) = c
+            .query_row(
+                "SELECT typeof(machine_guid), typeof(system_uuid) FROM terminals",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((gt.as_str(), ut.as_str()), ("blob", "blob"));
+        let rows = list_terminals(&c).unwrap();
+        assert_eq!(rows[0].machine_guid, "0ea3ea04-b02a-4155-a749-0e34802eca66");
+        // 幂等：再迁移一次返回 0。
+        assert_eq!(migrate_terminal_guids(&c).unwrap(), 0);
     }
 }

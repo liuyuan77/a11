@@ -60,8 +60,9 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
          CREATE TABLE IF NOT EXISTS terminals (
              id INTEGER PRIMARY KEY,
              -- 主锚点（认定依据，见 terminal.rs）：MachineGuid / System UUID / SN / CPU / MAC 集 / 硬盘序列号集
-             machine_guid TEXT NOT NULL DEFAULT '',
-             system_uuid TEXT NOT NULL DEFAULT '',
+             -- machine_guid / system_uuid 为 128 位 UUID，库内以 BLOB(16) 压缩存储（读写边界转换）
+             machine_guid BLOB NOT NULL DEFAULT x'',
+             system_uuid BLOB NOT NULL DEFAULT x'',
              terminal_sn TEXT NOT NULL DEFAULT '',
              cpu INTEGER NOT NULL DEFAULT 0,     -- ProcessorId 的 i64 位模式（压缩存储，认定仍按 16 位 hex 比较）
              mac_set TEXT NOT NULL DEFAULT '',
@@ -83,7 +84,7 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              last_hello INTEGER NOT NULL DEFAULT 0,   -- DateTime 内部 i64 毫秒
              audit TEXT NOT NULL DEFAULT '[]'         -- JSON 数组：差异与事件记录（IT 核实依据）
          );
-         CREATE INDEX IF NOT EXISTS idx_terminals_guid ON terminals(machine_guid) WHERE machine_guid<>'';";
+         CREATE INDEX IF NOT EXISTS idx_terminals_guid ON terminals(machine_guid) WHERE length(machine_guid)=16;";
 
 /// 资源库表结构（第一步分库：messages / offline_queue 原样搬入，表结构一字不改）。
 /// 建在 ATTACH 的 `res` 库；索引名带 `res.` 限定，表名用未限定名由 SQLite 路由。
@@ -237,7 +238,7 @@ pub fn create_db_at(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connectio
     // 兜底设备 Terminal:0：浏览器与未确认设备共用，不采指纹（用户 2026-11-28 定调）。
     conn.execute(
         "INSERT OR IGNORE INTO terminals (id, machine_guid, status, first_seen) \
-         VALUES (?1, '', 'builtin', ?2)",
+         VALUES (?1, x'', 'builtin', ?2)",
         params![crate::terminal::TERMINAL_FALLBACK_ID, datetime_i64()],
     )?;
 

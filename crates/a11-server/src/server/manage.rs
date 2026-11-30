@@ -402,6 +402,8 @@ struct IdentityTable {
     wire_cols: &'static [usize],
     /// 这些列存 ProcessorId 的 i64 位模式，显示时还原成 16 位 hex（兼容旧 TEXT 行）。
     cpu_cols: &'static [usize],
+    /// 这些列存 UUID 的 BLOB(16)，显示时还原成 36 位小写连字符文本（兼容旧 TEXT 行）。
+    guid_cols: &'static [usize],
 }
 
 const IDENTITY_TABLE_NAMES: &[&str] = &[
@@ -424,6 +426,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             time_cols: &[],
             wire_cols: &[0],
             cpu_cols: &[],
+            guid_cols: &[],
         },
         "id_cards" => IdentityTable {
             label: "身份证（独立表，按 user_id 关联，不进用户快照）",
@@ -434,6 +437,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             time_cols: &[],
             wire_cols: &[0],
             cpu_cols: &[],
+            guid_cols: &[],
         },
         "departments" => IdentityTable {
             label: "部门（parent_id 自含层级）",
@@ -443,6 +447,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             time_cols: &[],
             wire_cols: &[0, 2],
             cpu_cols: &[],
+            guid_cols: &[],
         },
         "department_members" => IdentityTable {
             label: "部门成员",
@@ -452,6 +457,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             time_cols: &[],
             wire_cols: &[0, 1],
             cpu_cols: &[],
+            guid_cols: &[],
         },
         "groups" => IdentityTable {
             label: "会话 Group",
@@ -461,6 +467,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             time_cols: &[],
             wire_cols: &[0],
             cpu_cols: &[],
+            guid_cols: &[],
         },
         "relations" => IdentityTable {
             label: "会话成员（id=用户，parent=会话）",
@@ -470,6 +477,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             time_cols: &[],
             wire_cols: &[0, 1],
             cpu_cols: &[],
+            guid_cols: &[],
         },
         "terminals" => IdentityTable {
             label: "终端台账（锚点认定 / 资产核对 / 显示器仅统计）",
@@ -485,6 +493,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             time_cols: &[13, 17, 18],
             wire_cols: &[0],
             cpu_cols: &[4],
+            guid_cols: &[1, 2],
         },
         _ => return None,
     })
@@ -675,7 +684,15 @@ fn read_identity_table(db: &Connection, spec: &IdentityTable) -> Result<(Vec<Str
     let ncols = spec.headers.len();
     let mut mapped = stmt.query_map([], |row| {
         (0..ncols)
-            .map(|i| Ok(db_cell(row.get_ref(i)?)))
+            .map(|i| {
+                if spec.guid_cols.contains(&i) {
+                    // UUID 以 BLOB(16) 存储，显示时还原成小写连字符文本（旧 TEXT 行兼容）。
+                    let raw: rusqlite::types::Value = row.get(i)?;
+                    Ok(json!(a11::util::guid_hex_from_value(&raw)))
+                } else {
+                    Ok(db_cell(row.get_ref(i)?))
+                }
+            })
             .collect::<std::result::Result<Vec<Value>, rusqlite::Error>>()
     })?;
     let mut rows = Vec::new();
@@ -827,5 +844,36 @@ mod tests {
                 "可读表 {name} 必须有结构核对项"
             );
         }
+    }
+
+    #[test]
+    fn terminals_guid_blobs_decode_to_text_in_display() {
+        use rusqlite::params;
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE terminals (\
+             id INTEGER PRIMARY KEY, machine_guid BLOB, system_uuid BLOB, terminal_sn TEXT, \
+             cpu INTEGER, mac_set TEXT, disk_serial_set TEXT, cpu_model TEXT, brand_model TEXT, \
+             terminal_kind TEXT, memory TEXT, gpu TEXT, disk_capacity TEXT, os_version TEXT, \
+             os_install_time INTEGER, monitors TEXT, status TEXT, review INTEGER, \
+             first_seen INTEGER, last_hello INTEGER, audit TEXT)",
+        )
+        .unwrap();
+        let guid = "0ea3ea04-b02a-4155-a749-0e34802eca66";
+        let uuid = "abcdef01-2222-3333-4444-555566667777";
+        db.execute(
+            "INSERT INTO terminals (id, machine_guid, system_uuid) VALUES (1, ?1, ?2)",
+            params![
+                a11::util::guid_text_to_blob(guid),
+                a11::util::guid_text_to_blob(uuid)
+            ],
+        )
+        .unwrap();
+        let spec = identity_table_spec("terminals").unwrap();
+        let (_, rows) = read_identity_table(&db, &spec).unwrap();
+        assert_eq!(rows.len(), 1);
+        // 第 1/2 列应还原成小写连字符文本，而不是 "<blob>"。
+        assert_eq!(rows[0][1], json!(guid));
+        assert_eq!(rows[0][2], json!(uuid));
     }
 }

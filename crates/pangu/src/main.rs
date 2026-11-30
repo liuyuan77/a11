@@ -128,6 +128,10 @@ fn cli_device(args: &[String]) -> anyhow::Result<()> {
     if cpu_migrated > 0 {
         println!("[pangu] 已把 {cpu_migrated} 条旧设备的 ProcessorId 压缩为 i64");
     }
+    let guid_migrated = a11_terminal::migrate_terminal_guids(&conn)?;
+    if guid_migrated > 0 {
+        println!("[pangu] 已把 {guid_migrated} 条旧设备的 GUID 压缩为 BLOB(16)");
+    }
     match seed_local_terminal(&conn, &mut ids, "pangu-cli-device")? {
         Some(msg) => println!("[pangu] {msg}"),
         None => println!("[pangu] 本机设备未补录（MachineGuid 缺失）"),
@@ -291,6 +295,9 @@ impl PanguApp {
         }
         if let Err(e) = a11_terminal::migrate_terminal_cpu(&conn) {
             self.log(format!("[设备] ProcessorId 压缩迁移失败：{e:#}"));
+        }
+        if let Err(e) = a11_terminal::migrate_terminal_guids(&conn) {
+            self.log(format!("[设备] GUID 压缩迁移失败：{e:#}"));
         }
         if do_seed {
             let mut ids = BeijingTimeId::new(0);

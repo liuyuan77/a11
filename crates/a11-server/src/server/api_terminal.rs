@@ -21,7 +21,8 @@ use a11::model::{ClientMsg, ServerMsg};
 
 use crate::state::AppState;
 use crate::util::{
-    cpu_hex_from_value, cpu_hex_to_i64, datetime_i64, datetime_i64_from_text, now, to_wire,
+    cpu_hex_from_value, cpu_hex_to_i64, datetime_i64, datetime_i64_from_text,
+    guid_hex_from_value, guid_text_to_blob, now, to_wire,
 };
 
 /// 把审计事件追加进 terminals.audit（JSON 数组，保留最近 50 条防膨胀）。
@@ -103,11 +104,14 @@ pub(crate) fn terminal_hello(
         .query_row(
             "SELECT id, machine_guid, system_uuid, terminal_sn, cpu, mac_set, disk_serial_set, status, review \
              FROM terminals WHERE machine_guid=?1",
-            params![fp.machine_guid],
+            params![guid_text_to_blob(&fp.machine_guid)],
             |r| {
+                let guid: rusqlite::types::Value = r.get(1)?;
+                let uuid: rusqlite::types::Value = r.get(2)?;
                 let cpu: rusqlite::types::Value = r.get(4)?;
                 Ok((
-                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, cpu_hex_from_value(&cpu),
+                    r.get(0)?, guid_hex_from_value(&guid), guid_hex_from_value(&uuid),
+                    r.get(3)?, cpu_hex_from_value(&cpu),
                     r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?,
                 ))
             },
@@ -165,15 +169,17 @@ pub(crate) fn terminal_hello(
         let mut stmt = db.prepare(
             "SELECT id, machine_guid, system_uuid, terminal_sn, cpu, mac_set, disk_serial_set \
              FROM terminals WHERE status<>'builtin' AND (\
-             (system_uuid<>'' AND system_uuid=?1) OR (terminal_sn<>'' AND terminal_sn=?2))",
+             (length(system_uuid)=16 AND system_uuid=?1) OR (terminal_sn<>'' AND terminal_sn=?2))",
         )?;
         let rows: Vec<(i64, String, String, String, String, String, String)> = stmt
-            .query_map(params![fp.system_uuid, fp.terminal_sn], |r| {
+            .query_map(params![guid_text_to_blob(&fp.system_uuid), fp.terminal_sn], |r| {
+                let guid: rusqlite::types::Value = r.get(1)?;
+                let uuid: rusqlite::types::Value = r.get(2)?;
                 let cpu: rusqlite::types::Value = r.get(4)?;
                 Ok((
                     r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
+                    guid_hex_from_value(&guid),
+                    guid_hex_from_value(&uuid),
                     r.get::<_, String>(3)?,
                     cpu_hex_from_value(&cpu),
                     r.get::<_, String>(5)?,
@@ -190,11 +196,13 @@ pub(crate) fn terminal_hello(
         )?;
         let rows: Vec<(i64, String, String, String, String, String, String)> = stmt
             .query_map([], |r| {
+                let guid: rusqlite::types::Value = r.get(1)?;
+                let uuid: rusqlite::types::Value = r.get(2)?;
                 let cpu: rusqlite::types::Value = r.get(4)?;
                 Ok((
                     r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
+                    guid_hex_from_value(&guid),
+                    guid_hex_from_value(&uuid),
                     r.get::<_, String>(3)?,
                     cpu_hex_from_value(&cpu),
                     r.get::<_, String>(5)?,
@@ -245,7 +253,8 @@ pub(crate) fn terminal_hello(
              gpu=?11, disk_capacity=?12, os_version=?13, os_install_time=?14, monitors=?15, \
              review=1, last_hello=?16, audit=?17 WHERE id=?18",
             params![
-                fp.machine_guid, fp.system_uuid, fp.terminal_sn, cpu_hex_to_i64(&fp.cpu),
+                guid_text_to_blob(&fp.machine_guid), guid_text_to_blob(&fp.system_uuid),
+                fp.terminal_sn, cpu_hex_to_i64(&fp.cpu),
                 fp.mac_set, fp.disk_serial_set, cpu_model.trim(),
                 check.0, check.1, check.2, check.3, check.4, check.5,
                 install_i64, check.7, at_i64, push_audit(&old_audit, &audit_event.to_string()), tid,
@@ -275,7 +284,8 @@ pub(crate) fn terminal_hello(
          os_install_time, monitors, status, review, first_seen, last_hello, audit) \
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,'pending',0,?17,?17,?18)",
         params![
-            tid_raw, fp.machine_guid, fp.system_uuid, fp.terminal_sn, cpu_hex_to_i64(&fp.cpu),
+            tid_raw, guid_text_to_blob(&fp.machine_guid), guid_text_to_blob(&fp.system_uuid),
+            fp.terminal_sn, cpu_hex_to_i64(&fp.cpu),
             fp.mac_set, fp.disk_serial_set, cpu_model.trim(),
             check.0, check.1, check.2, check.3, check.4, check.5, install_i64,
             check.7, at_i64,
