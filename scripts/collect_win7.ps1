@@ -45,6 +45,7 @@ $lines = @(
   "system_uuid=$($p.UUID)"
   "terminal_sn=$($b.SerialNumber)"
   "cpu=$($c.ProcessorId)"
+  "cpu_model=$($c.Name)"
   "macs=$macs"
   "disks=$disks"
   "brand=$($cs.Manufacturer) $($cs.Model)"
