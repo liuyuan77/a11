@@ -124,6 +124,10 @@ fn cli_device(args: &[String]) -> anyhow::Result<()> {
     if migrated > 0 {
         println!("[pangu] 已把 {migrated} 条旧设备时间换算为内部 i64");
     }
+    let cpu_migrated = a11_terminal::migrate_terminal_cpu(&conn)?;
+    if cpu_migrated > 0 {
+        println!("[pangu] 已把 {cpu_migrated} 条旧设备的 ProcessorId 压缩为 i64");
+    }
     match seed_local_terminal(&conn, &mut ids, "pangu-cli-device")? {
         Some(msg) => println!("[pangu] {msg}"),
         None => println!("[pangu] 本机设备未补录（MachineGuid 缺失）"),
@@ -284,6 +288,9 @@ impl PanguApp {
         };
         if let Err(e) = a11_terminal::migrate_terminal_times(&conn) {
             self.log(format!("[设备] 旧时间换算失败：{e:#}"));
+        }
+        if let Err(e) = a11_terminal::migrate_terminal_cpu(&conn) {
+            self.log(format!("[设备] ProcessorId 压缩迁移失败：{e:#}"));
         }
         if do_seed {
             let mut ids = BeijingTimeId::new(0);
@@ -529,6 +536,7 @@ impl eframe::App for PanguApp {
                     ui.label("system_uuid"); ui.label(&d.system_uuid); ui.end_row();
                     ui.label("terminal_sn"); ui.label(&d.terminal_sn); ui.end_row();
                     ui.label("cpu"); ui.label(&d.cpu); ui.end_row();
+                    ui.label("cpu_model"); ui.label(&d.cpu_model); ui.end_row();
                     ui.label("mac_set"); ui.label(&d.mac_set); ui.end_row();
                     ui.label("disk_serial_set"); ui.label(&d.disk_serial_set); ui.end_row();
                     ui.label("brand_model"); ui.label(&d.brand_model); ui.end_row();

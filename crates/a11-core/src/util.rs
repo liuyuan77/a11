@@ -96,6 +96,35 @@ pub fn datetime_i64_from_row(
     Ok(datetime_i64_from_value(&row.get::<_, crate::rusqlite::types::Value>(idx)?))
 }
 
+/// ProcessorId 十六进制串（16 位，64 bit）→ i64 位模式，用于库内压缩存储。
+/// 解析失败（空串 / 非 hex / 超长）返回 0。例：`BFEBFBFF000306C3`。
+pub fn cpu_hex_to_i64(hex: &str) -> i64 {
+    let h = hex.trim();
+    if h.is_empty() || h.len() > 16 {
+        return 0;
+    }
+    u64::from_str_radix(h, 16).map(|v| v as i64).unwrap_or(0)
+}
+
+/// 库内 i64 位模式 → ProcessorId 十六进制串（16 位大写）；0 表示未填，返回空串。
+pub fn cpu_i64_to_hex(v: i64) -> String {
+    if v == 0 {
+        return String::new();
+    }
+    format!("{:016X}", v as u64)
+}
+
+/// 数据库单元格（整数或旧 TEXT hex）→ ProcessorId 十六进制串。
+/// 兼容迁移前的旧库：TEXT 原样返回，整数按位模式还原。
+pub fn cpu_hex_from_value(v: &crate::rusqlite::types::Value) -> String {
+    use crate::rusqlite::types::Value;
+    match v {
+        Value::Integer(n) => cpu_i64_to_hex(*n),
+        Value::Text(s) => s.trim().to_string(),
+        _ => String::new(),
+    }
+}
+
 /// 从领域 Id 的 48 位时间戳还原 `YYYY-MM-DD HH:MM:SS`（与 [`now`] 同格式）。
 /// 用于已去掉 `created_at` 列的表（如 `groups`），协议层继续输出时间。
 pub fn datetime_of_id(raw: i64) -> String {
@@ -169,5 +198,31 @@ mod tests {
         assert_eq!(datetime_i64_from_value(&Value::Integer(raw)), raw);
         assert_eq!(datetime_i64_from_value(&Value::Text("2026-01-01 12:00:00".into())), raw);
         assert_eq!(datetime_i64_from_value(&Value::Null), 0);
+    }
+
+    #[test]
+    fn cpu_hex_i64_roundtrip() {
+        let hex = "BFEBFBFF000306C3";
+        let v = cpu_hex_to_i64(hex);
+        // 该值超过 i64::MAX，存进去是负数，但位模式无损。
+        assert!(v < 0, "高位为 1 时应为负数位模式");
+        assert_eq!(cpu_i64_to_hex(v), hex);
+        // 小写输入也能还原成大写。
+        assert_eq!(cpu_i64_to_hex(cpu_hex_to_i64("bfebfbff000306c3")), hex);
+    }
+
+    #[test]
+    fn cpu_hex_handles_empty_invalid_and_legacy_text() {
+        use crate::rusqlite::types::Value;
+        assert_eq!(cpu_hex_to_i64(""), 0);
+        assert_eq!(cpu_hex_to_i64("  "), 0);
+        assert_eq!(cpu_hex_to_i64("not-hex"), 0);
+        assert_eq!(cpu_hex_to_i64("1234567890ABCDEF0"), 0); // 17 位超长
+        assert_eq!(cpu_i64_to_hex(0), "");
+        // 旧库 TEXT 原样透传；Integer 走位模式还原。
+        assert_eq!(cpu_hex_from_value(&Value::Text("BFEBFBFF000306C3".into())), "BFEBFBFF000306C3");
+        let v = cpu_hex_to_i64("BFEBFBFF000306C3");
+        assert_eq!(cpu_hex_from_value(&Value::Integer(v)), "BFEBFBFF000306C3");
+        assert_eq!(cpu_hex_from_value(&Value::Null), "");
     }
 }

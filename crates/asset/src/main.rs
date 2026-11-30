@@ -22,8 +22,8 @@ use anyhow::{Context, Result};
 use rfd::MessageDialog;
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook, Worksheet};
 
-/// (列名, 列宽) —— 与原版 pc_ledger/src/asset.rs 的 asset_columns() 一致。
-const COLUMNS: [(&str, u16); 22] = [
+/// (列名, 列宽) —— 在原版基础上把 cpu 列改为可读型号短名，末列补 ProcessorId（i64 还原的 hex）。
+const COLUMNS: [(&str, u16); 23] = [
     ("no", 6),
     ("asset_no", 12),
     ("device_name", 15),
@@ -46,6 +46,7 @@ const COLUMNS: [(&str, u16); 22] = [
     ("terminal_sn", 25),
     ("software_id", 40),
     ("hardware_id", 40),
+    ("processor_id", 20),
 ];
 
 /// 单元格标记：红色=缺失/必填，黄色=需复核，白色=正常。
@@ -85,7 +86,16 @@ fn build_rows(d: &LocalTerminal) -> Vec<Vec<(String, Mark)>> {
         blank(),                  // 部门
         blank(),                  // 责任人
         (d.brand_model.clone(), Mark::Warn), // 品牌及型号（可能读到 SKU，提示复核）
-        marked(d.cpu.clone()),
+        // CPU 列显示可读型号短名（如 i5-4590）；缺型号时回退到 ProcessorId 短名，避免整列红。
+        {
+            let short = a11_terminal::short_cpu_model(&d.cpu_model);
+            let shown = if short.is_empty() {
+                a11_terminal::short_cpu_model(&d.cpu)
+            } else {
+                short
+            };
+            marked(shown)
+        },
         marked(d.memory.clone()),
         marked(d.gpu.clone()),
         marked(d.disk_capacity.clone()),
@@ -101,6 +111,7 @@ fn build_rows(d: &LocalTerminal) -> Vec<Vec<(String, Mark)>> {
         marked(d.terminal_sn.clone()),
         marked(d.machine_guid.clone()), // 软件ID = MachineGuid
         marked(d.system_uuid.clone()),  // 硬件ID = System UUID
+        marked(a11::util::cpu_i64_to_hex(a11::util::cpu_hex_to_i64(&d.cpu))), // ProcessorId（末列，给程序核对用）
     ];
     assert_eq!(host.len(), COLUMNS.len());
 
@@ -123,6 +134,7 @@ fn build_rows(d: &LocalTerminal) -> Vec<Vec<(String, Mark)>> {
         row.push(blank());                 // 设备SN（显示器标识已并入品牌型号）
         row.push(blank());                 // 软件ID
         row.push(blank());                 // 硬件ID
+        row.push(blank());                 // ProcessorId（显示器无）
         assert_eq!(row.len(), COLUMNS.len());
         rows.push(row);
     }

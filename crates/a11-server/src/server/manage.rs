@@ -400,6 +400,8 @@ struct IdentityTable {
     time_cols: &'static [usize],
     /// 这些列是领域 id（i64），须转成线上字符串。
     wire_cols: &'static [usize],
+    /// 这些列存 ProcessorId 的 i64 位模式，显示时还原成 16 位 hex（兼容旧 TEXT 行）。
+    cpu_cols: &'static [usize],
 }
 
 const IDENTITY_TABLE_NAMES: &[&str] = &[
@@ -421,6 +423,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             decode_card_col: None,
             time_cols: &[],
             wire_cols: &[0],
+            cpu_cols: &[],
         },
         "id_cards" => IdentityTable {
             label: "身份证（独立表，按 user_id 关联，不进用户快照）",
@@ -430,6 +433,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             decode_card_col: Some(2),
             time_cols: &[],
             wire_cols: &[0],
+            cpu_cols: &[],
         },
         "departments" => IdentityTable {
             label: "部门（parent_id 自含层级）",
@@ -438,6 +442,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             decode_card_col: None,
             time_cols: &[],
             wire_cols: &[0, 2],
+            cpu_cols: &[],
         },
         "department_members" => IdentityTable {
             label: "部门成员",
@@ -446,6 +451,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             decode_card_col: None,
             time_cols: &[],
             wire_cols: &[0, 1],
+            cpu_cols: &[],
         },
         "groups" => IdentityTable {
             label: "会话 Group",
@@ -454,6 +460,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             decode_card_col: None,
             time_cols: &[],
             wire_cols: &[0],
+            cpu_cols: &[],
         },
         "relations" => IdentityTable {
             label: "会话成员（id=用户，parent=会话）",
@@ -462,20 +469,22 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             decode_card_col: None,
             time_cols: &[],
             wire_cols: &[0, 1],
+            cpu_cols: &[],
         },
         "terminals" => IdentityTable {
             label: "终端台账（锚点认定 / 资产核对 / 显示器仅统计）",
             headers: &[
                 "id", "machine_guid", "system_uuid", "terminal_sn", "cpu", "mac_set", "disk_serial_set",
                 "brand_model", "terminal_kind", "memory", "gpu", "disk_capacity", "os_version", "os_install_time",
-                "monitors", "status", "review", "first_seen", "last_hello", "audit",
+                "monitors", "status", "review", "first_seen", "last_hello", "audit", "cpu_model",
             ],
             sql: "SELECT id, machine_guid, system_uuid, terminal_sn, cpu, mac_set, disk_serial_set, \
                   brand_model, terminal_kind, memory, gpu, disk_capacity, os_version, os_install_time, \
-                  monitors, status, review, first_seen, last_hello, audit FROM terminals ORDER BY id",
+                  monitors, status, review, first_seen, last_hello, audit, cpu_model FROM terminals ORDER BY id",
             decode_card_col: None,
             time_cols: &[13, 17, 18],
             wire_cols: &[0],
+            cpu_cols: &[4],
         },
         _ => return None,
     })
@@ -493,7 +502,7 @@ const EXPECTED_IDENTITY_SCHEMA: &[(&str, &[&str])] = &[
         "terminals",
         &[
             "id", "machine_guid", "system_uuid", "terminal_sn", "cpu", "mac_set",
-            "disk_serial_set", "brand_model", "terminal_kind", "memory", "gpu",
+            "disk_serial_set", "cpu_model", "brand_model", "terminal_kind", "memory", "gpu",
             "disk_capacity", "os_version", "os_install_time", "monitors", "status",
             "review", "first_seen", "last_hello", "audit",
         ],
@@ -688,6 +697,16 @@ fn read_identity_table(db: &Connection, spec: &IdentityTable) -> Result<(Vec<Str
                 if let Some(n) = v.as_i64() {
                     *v = json!(to_wire(n));
                 }
+            }
+        }
+        // ProcessorId 以 i64 位模式压缩存储，显示时还原成 16 位 hex（旧 TEXT 行原样保留）。
+        for &i in spec.cpu_cols {
+            if let Some(v) = cells.get_mut(i) {
+                *v = json!(match v {
+                    Value::Number(n) => n.as_i64().map(a11::util::cpu_i64_to_hex).unwrap_or_default(),
+                    Value::String(s) => s.clone(),
+                    _ => String::new(),
+                });
             }
         }
         if let Some(i) = spec.decode_card_col {

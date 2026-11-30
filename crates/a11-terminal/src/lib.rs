@@ -30,7 +30,10 @@ pub struct LocalTerminal {
     pub machine_guid: String,
     pub system_uuid: String,
     pub terminal_sn: String,
+    /// ProcessorId 十六进制串（认定锚点，16 位 hex）；库内以 i64 位模式压缩存储。
     pub cpu: String,
+    /// CPU 完整型号（展示用，如 `Intel(R) Core(TM) i5-4590 CPU @ 3.30GHz`），不参与认定。
+    pub cpu_model: String,
     /// 逗号分隔的 MAC 集
     pub mac_set: String,
     /// 逗号分隔的硬盘序列号集
@@ -58,6 +61,7 @@ fn parse_kv(text: &str, d: &mut LocalTerminal) {
             "system_uuid" => d.system_uuid = v.to_string(),
             "terminal_sn" => d.terminal_sn = v.to_string(),
             "cpu" => d.cpu = v.to_string(),
+            "cpu_model" => d.cpu_model = v.to_string(),
             "macs" => d.mac_set = v.to_string(),
             "disks" => d.disk_serial_set = v.to_string(),
             "brand" => d.brand_model = v.to_string(),
@@ -232,6 +236,7 @@ Write-Output "machine_guid=$g"
 Write-Output "system_uuid=$($p.UUID)"
 Write-Output "terminal_sn=$($b.SerialNumber)"
 Write-Output "cpu=$($c.ProcessorId)"
+Write-Output "cpu_model=$($c.Name)"
 Write-Output "macs=$macs"
 Write-Output "disks=$disks"
 Write-Output "brand=$($cs.Manufacturer) $($cs.Model)"
@@ -291,6 +296,7 @@ impl LocalTerminal {
             system_uuid: self.system_uuid.clone(),
             terminal_sn: self.terminal_sn.clone(),
             cpu: self.cpu.clone(),
+            cpu_model: self.cpu_model.clone(),
             macs: list(&self.mac_set),
             disk_serials: list(&self.disk_serial_set),
             brand_model: self.brand_model.clone(),
@@ -400,9 +406,10 @@ pub fn seed_local_terminal_with(
              FROM terminals WHERE machine_guid=?1",
             params![a.machine_guid],
             |r| {
+                let cpu: a11::rusqlite::types::Value = r.get(3)?;
                 Ok((
-                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?,
-                    r.get(6)?, r.get(7)?,
+                    r.get(0)?, r.get(1)?, r.get(2)?, a11::util::cpu_hex_from_value(&cpu),
+                    r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?,
                 ))
             },
         )
@@ -424,11 +431,11 @@ pub fn seed_local_terminal_with(
             })
         };
         conn.execute(
-            "UPDATE terminals SET brand_model=?1, terminal_kind=?2, memory=?3, gpu=?4, \
-             disk_capacity=?5, os_version=?6, os_install_time=?7, monitors=?8, \
-             review=?9, last_hello=?10, audit=?11 WHERE id=?12",
+            "UPDATE terminals SET cpu_model=?1, brand_model=?2, terminal_kind=?3, memory=?4, gpu=?5, \
+             disk_capacity=?6, os_version=?7, os_install_time=?8, monitors=?9, \
+             review=?10, last_hello=?11, audit=?12 WHERE id=?13",
             params![
-                check.0, check.1, check.2, check.3, check.4, check.5, check.6, check.7,
+                d.cpu_model.trim(), check.0, check.1, check.2, check.3, check.4, check.5, check.6, check.7,
                 new_review, at_i64, push_audit(&old_audit, event), tid,
             ],
         )?;
@@ -449,8 +456,10 @@ pub fn seed_local_terminal_with(
     )?;
     let candidates: Vec<(i64, String, String, String, String, String, String, String)> = stmt
         .query_map([], |r| {
+            let cpu: a11::rusqlite::types::Value = r.get(4)?;
             Ok((
-                r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?,
+                r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, a11::util::cpu_hex_from_value(&cpu),
+                r.get(5)?, r.get(6)?, r.get(7)?,
             ))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -466,11 +475,12 @@ pub fn seed_local_terminal_with(
         });
         conn.execute(
             "UPDATE terminals SET machine_guid=?1, system_uuid=?2, terminal_sn=?3, cpu=?4, \
-             mac_set=?5, disk_serial_set=?6, brand_model=?7, terminal_kind=?8, memory=?9, \
-             gpu=?10, disk_capacity=?11, os_version=?12, os_install_time=?13, monitors=?14, \
-             review=1, last_hello=?15, audit=?16 WHERE id=?17",
+             mac_set=?5, disk_serial_set=?6, cpu_model=?7, brand_model=?8, terminal_kind=?9, memory=?10, \
+             gpu=?11, disk_capacity=?12, os_version=?13, os_install_time=?14, monitors=?15, \
+             review=1, last_hello=?16, audit=?17 WHERE id=?18",
             params![
-                a.machine_guid, a.system_uuid, a.terminal_sn, a.cpu, a.mac_set, a.disk_serial_set,
+                a.machine_guid, a.system_uuid, a.terminal_sn, a11::util::cpu_hex_to_i64(&a.cpu),
+                a.mac_set, a.disk_serial_set, d.cpu_model.trim(),
                 check.0, check.1, check.2, check.3, check.4, check.5, check.6, check.7,
                 at_i64, push_audit(&old_audit, event), tid,
             ],
@@ -486,18 +496,19 @@ pub fn seed_local_terminal_with(
     let audit = serde_json::json!({"type":"seed_local","at":at,"by":by}).to_string();
     conn.execute(
         "INSERT INTO terminals \
-         (id, machine_guid, system_uuid, terminal_sn, cpu, mac_set, disk_serial_set, \
+         (id, machine_guid, system_uuid, terminal_sn, cpu, mac_set, disk_serial_set, cpu_model, \
           brand_model, terminal_kind, memory, gpu, disk_capacity, os_version, os_install_time, \
           monitors, status, review, first_seen, last_hello, audit) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
         params![
             id,
             a.machine_guid,
             a.system_uuid,
             a.terminal_sn,
-            a.cpu,
+            a11::util::cpu_hex_to_i64(&a.cpu),
             a.mac_set,
             a.disk_serial_set,
+            d.cpu_model.trim(),
             check.0,
             check.1,
             check.2,
@@ -542,6 +553,29 @@ pub fn migrate_terminal_times(conn: &Connection) -> Result<usize> {
             conn.execute(
                 "UPDATE terminals SET os_install_time=?1, first_seen=?2, last_hello=?3 WHERE id=?4",
                 params![install_i, first_i, last_i, id],
+            )?;
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
+/// 把旧库里仍以 TEXT 保存的 `cpu`（16 位 ProcessorId hex）转成 i64 位模式压缩存储。
+/// SQLite 动态 typing，列声明已是 INTEGER，只需逐行写回整数值。与 migrate_terminal_times
+/// 一样由盘古在打开/刷新台账时调用；服务端读取侧用 `cpu_hex_from_value` 兼容未迁移的旧库。
+pub fn migrate_terminal_cpu(conn: &Connection) -> Result<usize> {
+    use a11::rusqlite::types::Value;
+    let mut stmt = conn.prepare("SELECT id, cpu FROM terminals")?;
+    let rows: Vec<(i64, Value)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(stmt);
+    let mut changed = 0usize;
+    for (id, cpu) in rows {
+        if !matches!(cpu, Value::Integer(_)) {
+            conn.execute(
+                "UPDATE terminals SET cpu=?1 WHERE id=?2",
+                params![a11::util::cpu_hex_to_i64(&a11::util::cpu_hex_from_value(&cpu)), id],
             )?;
             changed += 1;
         }
@@ -688,7 +722,8 @@ mod tests {
         c.execute_batch(
             "CREATE TABLE terminals (\
              id INTEGER PRIMARY KEY, machine_guid TEXT, system_uuid TEXT, terminal_sn TEXT, \
-             cpu TEXT, mac_set TEXT, disk_serial_set TEXT, brand_model TEXT, terminal_kind TEXT, \
+             cpu INTEGER, mac_set TEXT, disk_serial_set TEXT, cpu_model TEXT, \
+             brand_model TEXT, terminal_kind TEXT, \
              memory TEXT, gpu TEXT, disk_capacity TEXT, os_version TEXT, os_install_time INTEGER, \
              monitors TEXT, status TEXT, review INTEGER, first_seen INTEGER, last_hello INTEGER, audit TEXT)",
         )
@@ -712,7 +747,7 @@ mod tests {
     fn seed_then_refresh_updates_check_fields_without_duplicate() {
         let c = test_conn();
         let mut ids = BeijingTimeId::new(0);
-        let d = dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "cpu-1");
+        let d = dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "0000000000000001");
         assert!(seed_local_terminal_with(&c, &mut ids, "test", &d)
             .unwrap()
             .is_some());
@@ -738,20 +773,21 @@ mod tests {
     fn anchor_change_marks_review_and_keeps_old_anchor() {
         let c = test_conn();
         let mut ids = BeijingTimeId::new(0);
-        let d = dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "cpu-1");
+        let d = dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "0000000000000001");
         seed_local_terminal_with(&c, &mut ids, "test", &d).unwrap();
         let mut d2 = d.clone();
-        d2.cpu = "cpu-CHANGED".into();
+        d2.cpu = "00000000000000FF".into();
         let msg = seed_local_terminal_with(&c, &mut ids, "test", &d2)
             .unwrap()
             .unwrap();
         assert!(msg.contains("待核实"), "{msg}");
         let (cpu, review, audit): (String, i64, String) = c
             .query_row("SELECT cpu, review, audit FROM terminals", [], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                let cpu: a11::rusqlite::types::Value = r.get(0)?;
+                Ok((a11::util::cpu_hex_from_value(&cpu), r.get(1)?, r.get(2)?))
             })
             .unwrap();
-        assert_eq!(cpu, "cpu-1", "锚点变化不覆盖旧值");
+        assert_eq!(cpu, "0000000000000001", "锚点变化不覆盖旧值");
         assert_eq!(review, 1);
         assert!(audit.contains("seed_anchor_change"), "{audit}");
     }
@@ -760,9 +796,9 @@ mod tests {
     fn changed_guid_same_machine_reuses_row() {
         let c = test_conn();
         let mut ids = BeijingTimeId::new(0);
-        let d = dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "cpu-1");
+        let d = dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "0000000000000001");
         seed_local_terminal_with(&c, &mut ids, "test", &d).unwrap();
-        let d2 = dev("22222222-2222-2222-2222-222222222222", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "cpu-1");
+        let d2 = dev("22222222-2222-2222-2222-222222222222", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "0000000000000001");
         let msg = seed_local_terminal_with(&c, &mut ids, "test", &d2)
             .unwrap()
             .unwrap();
@@ -783,8 +819,8 @@ mod tests {
     fn different_machine_inserts_new_row() {
         let c = test_conn();
         let mut ids = BeijingTimeId::new(0);
-        seed_local_terminal_with(&c, &mut ids, "test", &dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "cpu-1")).unwrap();
-        let msg = seed_local_terminal_with(&c, &mut ids, "test", &dev("33333333-3333-3333-3333-333333333333", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "sn-3", "cpu-3"))
+        seed_local_terminal_with(&c, &mut ids, "test", &dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "0000000000000001")).unwrap();
+        let msg = seed_local_terminal_with(&c, &mut ids, "test", &dev("33333333-3333-3333-3333-333333333333", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "sn-3", "0000000000000003"))
             .unwrap()
             .unwrap();
         assert!(msg.contains("补录"), "{msg}");
@@ -803,7 +839,7 @@ mod tests {
             "11111111-1111-1111-1111-111111111111",
             "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
             "sn-1",
-            "cpu-1",
+            "0000000000000001",
         ))
         .unwrap();
         // typeof 返回文本，这里验证三列都已是整数存储，且值可用作 i64。
@@ -845,5 +881,53 @@ mod tests {
         assert_eq!(types, ("integer".into(), "integer".into(), "integer".into()));
         let rows = list_terminals(&c).unwrap();
         assert_eq!(a11::util::datetime_text(rows[0].first_seen), "2026-01-02 12:00:00");
+    }
+
+    #[test]
+    fn cpu_stored_as_i64_and_cpu_model_persisted() {
+        let c = test_conn();
+        let mut ids = BeijingTimeId::new(0);
+        let mut d = dev(
+            "11111111-1111-1111-1111-111111111111",
+            "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "sn-1",
+            "BFEBFBFF000306C3",
+        );
+        d.cpu_model = "Intel(R) Core(TM) i5-4590 CPU @ 3.30GHz".into();
+        seed_local_terminal_with(&c, &mut ids, "test", &d).unwrap();
+        // cpu 列是整数位模式，cpu_model 列保存完整型号。
+        let (ty, model): (String, String) = c
+            .query_row(
+                "SELECT typeof(cpu), cpu_model FROM terminals",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(ty, "integer");
+        assert_eq!(model, "Intel(R) Core(TM) i5-4590 CPU @ 3.30GHz");
+        // 读回时按位模式还原成 16 位 hex，与锚点一致。
+        let stored: i64 = c.query_row("SELECT cpu FROM terminals", [], |r| r.get(0)).unwrap();
+        assert_eq!(a11::util::cpu_i64_to_hex(stored), "BFEBFBFF000306C3");
+    }
+
+    #[test]
+    fn migrate_legacy_text_cpu_to_i64() {
+        let c = test_conn();
+        // 旧库把 ProcessorId 存成 TEXT。
+        c.execute(
+            "INSERT INTO terminals (id, machine_guid, cpu, status, review) \
+             VALUES (1, 'g', 'BFEBFBFF000306C3', 'confirmed', 0)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(migrate_terminal_cpu(&c).unwrap(), 1);
+        // 迁移后是整数，且读回 hex 一致；再迁移一次幂等返回 0。
+        let ty: String = c
+            .query_row("SELECT typeof(cpu) FROM terminals", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ty, "integer");
+        let stored: i64 = c.query_row("SELECT cpu FROM terminals", [], |r| r.get(0)).unwrap();
+        assert_eq!(a11::util::cpu_i64_to_hex(stored), "BFEBFBFF000306C3");
+        assert_eq!(migrate_terminal_cpu(&c).unwrap(), 0);
     }
 }

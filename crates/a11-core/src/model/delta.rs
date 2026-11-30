@@ -131,6 +131,9 @@ pub enum ClientMsg {
         system_uuid: String,
         terminal_sn: String,
         cpu: String,
+        /// CPU 完整型号（展示用，不参与认定）；旧客户端可能不上报，故 default。
+        #[serde(default)]
+        cpu_model: String,
         #[serde(default)]
         macs: Vec<String>,
         #[serde(default)]

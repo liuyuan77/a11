@@ -20,7 +20,9 @@ use a11::terminal::{
 use a11::model::{ClientMsg, ServerMsg};
 
 use crate::state::AppState;
-use crate::util::{datetime_i64, datetime_i64_from_text, now, to_wire};
+use crate::util::{
+    cpu_hex_from_value, cpu_hex_to_i64, datetime_i64, datetime_i64_from_text, now, to_wire,
+};
 
 /// 把审计事件追加进 terminals.audit（JSON 数组，保留最近 50 条防膨胀）。
 fn push_audit(existing: &str, event: &str) -> String {
@@ -44,6 +46,7 @@ pub(crate) fn terminal_hello(
         system_uuid,
         terminal_sn,
         cpu,
+        cpu_model,
         macs,
         disk_serials,
         brand_model,
@@ -102,9 +105,10 @@ pub(crate) fn terminal_hello(
              FROM terminals WHERE machine_guid=?1",
             params![fp.machine_guid],
             |r| {
+                let cpu: rusqlite::types::Value = r.get(4)?;
                 Ok((
-                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?,
-                    r.get(7)?, r.get(8)?,
+                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, cpu_hex_from_value(&cpu),
+                    r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?,
                 ))
             },
         )
@@ -132,11 +136,11 @@ pub(crate) fn terminal_hello(
         let old_audit: String =
             db.query_row("SELECT audit FROM terminals WHERE id=?1", params![tid], |r| r.get(0))?;
         db.execute(
-            "UPDATE terminals SET brand_model=?1, terminal_kind=?2, memory=?3, gpu=?4, \
-             disk_capacity=?5, os_version=?6, os_install_time=?7, monitors=?8, \
-             review=?9, last_hello=?10, audit=?11 WHERE id=?12",
+            "UPDATE terminals SET cpu_model=?1, brand_model=?2, terminal_kind=?3, memory=?4, gpu=?5, \
+             disk_capacity=?6, os_version=?7, os_install_time=?8, monitors=?9, \
+             review=?10, last_hello=?11, audit=?12 WHERE id=?13",
             params![
-                check.0, check.1, check.2, check.3, check.4, check.5, install_i64, check.7,
+                cpu_model.trim(), check.0, check.1, check.2, check.3, check.4, check.5, check.6, check.7,
                 new_review, at_i64, push_audit(&old_audit, &audit_event.to_string()), tid,
             ],
         )?;
@@ -165,12 +169,13 @@ pub(crate) fn terminal_hello(
         )?;
         let rows: Vec<(i64, String, String, String, String, String, String)> = stmt
             .query_map(params![fp.system_uuid, fp.terminal_sn], |r| {
+                let cpu: rusqlite::types::Value = r.get(4)?;
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
+                    cpu_hex_from_value(&cpu),
                     r.get::<_, String>(5)?,
                     r.get::<_, String>(6)?,
                 ))
@@ -185,12 +190,13 @@ pub(crate) fn terminal_hello(
         )?;
         let rows: Vec<(i64, String, String, String, String, String, String)> = stmt
             .query_map([], |r| {
+                let cpu: rusqlite::types::Value = r.get(4)?;
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
+                    cpu_hex_from_value(&cpu),
                     r.get::<_, String>(5)?,
                     r.get::<_, String>(6)?,
                 ))
@@ -235,12 +241,13 @@ pub(crate) fn terminal_hello(
         });
         db.execute(
             "UPDATE terminals SET machine_guid=?1, system_uuid=?2, terminal_sn=?3, cpu=?4, \
-             mac_set=?5, disk_serial_set=?6, brand_model=?7, terminal_kind=?8, memory=?9, \
-             gpu=?10, disk_capacity=?11, os_version=?12, os_install_time=?13, monitors=?14, \
-             review=1, last_hello=?15, audit=?16 WHERE id=?17",
+             mac_set=?5, disk_serial_set=?6, cpu_model=?7, brand_model=?8, terminal_kind=?9, memory=?10, \
+             gpu=?11, disk_capacity=?12, os_version=?13, os_install_time=?14, monitors=?15, \
+             review=1, last_hello=?16, audit=?17 WHERE id=?18",
             params![
-                fp.machine_guid, fp.system_uuid, fp.terminal_sn, fp.cpu, fp.mac_set,
-                fp.disk_serial_set, check.0, check.1, check.2, check.3, check.4, check.5,
+                fp.machine_guid, fp.system_uuid, fp.terminal_sn, cpu_hex_to_i64(&fp.cpu),
+                fp.mac_set, fp.disk_serial_set, cpu_model.trim(),
+                check.0, check.1, check.2, check.3, check.4, check.5,
                 install_i64, check.7, at_i64, push_audit(&old_audit, &audit_event.to_string()), tid,
             ],
         )?;
@@ -264,12 +271,13 @@ pub(crate) fn terminal_hello(
     let tid_raw = to_raw_id(&state.new_id(a11::model::IdKind::Terminal))?;
     db.execute(
         "INSERT INTO terminals (id, machine_guid, system_uuid, terminal_sn, cpu, mac_set, \
-         disk_serial_set, brand_model, terminal_kind, memory, gpu, disk_capacity, os_version, \
+         disk_serial_set, cpu_model, brand_model, terminal_kind, memory, gpu, disk_capacity, os_version, \
          os_install_time, monitors, status, review, first_seen, last_hello, audit) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,'pending',0,?16,?16,?17)",
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,'pending',0,?17,?17,?18)",
         params![
-            tid_raw, fp.machine_guid, fp.system_uuid, fp.terminal_sn, fp.cpu, fp.mac_set,
-            fp.disk_serial_set, check.0, check.1, check.2, check.3, check.4, check.5, install_i64,
+            tid_raw, fp.machine_guid, fp.system_uuid, fp.terminal_sn, cpu_hex_to_i64(&fp.cpu),
+            fp.mac_set, fp.disk_serial_set, cpu_model.trim(),
+            check.0, check.1, check.2, check.3, check.4, check.5, install_i64,
             check.7, at_i64,
             serde_json::json!([{ "type": "new_terminal", "at": now_str }]).to_string(),
         ],

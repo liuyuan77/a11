@@ -63,10 +63,11 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              machine_guid TEXT NOT NULL DEFAULT '',
              system_uuid TEXT NOT NULL DEFAULT '',
              terminal_sn TEXT NOT NULL DEFAULT '',
-             cpu TEXT NOT NULL DEFAULT '',
+             cpu INTEGER NOT NULL DEFAULT 0,     -- ProcessorId 的 i64 位模式（压缩存储，认定仍按 16 位 hex 比较）
              mac_set TEXT NOT NULL DEFAULT '',
              disk_serial_set TEXT NOT NULL DEFAULT '',
              -- 资产核对字段（变化只记审计不动作）
+             cpu_model TEXT NOT NULL DEFAULT '', -- CPU 完整型号（展示用，如 Intel(R) Core(TM) i5-4590 CPU @ 3.30GHz）
              brand_model TEXT NOT NULL DEFAULT '',
              terminal_kind TEXT NOT NULL DEFAULT '',
              memory TEXT NOT NULL DEFAULT '',
