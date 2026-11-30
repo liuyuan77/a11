@@ -1,4 +1,5 @@
-//! 运行日志：启动诊断 + 业务审计，落盘到 server.log 并结构化写入资源库 `app_log` 表。
+//! 运行日志：启动诊断 + 业务审计，落盘到 server.log 并结构化写入身份库 `main.app_log` 表。
+//! 盘古建库时写第一条建库审计，服务端日志是它的延续（v3.7 起 app_log 从资源库归位身份库）。
 //!
 //! GUI 子系统下没有控制台，原来的 `println!` / `eprintln!` 全部不可见，
 //! 一旦启动失败（端口占用、库打不开、证书生成失败）用户只会看到"双击没反应"。
@@ -12,7 +13,7 @@
 //! - [`log_line`]  （启动诊断）：写 server.log + `app_log`，source=boot；
 //! - [`log_db`]    （业务审计）：由 audit 模块写 a11_audit.log 后转入 `app_log`，source=audit。
 //!
-//! **`app_log` 表由盘古建库时创建**（见 `a11::db::create_db_at`），服务端只填内容，
+//! **`app_log` 表由盘古建库时创建**（见 `a11::db::create_db_at`），服务端只续写内容，
 //! 与身份库/会话库同一原则：服务端不建表、不迁移、不注入。这里只打开连接并确认表存在，
 //! 若表缺失则只警告并降级为纯文件日志，绝不自行 CREATE（避免服务端获得建表能力）。
 //!
@@ -55,10 +56,10 @@ fn next_log_id(source: &str) -> i64 {
     g.next_id(IdKind::for_log_source(source)).as_i64()
 }
 
-/// 注册结构化日志库（资源库文件路径）。表由盘古建好，这里只打开并确认存在，
-/// **不建表**。失败只影响入库，文件日志仍正常工作。
-pub(crate) fn attach_log_db(res_path: &Path) {
-    let conn = match Connection::open(res_path) {
+/// 注册结构化日志库（身份库文件路径，v3.7 起 app_log 在 main）。表由盘古建好，
+/// 这里只打开并确认存在，**不建表**。失败只影响入库，文件日志仍正常工作。
+pub(crate) fn attach_log_db(db_path: &Path) {
+    let conn = match Connection::open(db_path) {
         Ok(c) => c,
         Err(e) => {
             println!("[警告] 日志库打开失败（{}），本轮日志只写文件", e);
@@ -74,7 +75,7 @@ pub(crate) fn attach_log_db(res_path: &Path) {
         .unwrap_or(0);
     if exists == 0 {
         println!(
-            "[警告] 资源库缺少 {} 表（应由盘古建库），本轮日志只写文件",
+            "[警告] 身份库缺少 {} 表（应由盘古建库），本轮日志只写文件",
             a11::db::APP_LOG_TABLE
         );
         return;
@@ -90,7 +91,7 @@ fn write_db(level: &str, source: &str, event: &str, subject: &str, detail: &str)
     };
     if let Some(conn) = guard.as_ref() {
         let _ = conn.execute(
-            "INSERT INTO app_log(id,level,source,event,subject,detail) VALUES(?1,?2,?3,?4,?5,?6)",
+            "INSERT INTO main.app_log(id,level,source,event,subject,detail) VALUES(?1,?2,?3,?4,?5,?6)",
             params![next_log_id(source), level, source, event, subject, detail],
         );
     }
@@ -170,6 +171,6 @@ mod tests {
         );
     }
 
-    // app_log 表的列由盘古在 a11-core::db::RESOURCE_SCHEMA 建；列结构断言放在 core 的
+    // app_log 表的列由盘古在 a11-core::db::IDENTITY_SCHEMA 建；列结构断言放在 core 的
     // pangu_creates_three_dbs 测试里（那里才有建表 SQL），服务端侧只验证 id 编码与写入。
 }

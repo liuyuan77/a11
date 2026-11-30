@@ -4,9 +4,11 @@
 //! - **建库能力只在盘古工具**（[`create_db_at`]：建表 + 注入 PANGU + 兜底终端）；
 //!   服务端只调 [`open_db`]（打开既有库并校验结构，不新建、不迁移、不注入），
 //!   避免任何"服务端自动生成身份"的逻辑形成后门（2026-11-29 定调）。
-//! - 单连接 ATTACH 三库：`main` = 身份库（人/部门/设备/身份证），`msg` = 会话库
-//!   （groups/relations/messages/offline_queue），`res` = 资源库（运行日志 app_log）。
-//!   业务 SQL 一律用不限定表名，由 SQLite 自动路由到所属库。
+//! - 单连接 ATTACH 三库：`main` = 身份库（人/部门/设备/身份证 + 运行日志 app_log），
+//!   `msg` = 会话库（groups/relations/messages/offline_queue），`res` = 资源库（当前无表，
+//!   保留文件供后续资源模型落表）。盘古建库时写第一条审计，服务端日志是它的延续，
+//!   两者共用 main.app_log。所有 app_log SQL 显式写 `main.` 限定，避免 SQLite 按
+//!   temp→main→attached 顺序误路由到资源库。
 //! - 开发初期无历史包袱：不做旧库迁移/补列，结构不符直接报错，由盘古重建。
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -22,10 +24,10 @@ pub const DB_PATH: &str = "a11_identity.db";
 /// 会话库固定为身份库同目录 `a11_message.db`，含 groups/relations/messages/offline_queue。
 /// 会话数据与身份数据分文件：身份库不再承载任何聊天/群成员关系。
 pub const MESSAGE_DB_FILE: &str = "a11_message.db";
-/// 资源库固定为身份库同目录 `a11_resource.db`，当前只放运行日志 app_log。
-/// 由盘古建库，服务端只填内容（与身份库/会话库同原则：建表权只在盘古）。
+/// 资源库固定为身份库同目录 `a11_resource.db`，当前无表（日志已归位到身份库），
+/// 保留文件供后续资源模型落表；仍由盘古建库（建表权只在盘古）。
 pub const RESOURCE_DB_FILE: &str = "a11_resource.db";
-/// 运行日志表名（盘古建、服务端写、管理口读）。
+/// 运行日志表名（建在身份库 main：盘古建表并写建库审计，服务端续写，管理口/盘古预览读）。
 pub const APP_LOG_TABLE: &str = "app_log";
 /// 创世种子（见 PANGU 设计文档）：只以 id 识别，只在盘古建库时注入
 pub const PANGU_ID: i64 = 0;
@@ -82,6 +84,17 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              last_hello INTEGER NOT NULL DEFAULT 0,   -- DateTime 内部 i64 毫秒
              audit TEXT NOT NULL DEFAULT '[]'         -- JSON 数组：差异与事件记录（IT 核实依据）
          );
+         -- 运行日志：盘古建库时写第一条建库审计，服务端后续日志接着写同一张表。
+         -- id 为领域 Id（高 14 位日志类型 kind + 低 48 位内部时间毫秒，无独立 ts 列）。
+         CREATE TABLE IF NOT EXISTS app_log (
+             id INTEGER PRIMARY KEY,
+             level TEXT NOT NULL,
+             source TEXT NOT NULL,
+             event TEXT NOT NULL DEFAULT '',
+             subject TEXT NOT NULL DEFAULT '',
+             detail TEXT NOT NULL DEFAULT ''
+         );
+         CREATE INDEX IF NOT EXISTS idx_app_log_id ON app_log(id);
          CREATE INDEX IF NOT EXISTS idx_terminals_guid ON terminals(machine_guid) WHERE length(machine_guid)=16;";
 
 /// 会话库表结构：groups/relations（会话与成员）+ messages/offline_queue（消息与离线补发）。
@@ -111,20 +124,8 @@ const MESSAGE_SCHEMA: &str = "
          );
          CREATE INDEX IF NOT EXISTS msg.idx_msg_conv ON messages(conv_id, created_at);";
 
-/// 资源库表结构：只放运行日志 `app_log`（盘古建表，服务端只填内容）。
-/// `id` 为领域 Id（高 14 位是日志类型 kind + 低 48 位内部时间毫秒，时间编码进 id，无独立 ts 列）：
-/// - `LogBoot`(0x0006) 启动诊断、`LogAudit`(0x0007) 业务审计；`Log`(0x0005) 仅供迁移前旧行兼容，不再新写入。
-/// - 时间位始终在低 48 位，类型细分不改变时间格式；管理口按低 48 位排序、按 id 还原时间。
-/// 由服务端单调生成；盘古只建空表结构，不写任何日志数据。
-const RESOURCE_SCHEMA: &str = "
-         CREATE TABLE IF NOT EXISTS res.app_log (
-             id INTEGER PRIMARY KEY,
-             level TEXT NOT NULL,
-             source TEXT NOT NULL,
-             event TEXT NOT NULL DEFAULT '',
-             subject TEXT NOT NULL DEFAULT '',
-             detail TEXT NOT NULL DEFAULT ''
-         );";
+/// 资源库当前无表：运行日志 `app_log` 已归位身份库 main（v3.7）。
+/// 保留 `a11_resource.db` 文件与 ATTACH，供后续资源模型落表；建表权始终在盘古。
 
 /// 唯一性索引（盘古建库时创建；服务端不建索引）。
 const INDEX_SCHEMA: &str = "
@@ -177,7 +178,10 @@ fn count_table(conn: &Connection, schema: &str, table: &str) -> Result<i64> {
 /// 服务端开库前的结构校验：身份库必须恰好是盘古建出的当前形态。
 /// 不做任何 ALTER/DROP；发现旧结构直接报错，让用户用盘古重建。
 fn verify_identity(conn: &Connection) -> Result<()> {
-    for table in ["users", "id_cards", "terminals", "departments", "department_members"] {
+    // app_log 也在身份库（v3.7 从资源库归位），与其余身份表一同校验。
+    for table in [
+        "users", "id_cards", "terminals", "departments", "department_members", APP_LOG_TABLE,
+    ] {
         if count_table(conn, "main", table)? == 0 {
             bail!("身份库缺少必需表 {table}；请先用盘古工具建库");
         }
@@ -229,7 +233,8 @@ fn verify_identity(conn: &Connection) -> Result<()> {
 /// - 注入 PANGU 创世账号与兜底终端 Terminal:0（仅此路径有写身份数据能力）。
 /// `ids` 保留在签名里供调用方在返回的连接上继续分配领域 id（批量导入）。
 pub fn create_db_at(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connection> {
-    if std::path::Path::new(db_path).exists() {
+    let db_existed = std::path::Path::new(db_path).exists();
+    if db_existed {
         println!("[盘古] 打开已有身份库（不删除数据）：{db_path}");
     } else {
         println!("[盘古] 新建身份库：{db_path}");
@@ -265,8 +270,6 @@ pub fn create_db_at(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connectio
     .context("ATTACH 资源库失败")?;
     conn.execute_batch("PRAGMA res.journal_mode=WAL;")
         .context("资源库开启 WAL 失败")?;
-    conn.execute_batch(RESOURCE_SCHEMA)
-        .context("创建资源库表失败")?;
     conn.execute_batch(INDEX_SCHEMA).context("创建索引失败")?;
 
     // 创世种子 PANGU：id=0，硬编码初始密码（存哈希），权限全员一致，无强制改密。
@@ -292,11 +295,30 @@ pub fn create_db_at(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connectio
     )?;
 
     verify_identity(&conn)?;
+    // 建库/更新库留审计：写进身份库 main.app_log（v3.7 归位），服务端日志随后接着写。
+    // 这是盘古作为唯一建库入口的第一条记录；结构由本函数建，服务端永不建表。
+    write_pangu_audit(&conn, if db_existed { "pangu_db_update" } else { "pangu_db_create" })?;
     Ok(conn)
 }
 
+/// 盘古建库/更新库审计：向 `main.app_log` 写一条 `LogAudit` 记录。
+/// id 用领域 Id（高 14 位 kind=LogAudit，低 48 位时间毫秒），与服务端口径一致。
+fn write_pangu_audit(conn: &Connection, event: &str) -> Result<()> {
+    use crate::model::IdKind;
+    let mut ids = BeijingTimeId::new(0);
+    let id = ids.next_id(IdKind::LogAudit).as_i64();
+    let detail = format!("盘古建库工具：{event}");
+    conn.execute(
+        "INSERT INTO main.app_log(id,level,source,event,subject,detail) \
+         VALUES (?1,'AUDIT','pangu',?2,'pangu',?3)",
+        params![id, event, detail],
+    )
+    .context("写盘古建库审计失败")?;
+    Ok(())
+}
+
 /// 服务端按指定路径打开既有身份库：只校验，不新建、不迁移、不注入种子、不建表。
-/// 会话库与资源库都必须已存在且结构完整（由盘古建）；服务端只往 app_log 填内容。
+/// 会话库必须已存在且结构完整（由盘古建）；app_log 已在身份库，服务端只往 main.app_log 填内容。
 pub fn open_db_at(db_path: &str) -> Result<Connection> {
     if !std::path::Path::new(db_path).exists() {
         bail!(
@@ -333,9 +355,6 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
     )
     .context("ATTACH 资源库失败")?;
     conn.execute_batch("PRAGMA res.journal_mode=WAL;")?;
-    if count_table(&conn, "res", APP_LOG_TABLE)? == 0 {
-        bail!("资源库缺少必需表 {APP_LOG_TABLE}；请用盘古重建库（服务端不建表）");
-    }
     Ok(conn)
 }
 
@@ -527,13 +546,13 @@ mod tests {
                 assert_eq!(count_table(&conn, "main", table).unwrap(), 0);
                 assert_eq!(count_table(&conn, "msg", table).unwrap(), 1);
             }
-            // app_log 也由盘古建在资源库：身份/会话库都不该有它。
-            assert_eq!(count_table(&conn, "res", APP_LOG_TABLE).unwrap(), 1);
-            assert_eq!(count_table(&conn, "main", APP_LOG_TABLE).unwrap(), 0);
+            // v3.7：app_log 归位身份库 main；资源库留空文件供后续资源模型用。
+            assert_eq!(count_table(&conn, "main", APP_LOG_TABLE).unwrap(), 1);
+            assert_eq!(count_table(&conn, "res", APP_LOG_TABLE).unwrap(), 0);
             assert_eq!(count_table(&conn, "msg", APP_LOG_TABLE).unwrap(), 0);
-            // app_log 列：id 自带时间（无独立 ts 列），服务端只 INSERT。
+            // app_log 列：id 自带时间（无独立 ts 列），盘古写建库审计、服务端续写。
             let cols: Vec<String> = conn
-                .prepare("PRAGMA res.table_info(app_log)")
+                .prepare("PRAGMA main.table_info(app_log)")
                 .unwrap()
                 .query_map([], |r| r.get::<_, String>(1))
                 .unwrap()

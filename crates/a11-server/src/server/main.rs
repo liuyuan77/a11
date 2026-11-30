@@ -172,10 +172,10 @@ async fn run() -> Result<()> {
     let ids = BeijingTimeId::new(0);
     // 只打开盘古建好的库：库不存在 / 结构不符直接报错退出，不自建、不迁移。
     let conn = open_db()?;
-    // 日志结构化入库：资源库路径 = 身份库同目录，注册独立连接往盘古建好的 app_log 填内容。
-    // 服务端不建表；失败不影响启动（日志仍落 server.log 文本文件），故只警告不中断。
-    let res_path = a11::db::resource_db_path(&a11::db::identity_db_path());
-    bootlog::attach_log_db(&res_path);
+    // 日志结构化入库：v3.7 起 app_log 归位身份库，注册独立连接往盘古建好的
+    // main.app_log 填内容（续写盘古建库审计）。服务端不建表；失败只警告不中断。
+    let id_path = a11::db::identity_db_path();
+    bootlog::attach_log_db(std::path::Path::new(&id_path));
     let cfg = config::SecurityConfig::from_env();
     let audit = match audit::AuditLog::open(&cfg.audit_log) {
         Ok(a) => Some(a),

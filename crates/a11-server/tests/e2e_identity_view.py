@@ -136,7 +136,9 @@ def main():
         assert os.path.normcase(ident["audit_log"]) == os.path.normcase(audit), ident
         assert ident["pangu_seed"] and ident["fallback_terminal"], ident
         assert set(d["message_tables"]) == {"groups", "relations", "messages", "offline_queue"}, d["message_tables"]
-        assert set(d["resource_tables"]) <= {"app_log", "sqlite_sequence"}, d["resource_tables"]
+        # v3.7：app_log 归位身份库 main；资源库保留空文件供后续资源模型落表。
+        assert "app_log" in d["main_tables"], d["main_tables"]
+        assert set(d["resource_tables"]) <= {"sqlite_sequence"}, d["resource_tables"]
         assert all(s["ok"] for s in d["schema"]), d["schema"]
         users_schema = [s for s in d["schema"] if s["table"] == "users"][0]
         assert users_schema["actual"] == ["id", "password", "name", "phone", "email"], users_schema
@@ -174,12 +176,18 @@ def main():
         ti = obj["headers"].index("类型")
         si = obj["headers"].index("来源")
         tmi = obj["headers"].index("时间")
+        ei = obj["headers"].index("事件")
+        assert any(row[ei] == "pangu_db_create" and row[si] == "pangu"
+                   for row in obj["rows"]), "盘古建库审计应写入 app_log"
         for row in obj["rows"]:
+            if row[si] == "pangu":
+                assert row[ti] == "业务审计", row  # 建库审计 kind=LogAudit
+                continue
             expected = "启动诊断" if row[si] == "boot" else "业务审计"
             assert row[ti] in (expected, "通用(旧)"), row
             # 时间列由 id 还原，形如 YYYY-MM-DD HH:MM:SS
             assert len(row[tmi]) == 19 and row[tmi][4] == "-", row
-        print("  app_log id=time+type OK (one time column; boot=启动诊断 / audit=业务审计)")
+        print("  app_log id=time+type OK (pangu建库审计 + boot/audit 类型)")
 
         code, obj = req(mgmt, MB + "/api/identity/table?name=sqlite_master", expect=400)
         assert obj.get("ok") is False, obj

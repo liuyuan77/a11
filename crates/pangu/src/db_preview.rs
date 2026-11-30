@@ -1,8 +1,8 @@
 //! 身份库只读预览：表结构（字段信息）+ 表内容。
 //!
 //! 口径与管理口「身份库阅读」一致：
-//! - 只覆盖盘古建出的身份库 5 张表（users / id_cards / departments /
-//!   department_members / terminals），会话库与资源库不在本工具预览范围；
+//! - 覆盖身份库 6 张表（users / id_cards / departments / department_members /
+//!   terminals / app_log 运行日志），app_log v3.7 归位身份库；会话库不在预览范围；
 //! - 结构信息展示真实列（含 password 列名，便于核对建库结果），
 //!   但表内容**永不展示 password 哈希**；
 //! - 领域 id 转线上字符串、身份证解压、UUID / ProcessorId / 时间列解码后展示，
@@ -16,7 +16,7 @@ use eframe::egui;
 /// 表内容预览最多渲染的行数，避免大库把 GUI 卡住。
 const PREVIEW_ROWS: usize = 200;
 
-/// 一张可读表的取数口径（与管理口 identity_table_spec 对齐，去掉资源库 app_log）。
+/// 一张可读表的取数口径（与管理口 identity_table_spec 对齐）。
 struct TableSpec {
     name: &'static str,
     label: &'static str,
@@ -63,6 +63,21 @@ const TABLE_SPECS: &[TableSpec] = &[
               brand_model, terminal_kind, memory, gpu, disk_capacity, os_version, os_install_time, \
               monitors, status, review, first_seen, last_hello, audit, cpu_model \
               FROM terminals ORDER BY id LIMIT 200",
+    },
+    TableSpec {
+        // v3.7 起 app_log 归位身份库：id 低 48 位时间 + 高 14 位 kind 类型，无 ts 列。
+        // 与管理口同一口径：一列「时间」由 id 还原，一列「类型」由高位 kind 现算。
+        name: "app_log",
+        label: "运行日志（建库审计 + 启动诊断 + 业务审计，按时间倒序）",
+        headers: &["时间", "类型", "级别", "来源", "事件", "主体", "详情"],
+        sql: "SELECT id, \
+              CASE (id >> 48) & 0x3FFF \
+                WHEN 0x0005 THEN '通用(旧)' \
+                WHEN 0x0006 THEN '启动诊断' \
+                WHEN 0x0007 THEN '业务审计' \
+                ELSE '未知' END, \
+              level, source, event, subject, detail \
+              FROM app_log ORDER BY id DESC LIMIT 200",
     },
 ];
 
@@ -340,6 +355,7 @@ fn cell_text(table: &str, col: usize, v: Value) -> String {
             13 | 17 | 18 => time_text(v),
             _ => plain(v),
         },
+        "app_log" if col == 0 => id_time_text(v),
         _ => plain(v),
     }
 }
@@ -388,6 +404,14 @@ fn time_text(v: Value) -> String {
     }
 }
 
+/// app_log.id 低 48 位是内部时间毫秒，按 datetime_of_id 还原（与管理口一致）。
+fn id_time_text(v: Value) -> String {
+    match v {
+        Value::Integer(i) => a11::util::datetime_of_id(i),
+        _ => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,7 +440,7 @@ mod tests {
         let mut p = DbPreview::default();
         p.refresh(&path);
         assert!(p.error.is_none(), "预览读取失败：{:?}", p.error);
-        assert_eq!(p.tables.len(), 5, "身份库应只有 5 张表");
+        assert_eq!(p.tables.len(), 6, "身份库应有 6 张表（含 app_log）");
         let users = p.tables.iter().find(|t| t.name == "users").unwrap();
         // 结构信息展示真实列（含 password 列名，便于核对建库结果）。
         assert!(users.columns.iter().any(|c| c.name == "password"));
@@ -424,6 +448,11 @@ mod tests {
         assert!(!users.headers.iter().any(|h| h == "password"));
         assert_eq!(users.headers.len(), 4);
         assert!(users.rows.iter().any(|r| r[1] == "PANGU"), "应能看到创世种子");
+        // app_log：盘古建库时会写第一条建库审计（时间由 id 还原，类型=业务审计）。
+        let log = p.tables.iter().find(|t| t.name == "app_log").unwrap();
+        assert!(!log.rows.is_empty(), "建库审计应写入 app_log");
+        assert!(log.rows[0][1] == "业务审计", "建库审计 kind=LogAudit");
+        assert!(log.rows[0][4] == "pangu_db_create", "事件应为建库");
         let _ = std::fs::remove_dir_all(dir);
     }
 

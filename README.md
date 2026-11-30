@@ -175,10 +175,10 @@ python3 crates/a11-server/tests/e2e.py
 分库后由**盘古工具先建好三个** SQLite 库，服务端只打开/写入数据：
 
 - `a11_identity.db`（身份库，可用 `A11_DB` 环境变量覆盖路径）：
-  `users` / `departments` / `department_members` / `id_cards` / `terminals`
+  `users` / `departments` / `department_members` / `id_cards` / `terminals` / `app_log`（v3.7 起运行日志归位身份库）
 - `a11_message.db`（会话库，自动在身份库同目录推导，**不设独立环境变量**）：
   `groups` / `relations` / `messages` / `offline_queue`；旧库若把会话表留在身份库会直接拒绝启动，需先迁移
-- `a11_resource.db`（资源库，同目录推导，盘古建表服务端只填内容）：只放运行日志 `app_log`（启动诊断 + 业务审计）；`app_log.id` 是领域 Id（低 48 位时间 + 高 14 位日志类型 kind：`LogBoot`=0x0006 启动诊断 / `LogAudit`=0x0007 业务审计 / `Log`=0x0005 兼容旧行），时间编码进 id、无独立 ts 列，阅读页按 `datetime_of_id` 还原展示并按低 48 位时间排序
+- `a11_resource.db`（资源库，同目录推导）：当前无表，保留文件供后续资源模型落表（建表权仍在盘古）
 
 一个 SQLite 连接同时 ATTACH 三库（`AS msg` / `AS res`），业务 SQL 未限定表名自动路由，无需改查询代码。身份库不再承载任何会话数据。
 
@@ -193,11 +193,11 @@ python3 crates/a11-server/tests/e2e.py
 | 身份 | `department_members` | 用户 ↔ 部门成员关系（复合主键） |
 | 身份 | `id_cards` | 身份证压缩值，经专用接口查阅（第二步移交人事库） |
 | 身份 | `terminals` | 终端台账（设备认定状态机） |
+| 身份 | `app_log` | 运行日志：盘古建库审计 + 服务端启动诊断/业务审计（`LogBoot`=0x0006 / `LogAudit`=0x0007 / `Log`=0x0005 兼容旧行）；id 低 48 位时间 + 高 14 位类型，无 ts 列 |
 | 会话 | `groups` | 统一会话，含 2 人私聊与多人群聊（`IdKind::Group`） |
 | 会话 | `relations` | 用户 ↔ 群成员关系：`id` = 用户，`parent` = 群 |
 | 会话 | `messages` | 全量消息历史（`IdKind::Resource`） |
 | 会话 | `offline_queue` | 离线用户的待投递消息 |
-| 资源 | `app_log` | 启动诊断 + 业务审计，按列展示 |
 
 **开发初期不做历史迁移**：服务端启动时校验身份库表/列，发现旧结构直接报错退出；重建请用盘古工具。所有结构变更由盘古统一落地，细节见 `docs/身份库结构清单.md`。
 

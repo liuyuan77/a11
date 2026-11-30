@@ -408,8 +408,7 @@ struct IdentityTable {
     guid_cols: &'static [usize],
 }
 
-/// 阅读页「表内容」可点开的表 = 身份库表（EXPECTED_IDENTITY_SCHEMA 一一对应）
-/// + 运行日志（资源库 app_log，非身份结构，不参与开库校验，只按列展示诊断与审计）。
+/// 阅读页「表内容」可点开的表 = 身份库表 + 运行日志（同为 main.app_log，v3.7 归位）。
 /// 会话表 groups/relations/messages 已迁至独立会话库 a11_message.db，不在身份阅读页。
 const READABLE_TABLE_NAMES: &[&str] = &[
     "users",
@@ -484,11 +483,11 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             cpu_cols: &[4],
             guid_cols: &[1, 2],
         },
-        // 运行日志在资源库（ATTACH 为 res）：id 自带时间（低 48 位）与类型（高 14 位 kind），无 ts 列。
+        // 运行日志 v3.7 归位身份库 main.app_log：id 自带时间（低 48 位）与类型（高 14 位 kind），无 ts 列。
         // 时间已编码进 id 低 48 位、类型在高 14 位（kind）：一列 id 直接还原成可读时间，
         // 不再单列展示裸 id + 还原时间（那就成了重复的两列）。类型列由高位 kind 现算。
         "app_log" => IdentityTable {
-            label: "运行日志（启动诊断 + 业务审计，结构化；存于资源库）",
+            label: "运行日志（启动诊断 + 业务审计，结构化；存于身份库）",
             headers: &["时间", "类型", "级别", "来源", "事件", "主体", "详情"],
             // 第 0 列 id 按低 48 位还原成时间（id_time_cols）；第 1 列按高位 kind 现算类型名。
             // 排序直接用 id（高位类型固定时，id 大小即时间先后）。
@@ -499,7 +498,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
                     WHEN 0x0007 THEN '业务审计' \
                     ELSE '未知' END, \
                   level, source, event, subject, detail \
-                  FROM res.app_log ORDER BY id DESC",
+                  FROM main.app_log ORDER BY id DESC",
             decode_card_col: None,
             time_cols: &[],
             id_time_cols: &[0],
@@ -868,7 +867,7 @@ mod tests {
                 "身份表 {name} 必须可阅读"
             );
         }
-        // app_log 是运行日志（资源库），可读但不属于身份结构核对项，属预期例外。
+        // app_log 是运行日志（身份库），可读但不属于身份结构核对清单，属预期例外。
         assert_eq!(
             READABLE_TABLE_NAMES.len(),
             EXPECTED_IDENTITY_SCHEMA.len() + 1

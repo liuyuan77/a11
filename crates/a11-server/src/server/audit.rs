@@ -1,4 +1,4 @@
-//! 审计日志：把关键操作写入 a11_audit.log（文本）+ 资源库 app_log（结构化）。
+//! 审计日志：把关键操作写入 a11_audit.log（文本）+ 身份库 main.app_log（结构化）。
 //!
 //! 文本格式 `时间 | 事件 | 主体 | 详情` 保留给人工 grep 与旧阅读页；
 //! 结构化行写入 `app_log`（level=AUDIT, source=audit），供管理口按列检索，
