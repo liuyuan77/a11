@@ -33,12 +33,18 @@
 //! - 线上 JSON 用十进制字符串承载 id，避免 JS Number 精度丢失。
 //! - 会话即 `Group`，成员关系即 `Relation { id, parent }`；2 人组为私聊，≥3 人为群聊。
 
+// release 构建隐藏控制台黑窗：服务常驻后台，状态/配置/关停都在网页管理口完成。
+// debug 构建保留控制台便于开发调试，且 e2e 测试靠它启动（不依赖输出，但保留无害）。
+// 隐藏后原 println!/eprintln! 不可见，启动/错误信息统一经 bootlog 落盘到 server.log。
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod api;
 mod api_admin;
 mod api_auth;
 mod api_terminal;
 mod api_chat;
 mod audit;
+mod bootlog;
 mod config;
 mod db;
 mod http;
@@ -72,30 +78,83 @@ async fn wait_shutdown(mut rx: watch::Receiver<ShutdownAction>) {
 ///
 /// 新进程沿用本次启动的命令行参数（业务口地址）与环境变量（A11_DB / TLS / 端口等），
 /// 工作目录也一致；不继承管理会话（token 只在内存，重启自然失效，需重新登录）。
-/// Windows 上用 CREATE_NEW_CONSOLE 让新进程有独立控制台，避免父进程退出时把它一起收走。
+/// Windows 上用 CREATE_NO_WINDOW：新进程不弹控制台黑窗（与 release GUI 子系统一致），
+/// 不再用 CREATE_NEW_CONSOLE——那会为每次重启弹出一个新的 cmd 窗口。
 fn respawn_self() -> Result<()> {
     use std::ffi::OsString;
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
-    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    #[cfg(windows)]
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     let exe = std::env::current_exe().context("取当前程序路径失败")?;
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let mut cmd = Command::new(&exe);
     cmd.args(&args);
-    cmd.creation_flags(CREATE_NEW_CONSOLE);
+    // 标记子进程为重启产生：它不应再次弹出管理页（只有最初双击那次才弹）。
+    cmd.env("A11_RESPAWNED", "1");
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
     match cmd.spawn() {
         Ok(child) => {
-            println!("[a11 服务端] 已拉起新进程（PID {}），本进程退出", child.id());
+            bootlog::log_line(&format!(
+                "[a11 服务端] 已拉起新进程（PID {}），本进程退出",
+                child.id()
+            ));
             Ok(())
         }
         Err(e) => Err(anyhow::anyhow!("拉起新进程失败：{e}")),
     }
 }
 
+/// release 启动成功后，用系统默认浏览器打开回环管理口配置页，替代原来的 cmd 黑窗
+/// ——弹出来的是网页配置（状态/配置/优雅关停），比一个只有几行字的控制台有用。
+///
+/// 三重保护，避免误弹 / 重复弹：
+/// - 仅 release（非 debug）构建启用；debug 与 e2e 不受影响；
+/// - `A11_RESPAWNED=1` 的重启子进程不弹（只有用户最初启动那次弹）；
+/// - `A11_NO_OPEN_MANAGE=1` 可显式关闭（无人值守 / 服务器无桌面场景）。
+#[cfg(not(debug_assertions))]
+fn open_manage_page(manage_addr: &str) {
+    use std::process::Command;
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
+
+    if std::env::var_os("A11_RESPAWNED").is_some()
+        || std::env::var_os("A11_NO_OPEN_MANAGE").is_some()
+    {
+        return;
+    }
+    let url = format!("http://{manage_addr}/");
+    let mut cmd = Command::new("cmd");
+    cmd.args(["/c", "start", "", &url]);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    match cmd.spawn() {
+        Ok(_) => bootlog::log_line(&format!("[a11] 已打开管理口配置页：{url}")),
+        Err(e) => bootlog::log_line(&format!("[警告] 自动打开管理页失败：{e}；请手动访问 {url}")),
+    }
+}
+
+#[cfg(debug_assertions)]
+fn open_manage_page(_manage_addr: &str) {}
+
+/// 入口薄壳：GUI 子系统下没有控制台，顶层 `Err`（端口占用 / 库打不开 / 证书失败等）
+/// 若直接由运行时打印会看不到，这里统一落盘到 server.log 再以非 0 退出。
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() {
+    if let Err(e) = run().await {
+        bootlog::log_line(&format!("[a11 服务端] 启动失败：{e:#}"));
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<()> {
     let started = Instant::now();
     // 端口：命令行位置参数 > A11_ADDR/A11_MANAGE_PORT > server.json > 默认。
     // 默认绑 0.0.0.0 让局域网可访问；管理口永远只绑回环，且两口不能同端口。
@@ -116,7 +175,7 @@ async fn main() -> Result<()> {
     let audit = match audit::AuditLog::open(&cfg.audit_log) {
         Ok(a) => Some(a),
         Err(e) => {
-            eprintln!("[警告] 审计日志无法打开（{}），本轮不记录审计", e);
+            bootlog::log_line(&format!("[警告] 审计日志无法打开（{e}），本轮不记录审计"));
             None
         }
     };
@@ -151,10 +210,11 @@ async fn main() -> Result<()> {
         let server_cfg = tls::server_config(&tls_cert, &tls_key)?;
         let tls_cfg = axum_server::tls_rustls::RustlsConfig::from_config(server_cfg);
         let addr: SocketAddr = addr.parse().context("地址格式错误")?;
-        println!("[a11 服务端] 已启动（HTTPS），浏览器访问 https://{addr}");
-        println!("[提示] 自签证书首次访问会有“不安全”警告，选“高级 → 继续前往”即可");
-        println!("[a11 管理口] 已启动（仅本机）：http://{manage_addr}");
-        println!("[提示] 配置修改与优雅关停请访问管理口，业务口不提供这些能力");
+        bootlog::log_line(&format!("[a11 服务端] 已启动（HTTPS），浏览器访问 https://{addr}"));
+        bootlog::log_line("[提示] 自签证书首次访问会有“不安全”警告，选“高级 → 继续前往”即可");
+        bootlog::log_line(&format!("[a11 管理口] 已启动（仅本机）：http://{manage_addr}"));
+        bootlog::log_line("[提示] 配置修改与优雅关停请访问管理口，业务口不提供这些能力");
+        open_manage_page(&manage_addr);
 
         let handle = axum_server::Handle::new();
         let h2 = handle.clone();
@@ -183,8 +243,9 @@ async fn main() -> Result<()> {
         result?;
     } else {
         let listener = TcpListener::bind(&addr).await.context("绑定端口失败")?;
-        println!("[a11 服务端] 已启动，浏览器访问 http://{addr}");
-        println!("[a11 管理口] 已启动（仅本机）：http://{manage_addr}");
+        bootlog::log_line(&format!("[a11 服务端] 已启动，浏览器访问 http://{addr}"));
+        bootlog::log_line(&format!("[a11 管理口] 已启动（仅本机）：http://{manage_addr}"));
+        open_manage_page(&manage_addr);
 
         let manage_rx = shutdown_rx.clone();
         let manage_task = tokio::spawn(async move {
@@ -210,12 +271,12 @@ async fn main() -> Result<()> {
     if action == ShutdownAction::Restart {
         // 两个服务都已退出、端口已释放，此时拉起新进程接管。
         if let Err(e) = respawn_self() {
-            eprintln!("[a11 服务端] 重启失败：{e}；请用 start.bat 手动启动");
+            bootlog::log_line(&format!("[a11 服务端] 重启失败：{e}；请用 start-secure.bat 手动启动"));
             return Err(e);
         }
-        println!("[a11 服务端] 已交班给新进程");
+        bootlog::log_line("[a11 服务端] 已交班给新进程");
     } else {
-        println!("[a11 服务端] 已优雅关停");
+        bootlog::log_line("[a11 服务端] 已优雅关停");
     }
     Ok(())
 }

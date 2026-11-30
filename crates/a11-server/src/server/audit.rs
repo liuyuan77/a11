@@ -30,7 +30,7 @@ impl AuditLog {
         let line = format!("{} | {} | {} | {}\n", now(), event, subject, detail);
         let mut file = self.file.lock().unwrap();
         if let Err(e) = file.write_all(line.as_bytes()).and_then(|_| file.flush()) {
-            eprintln!("[警告] 审计日志写入失败: {e}");
+            crate::bootlog::log_line(&format!("[警告] 审计日志写入失败: {e}"));
         }
     }
 }

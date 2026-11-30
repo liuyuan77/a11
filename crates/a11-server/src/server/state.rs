@@ -266,7 +266,7 @@ pub(crate) fn broadcast_users(state: &AppState) {
     let users = match users_snapshot(state) {
         Ok(u) => u,
         Err(e) => {
-            eprintln!("[警告] 生成用户列表失败: {e}");
+            crate::bootlog::log_line(&format!("[警告] 生成用户列表失败: {e}"));
             return;
         }
     };

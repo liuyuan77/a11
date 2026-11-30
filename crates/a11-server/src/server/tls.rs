@@ -28,7 +28,7 @@ pub(crate) fn ensure_cert(cert_path: &str, key_path: &str) -> Result<()> {
                 .with_context(|| format!("创建目录失败: {}", dir.display()))?;
         }
     }
-    println!("[TLS] 未找到证书，生成自签证书 {cert_path}");
+    crate::bootlog::log_line(&format!("[TLS] 未找到证书，生成自签证书 {cert_path}"));
 
     let mut params = rcgen::CertificateParams::new(vec!["localhost".to_string()])
         .context("证书参数错误")?;
@@ -42,7 +42,7 @@ pub(crate) fn ensure_cert(cert_path: &str, key_path: &str) -> Result<()> {
         .with_context(|| format!("写入证书失败: {cert_path}"))?;
     std::fs::write(key_path, key.serialize_pem())
         .with_context(|| format!("写入私钥失败: {key_path}"))?;
-    println!("[TLS] 自签证书已生成（有效期 1 年，删除文件后下次启动重新生成）");
+    crate::bootlog::log_line("[TLS] 自签证书已生成（有效期 1 年，删除文件后下次启动重新生成）");
     Ok(())
 }
 
