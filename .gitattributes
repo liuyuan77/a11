@@ -1,5 +1,8 @@
 * text=auto eol=lf
 
+# Windows 批处理必须保留 CRLF，否则双击执行可能异常
+*.bat text eol=crlf
+
 *.png binary
 *.jpg binary
 *.xlsx binary
