@@ -76,7 +76,7 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              usage TEXT NOT NULL DEFAULT '',          -- 用途：办公等
              location TEXT NOT NULL DEFAULT '',       -- 放置地点
              usage_state TEXT NOT NULL DEFAULT '在用',-- 使用情况：在用/报废（资产状态，非设备身份状态）
-             purchase_date TEXT NOT NULL DEFAULT '',  -- 购机日期（启用日期）
+             purchase_date INTEGER NOT NULL DEFAULT 0, -- 购机日期：内部 i64 毫秒（DateTime 内部类型）
              -- 状态与审计
              state INTEGER NOT NULL DEFAULT 0,        -- 状态位（bit0 核实异常/bit1 软件ID变化/bit2 无终端ID拦截）
              edit_mask INTEGER NOT NULL DEFAULT 0,    -- 资产字段人工「改+确认」进度位；0=全部未确认
@@ -455,7 +455,7 @@ fn verify_identity(conn: &Connection) -> Result<()> {
     }
     // 归属与枚举列必须是 i64：旧库把 terminals.department/owner 存成 TEXT，显示口径不同，拒绝打开。
     for (table, int_cols) in [
-        ("terminals", vec!["terminal_kind", "department", "owner"]),
+        ("terminals", vec!["terminal_kind", "department", "owner", "purchase_date"]),
         ("monitors", vec!["department", "owner", "usage", "purchase_date"]),
         ("terminal_macs", vec!["mac", "net_type"]),
         ("terminal_disks", vec!["disk_type"]),
@@ -914,7 +914,7 @@ mod tests {
             .unwrap()
             .collect::<std::result::Result<Vec<_>, rusqlite::Error>>()
             .unwrap();
-        for name in ["terminal_kind", "department", "owner"] {
+        for name in ["terminal_kind", "department", "owner", "purchase_date"] {
             assert!(
                 cols.iter().any(|(n, t)| n == name && t == "INTEGER"),
                 "terminals.{name} 应为 INTEGER(i64)"

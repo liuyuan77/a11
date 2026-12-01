@@ -731,7 +731,7 @@ mod tests {
              cpu INTEGER, cpu_model TEXT, brand_model TEXT, terminal_kind INTEGER, \
              memory TEXT, gpu TEXT, os_version TEXT, os_install_time INTEGER, \
              no INTEGER, asset_no TEXT, department INTEGER, owner INTEGER, owner_suffix TEXT, \
-             security_level TEXT, usage TEXT, location TEXT, usage_state TEXT, purchase_date TEXT, \
+             security_level TEXT, usage TEXT, location TEXT, usage_state TEXT, purchase_date INTEGER, \
              state INTEGER, edit_mask INTEGER, last_hello INTEGER, audit TEXT);\
              CREATE TABLE terminal_macs (\
              id INTEGER PRIMARY KEY, terminal_id INTEGER, mac INTEGER, net_type INTEGER);\

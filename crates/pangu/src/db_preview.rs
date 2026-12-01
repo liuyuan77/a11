@@ -372,7 +372,7 @@ fn cell_text(table: &str, col: usize, v: Value) -> String {
             1 | 2 => guid(v),
             3 => cpu(v),
             6 => kind(v),
-            10 | 23 => time_text(v),
+            10 | 20 | 23 => time_text(v),
             _ => plain(v),
         },
         "monitors" => match col {

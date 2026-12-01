@@ -476,7 +476,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
                   usage_state, purchase_date, state, edit_mask, last_hello, audit \
                   FROM terminals ORDER BY id",
             decode_card_col: None,
-            time_cols: &[10, 23],
+            time_cols: &[10, 20, 23],
             id_time_cols: &[],
             wire_cols: &[0, 13, 14],
             cpu_cols: &[3],
@@ -953,7 +953,7 @@ mod tests {
              cpu INTEGER, cpu_model TEXT, brand_model TEXT, terminal_kind INTEGER, memory TEXT, \
              gpu TEXT, os_version TEXT, os_install_time INTEGER, \
              no INTEGER, asset_no TEXT, department INTEGER, owner INTEGER, owner_suffix TEXT, \
-             security_level TEXT, usage TEXT, location TEXT, usage_state TEXT, purchase_date TEXT, \
+             security_level TEXT, usage TEXT, location TEXT, usage_state TEXT, purchase_date INTEGER, \
              state INTEGER, edit_mask INTEGER, last_hello INTEGER, audit TEXT)",
         )
         .unwrap();
