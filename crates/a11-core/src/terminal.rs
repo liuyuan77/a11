@@ -92,13 +92,36 @@ pub fn normalize_serial(s: &str) -> String {
     s.trim().to_uppercase()
 }
 
+/// 显示器使用情况枚举（monitors.usage）：0=未填，1=在用，2=报废。
+pub const MONITOR_USAGE_IN_USE: i64 = 1;
+pub const MONITOR_USAGE_SCRAPPED: i64 = 2;
+
+/// 识别 MAC 上报文本里的无线前缀，返回 `(net_type, 去掉前缀的 MAC 文本)`。
+/// `wifi`/`wireless` 含十六进制字符 `f`/`e`，必须先剥前缀再压 i64，
+/// 否则会被误当成 MAC 的一部分导致 12 位校验失败。
+pub fn mac_net_type_and_text(text: &str) -> (i64, &str) {
+    let t = text.trim();
+    if let Some(rest) = t.strip_prefix("无线") {
+        return (1, rest.trim());
+    }
+    let lower = t.to_ascii_lowercase();
+    if lower.starts_with("wireless") {
+        return (1, t[8..].trim());
+    }
+    if lower.starts_with("wifi") {
+        return (1, t[4..].trim());
+    }
+    (0, t)
+}
+
 /// MAC 列表规范化：统一 `AA-BB-CC-DD-EE-FF` 大写形态，排序去重，逗号连接。
-/// 客户端可能传 `:` 或 `-` 分隔、带大小写；不足/超过 6 字节的项丢弃。
+/// 客户端可能传 `:` 或 `-` 分隔、带大小写、带无线前缀；不足/超过 6 字节的项丢弃。
 pub fn normalize_macs(items: &[String]) -> String {
     let mut out: Vec<String> = items
         .iter()
         .filter_map(|s| {
-            let digits: Vec<char> = s
+            let (_, clean) = mac_net_type_and_text(s);
+            let digits: Vec<char> = clean
                 .chars()
                 .filter(|c| c.is_ascii_hexdigit())
                 .map(|c| c.to_ascii_uppercase())
@@ -116,6 +139,28 @@ pub fn normalize_macs(items: &[String]) -> String {
     out.sort();
     out.dedup();
     out.join(",")
+}
+
+/// i64 列表 → 指纹规范串：按数值升序去重，十进制逗号连接（0 视为未填丢弃）。
+/// 上报侧与读库侧共用，保证指纹比对在 i64 层面同口径。
+pub fn normalize_i64_values(values: &[i64]) -> String {
+    let mut vals: Vec<i64> = values.iter().copied().filter(|v| *v != 0).collect();
+    vals.sort_unstable();
+    vals.dedup();
+    vals.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")
+}
+
+/// MAC 列表 → i64 指纹规范串：每条压成 48 位 i64，按数值升序去重，十进制逗号连接。
+/// 指纹比对在 i64 层面进行（库内存 i64，上报文本也压 i64），不受分隔符/大小写/前缀影响。
+pub fn normalize_macs_i64(items: &[String]) -> String {
+    let vals: Vec<i64> = items
+        .iter()
+        .map(|s| {
+            let (_, clean) = mac_net_type_and_text(s);
+            crate::util::mac_text_to_i64(clean)
+        })
+        .collect();
+    normalize_i64_values(&vals)
 }
 
 /// 序列号集合规范化：大写排序去重，逗号连接。
@@ -163,7 +208,8 @@ impl Anchors {
             system_uuid: normalize_guid(system_uuid),
             terminal_sn: normalize_serial(terminal_sn),
             cpu: cpu.trim().to_string(),
-            mac_set: normalize_macs(&list(mac_set)),
+            // MAC 指纹存 i64 规范串，比对在 i64 层进行（非文本形态）。
+            mac_set: normalize_macs_i64(&list(mac_set)),
             disk_serial_set: normalize_serials(&list(disk_serial_set)),
         }
     }
@@ -285,6 +331,27 @@ mod tests {
         // 残缺项丢弃
         assert_eq!(normalize_macs(&["AA-BB-CC".into()]), "");
         assert_eq!(normalize_macs(&[]), "");
+    }
+
+    #[test]
+    fn normalize_macs_i64_rules() {
+        // i64 规范串：按数值升序（不是文本序），十进制逗号连接，大小写/分隔符/前缀无关。
+        let a = normalize_macs_i64(&["aa:bb:cc:dd:ee:ff".into(), "11-22-33-44-55-66".into()]);
+        assert_eq!(a, "18838586676582,187723572702975"); // 0x1122... < 0xAABB...
+        assert_eq!(
+            normalize_macs_i64(&["AA-BB-CC-DD-EE-FF".into(), "aa:bb:cc:dd:ee:ff".into()]),
+            "187723572702975"
+        );
+        // 无线前缀不影响 i64 指纹（前缀不参与压值）。
+        assert_eq!(
+            normalize_macs_i64(&["AA-BB-CC-DD-EE-FF".into(), "无线AA-BB-CC-DD-EE-FF".into()]),
+            "187723572702975"
+        );
+        assert_eq!(normalize_macs_i64(&["AA-BB-CC".into()]), "");
+        // 与库内 load_terminal_macs 同口径：Anchors 两侧都是 i64 串。
+        let s = Anchors::new("g", "u", "sn", "cpu", "AA-BB-CC-DD-EE-FF", "");
+        let f = Anchors::new("g", "u", "sn", "cpu", "aa:bb:cc:dd:ee:ff", "");
+        assert_eq!(s.mac_set, f.mac_set);
     }
 
     #[test]

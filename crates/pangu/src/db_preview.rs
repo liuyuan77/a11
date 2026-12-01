@@ -62,13 +62,14 @@ const TABLE_SPECS: &[TableSpec] = &[
     },
     TableSpec {
         name: "monitors",
-        label: "显示器（独立资产项，编号含 /N；主机行之后单列）",
+        label: "显示器（独立资产项；部门/责任人为 id、使用情况为枚举、购机日期为内部 i64）",
         headers: &[
             "id", "asset_no", "brand_model", "department", "owner", "owner_suffix",
             "location", "usage", "purchase_date",
         ],
-        sql: "SELECT id, asset_no, brand_model, department, owner, owner_suffix, \
-              location, usage, purchase_date FROM monitors ORDER BY asset_no LIMIT 200",
+        sql: "SELECT id, asset_no, brand_model, department, owner, owner_suffix, location, \
+              CASE usage WHEN 1 THEN '在用' WHEN 2 THEN '报废' ELSE '' END, \
+              purchase_date FROM monitors ORDER BY asset_no LIMIT 200",
     },
     TableSpec {
         name: "terminal_macs",
@@ -373,7 +374,12 @@ fn cell_text(table: &str, col: usize, v: Value) -> String {
             12 | 25 => time_text(v),
             _ => plain(v),
         },
-        "monitors" if col == 0 => id_time_text(v),
+        "monitors" => match col {
+            0 => id_time_text(v),
+            3 | 4 => wire(v),
+            8 => time_text(v),
+            _ => plain(v),
+        },
         "terminal_macs" => match col {
             0 => id_time_text(v),
             1 => wire(v),

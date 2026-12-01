@@ -956,9 +956,13 @@ mod tests {
         seed_local_terminal_with(&c, &mut ids, "test", &d).unwrap();
         let tid: i64 = c.query_row("SELECT id FROM terminals", [], |r| r.get(0)).unwrap();
         // 独立表按先有线后无线存两行 MAC、两行硬盘；无线前缀入库时剥离。
+        // 读出为 i64 规范串（数值升序），与上报 Anchors 同口径。
         let macs = a11::db::load_terminal_macs(&c, tid).unwrap();
         let disks = a11::db::load_terminal_disks(&c, tid).unwrap();
-        assert_eq!(macs, "AA-BB-CC-DD-EE-FF,11-22-33-44-55-66");
+        assert_eq!(
+            macs,
+            a11::terminal::normalize_i64_values(&[0xAABBCCDDEEFF, 0x112233445566])
+        );
         let net_types: Vec<i64> = c
             .prepare("SELECT net_type FROM terminal_macs WHERE terminal_id=?1 ORDER BY id")
             .unwrap()

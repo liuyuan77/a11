@@ -484,17 +484,18 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             guid_cols: &[1, 2],
         },
         "monitors" => IdentityTable {
-            label: "显示器（独立资产项，编号含 /N；主机行之后单列）",
+            label: "显示器（独立资产项，编号含 /N；部门/责任人为 id、使用情况为枚举、购机日期为内部 i64）",
             headers: &[
                 "id", "asset_no", "brand_model", "department", "owner", "owner_suffix",
                 "location", "usage", "purchase_date",
             ],
-            sql: "SELECT id, asset_no, brand_model, department, owner, owner_suffix, \
-                  location, usage, purchase_date FROM monitors ORDER BY asset_no",
+            sql: "SELECT id, asset_no, brand_model, department, owner, owner_suffix, location, \
+                  CASE usage WHEN 1 THEN '在用' WHEN 2 THEN '报废' ELSE '' END, \
+                  purchase_date FROM monitors ORDER BY asset_no",
             decode_card_col: None,
-            time_cols: &[],
+            time_cols: &[8],
             id_time_cols: &[0],
-            wire_cols: &[],
+            wire_cols: &[3, 4],
             cpu_cols: &[],
             mac_cols: &[],
             guid_cols: &[],

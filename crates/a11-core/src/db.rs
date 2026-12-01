@@ -90,12 +90,12 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              id INTEGER PRIMARY KEY,
              asset_no TEXT NOT NULL DEFAULT '',       -- 固定资产编号（含 /N），唯一
              brand_model TEXT NOT NULL DEFAULT '',    -- 品牌及型号
-             department TEXT NOT NULL DEFAULT '',
-             owner TEXT NOT NULL DEFAULT '',          -- 设备拥有人（存 ID 号）
+             department INTEGER NOT NULL DEFAULT 0,   -- 部门 id（领域 Id 原始 i64）
+             owner INTEGER NOT NULL DEFAULT 0,        -- 用户 id（领域 Id 原始 i64）
              owner_suffix TEXT NOT NULL DEFAULT '',   -- 后缀：（公用）/投标专用
              location TEXT NOT NULL DEFAULT '',       -- 管理字段，不上标签
-             usage TEXT NOT NULL DEFAULT '',          -- 使用情况，默认「在用」
-             purchase_date TEXT NOT NULL DEFAULT ''   -- 购机日期
+             usage INTEGER NOT NULL DEFAULT 1,        -- 使用情况枚举：0=未填 1=在用 2=报废
+             purchase_date INTEGER NOT NULL DEFAULT 0  -- 购机日期：内部 i64 毫秒
          );
          -- MAC 地址：与主机多对 1；id 为领域 Id（kind=Mac）。
          CREATE TABLE IF NOT EXISTS terminal_macs (
@@ -210,23 +210,18 @@ fn count_table(conn: &Connection, schema: &str, table: &str) -> Result<i64> {
 // 主表已不含 mac_set / disk_serial_set 列，认定时的集合由这两个函数拼回。
 // MAC 与硬盘均已取消 seq：按 id 先后即录入顺序，保证读写往返一致；
 // MAC 先有线后无线、同类按 48 位值升序；硬盘先固态后机械、同类按容量降序。
-// MAC 库内存 48 位 i64，读出还原 AA-BB-CC-DD-EE-FF 文本供指纹比对。
+// MAC 库内存 48 位 i64；指纹比对在 i64 层进行（load 与 Anchors 同为 i64 规范串，不还原文本）。
 // ============================================================
 
-/// 读某终端的 MAC 列表，拼成规范化逗号串（供 `Anchors` 比对）。
+/// 读某终端的 MAC 列表，返回 i64 指纹规范串（供 `Anchors` 比对）。
+/// 库内存的就是 48 位 i64，读出后按数值升序去重、十进制逗号连接，
+/// 与上报侧 `normalize_macs_i64` 完全同口径——比对在 i64 层面进行。
 pub fn load_terminal_macs(conn: &Connection, tid: i64) -> Result<String> {
-    let mut stmt = conn.prepare(
-        "SELECT mac FROM terminal_macs WHERE terminal_id=?1 ORDER BY id",
-    )?;
+    let mut stmt = conn.prepare("SELECT mac FROM terminal_macs WHERE terminal_id=?1")?;
     let rows = stmt
         .query_map(params![tid], |r| r.get::<_, i64>(0))?
         .collect::<std::result::Result<Vec<i64>, _>>()?;
-    Ok(rows
-        .into_iter()
-        .map(crate::util::mac_i64_to_text)
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(","))
+    Ok(crate::terminal::normalize_i64_values(&rows))
 }
 
 /// 读某终端的硬盘序列号列表，拼成规范化逗号串。
@@ -238,24 +233,6 @@ pub fn load_terminal_disks(conn: &Connection, tid: i64) -> Result<String> {
         .query_map(params![tid], |r| r.get::<_, String>(0))?
         .collect::<std::result::Result<Vec<String>, _>>()?;
     Ok(rows.join(","))
-}
-
-/// 识别 MAC 上报文本里的无线前缀，返回 (net_type, 去掉前缀的 MAC 文本)。
-/// `wifi`/`wireless` 含十六进制字符 `f`/`e`，必须先剥前缀再交给 normalize_macs，
-/// 否则会被误当成 MAC 的一部分导致 12 位校验失败。
-fn mac_net_type_and_text(text: &str) -> (i64, &str) {
-    let t = text.trim();
-    if let Some(rest) = t.strip_prefix("无线") {
-        return (1, rest.trim());
-    }
-    let lower = t.to_ascii_lowercase();
-    if lower.starts_with("wireless") {
-        return (1, t[8..].trim());
-    }
-    if lower.starts_with("wifi") {
-        return (1, t[4..].trim());
-    }
-    (0, t)
 }
 
 /// 覆盖写某终端的 MAC 列表：先删旧行，按「先有线后无线、同类按 MAC 值升序」排序后分配 id。
@@ -278,7 +255,7 @@ where
         .filter(|s| !s.is_empty())
         .enumerate()
         .filter_map(|(order, text)| {
-            let (net_type, clean) = mac_net_type_and_text(text);
+            let (net_type, clean) = crate::terminal::mac_net_type_and_text(text);
             let mac_text = crate::terminal::normalize_macs(&[clean.to_string()]);
             if mac_text.is_empty() {
                 None
@@ -435,6 +412,13 @@ fn verify_identity(conn: &Connection) -> Result<()> {
     for (table, need) in [
         ("departments", vec!["id", "name", "parent_id"]),
         ("department_members", vec!["user_id", "dept_id"]),
+        (
+            "monitors",
+            vec![
+                "id", "asset_no", "brand_model", "department", "owner", "owner_suffix",
+                "location", "usage", "purchase_date",
+            ],
+        ),
         ("terminal_macs", vec!["id", "terminal_id", "mac", "net_type"]),
         (
             "terminal_disks",
@@ -777,10 +761,18 @@ mod tests {
                 (0x66778899AABBi64, 1),
             ]
         );
+        // 读出即 i64 规范串（数值升序），与上报侧 Anchors 同口径，直接比 i64。
         assert_eq!(
             load_terminal_macs(&conn, tid).unwrap(),
-            "AA-BB-CC-DD-EE-FF,11-22-33-44-55-66,66-77-88-99-AA-BB"
+            crate::terminal::normalize_i64_values(&[0xAABBCCDDEEFF, 0x112233445566, 0x66778899AABB])
         );
+        // Anchors 上报规范化（带无线前缀）与读库 i64 串完全一致。
+        let fp = crate::terminal::Anchors::new(
+            "", "", "", "",
+            "无线66-77-88-99-AA-BB,AA-BB-CC-DD-EE-FF,wifi 11-22-33-44-55-66",
+            "",
+        );
+        assert_eq!(load_terminal_macs(&conn, tid).unwrap(), fp.mac_set);
 
         let cols: Vec<(String, String)> = conn
             .prepare("PRAGMA table_info(terminal_macs)")
@@ -847,6 +839,32 @@ mod tests {
             .unwrap();
         assert!(cols.contains(&"disk_type".to_string()));
         assert!(!cols.contains(&"seq".to_string()));
+    }
+
+    #[test]
+    fn monitors_store_ids_enum_and_time_as_i64() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&identity_schema()).unwrap();
+        let cols: Vec<(String, String)> = conn
+            .prepare("PRAGMA table_info(monitors)")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, rusqlite::Error>>()
+            .unwrap();
+        for name in ["department", "owner", "usage", "purchase_date"] {
+            assert!(
+                cols.iter().any(|(n, t)| n == name && t == "INTEGER"),
+                "monitors.{name} 应为 INTEGER(i64)"
+            );
+        }
+        assert!(
+            cols.iter().any(|(n, t)| n == "brand_model" && t == "TEXT"),
+            "品牌型号仍为文本"
+        );
+        // 枚举常量：1=在用 2=报废
+        assert_eq!(crate::terminal::MONITOR_USAGE_IN_USE, 1);
+        assert_eq!(crate::terminal::MONITOR_USAGE_SCRAPPED, 2);
     }
 
     #[test]
