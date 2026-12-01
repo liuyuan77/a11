@@ -82,7 +82,7 @@ fn build_rows(d: &LocalTerminal) -> Vec<Vec<(String, Mark)>> {
     let mut host = vec![
         blank(),                  // 序号
         blank(),                  // 设备编号
-        (d.terminal_kind.clone(), Mark::Normal), // 设备名称
+        (a11::terminal::terminal_kind_text(d.terminal_kind).to_string(), Mark::Normal), // 设备名称：i64 换算
         blank(),                  // 部门
         blank(),                  // 责任人
         (d.brand_model.clone(), Mark::Warn), // 品牌及型号（可能读到 SKU，提示复核）
@@ -98,7 +98,7 @@ fn build_rows(d: &LocalTerminal) -> Vec<Vec<(String, Mark)>> {
         },
         marked(d.memory.clone()),
         marked(d.gpu.clone()),
-        marked(d.disk_capacity.clone()),
+        marked(d.disk_capacity.clone()), // 按盘容量现场拼接；主表不再存聚合值
         marked(list(&d.disk_serial_set)),
         marked(list(&d.mac_set)),
         marked(d.os_version.clone()),

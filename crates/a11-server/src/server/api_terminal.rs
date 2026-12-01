@@ -76,12 +76,11 @@ pub(crate) fn terminal_hello(
         &disk_serials.join(","),
     );
     // 核对字段：显示器（monitors）已拆独立表、需人工资产编号，采集上报的型号只作参考不入库。
+    // 终端形态是 SMBIOS 数字；硬盘容量只写入 terminal_disks，主表不再存 disk_capacity。
     let check = (
         brand_model.trim(),
-        terminal_kind.trim(),
         memory.trim(),
         gpu.trim(),
-        disk_capacity.trim(),
         os_version.trim(),
     );
     let now_str = now();                    // 审计 JSON 仍用可读时间
@@ -151,11 +150,11 @@ pub(crate) fn terminal_hello(
         }
         db.execute(
             "UPDATE terminals SET cpu_model=?1, brand_model=?2, terminal_kind=?3, memory=?4, gpu=?5, \
-             disk_capacity=?6, os_version=?7, os_install_time=?8, \
-             state=?9, last_hello=?10, audit=?11 WHERE id=?12",
+             os_version=?6, os_install_time=?7, \
+             state=?8, last_hello=?9, audit=?10 WHERE id=?11",
             params![
-                cpu_model.trim(), check.0, check.1, check.2, check.3, check.4, check.5,
-                install_i64, // os_install_time（?8）
+                cpu_model.trim(), check.0, *terminal_kind, check.1, check.2, check.3,
+                install_i64, // os_install_time（?7）
                 new_state, at_i64, push_audit(&old_audit, &audit_event.to_string()), tid,
             ],
         )?;
@@ -262,13 +261,13 @@ pub(crate) fn terminal_hello(
         db.execute(
             "UPDATE terminals SET machine_guid=?1, system_uuid=?2, terminal_sn=?3, cpu=?4, \
              cpu_model=?5, brand_model=?6, terminal_kind=?7, memory=?8, \
-             gpu=?9, disk_capacity=?10, os_version=?11, os_install_time=?12, \
-             state=?13, last_hello=?14, audit=?15 WHERE id=?16",
+             gpu=?9, os_version=?10, os_install_time=?11, \
+             state=?12, last_hello=?13, audit=?14 WHERE id=?15",
             params![
                 guid_text_to_blob(&fp.machine_guid), guid_text_to_blob(&fp.system_uuid),
                 fp.terminal_sn, cpu_hex_to_i64(&fp.cpu), cpu_model.trim(),
-                check.0, check.1, check.2, check.3, check.4, check.5,
-                install_i64, // os_install_time（?12）
+                check.0, *terminal_kind, check.1, check.2, check.3,
+                install_i64, // os_install_time（?11）
                 new_state, at_i64, push_audit(&old_audit, &audit_event.to_string()), tid,
             ],
         )?;
@@ -293,13 +292,13 @@ pub(crate) fn terminal_hello(
     let tid_raw = to_raw_id(&state.new_id(a11::model::IdKind::Terminal))?;
     db.execute(
         "INSERT INTO terminals (id, machine_guid, system_uuid, terminal_sn, cpu, cpu_model, \
-         brand_model, terminal_kind, memory, gpu, disk_capacity, os_version, os_install_time, \
+         brand_model, terminal_kind, memory, gpu, os_version, os_install_time, \
          state, edit_mask, last_hello, audit) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,0,?15,?16)",
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,0,?14,?15)",
         params![
             tid_raw, guid_text_to_blob(&fp.machine_guid), guid_text_to_blob(&fp.system_uuid),
             fp.terminal_sn, cpu_hex_to_i64(&fp.cpu), cpu_model.trim(),
-            check.0, check.1, check.2, check.3, check.4, check.5, install_i64,
+            check.0, *terminal_kind, check.1, check.2, check.3, install_i64,
             0i64, at_i64,
             serde_json::json!([{ "type": "new_terminal", "at": now_str }]).to_string(),
         ],

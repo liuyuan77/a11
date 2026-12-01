@@ -537,10 +537,10 @@ impl eframe::App for PanguApp {
                     ui.label("mac_set"); ui.label(&d.mac_set); ui.end_row();
                     ui.label("disk_serial_set"); ui.label(&d.disk_serial_set); ui.end_row();
                     ui.label("brand_model"); ui.label(&d.brand_model); ui.end_row();
-                    ui.label("terminal_kind"); ui.label(&d.terminal_kind); ui.end_row();
+                    ui.label("terminal_kind"); ui.label(format!("{} ({})", d.terminal_kind, a11::terminal::terminal_kind_text(d.terminal_kind))); ui.end_row();
                     ui.label("memory"); ui.label(&d.memory); ui.end_row();
                     ui.label("gpu"); ui.label(&d.gpu); ui.end_row();
-                    ui.label("disk_capacity"); ui.label(&d.disk_capacity); ui.end_row();
+                    ui.label("disk_capacities"); ui.label(&d.disk_capacity); ui.end_row();
                     ui.label("os_version"); ui.label(&d.os_version); ui.end_row();
                     ui.label("os_install_time");
                     ui.label(datetime_text(datetime_i64_from_text(&d.os_install_time))); ui.end_row();

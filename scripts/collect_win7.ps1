@@ -45,11 +45,7 @@ $chassis = @((Get-CimInstance Win32_SystemEnclosure | Select-Object -First 1).Ch
 
 $mem = if ($cs.TotalPhysicalMemory) { '{0}GB' -f [math]::Round($cs.TotalPhysicalMemory / 1GB) } else { '' }
 
-# ---- 设备形态：与 Rust kind_from_chassis 一致，只输出笔记本/台式机 ----
-$kind = ''
-if    (@(8,9,10,14,30,31,32) -contains $chassis)      { $kind = '笔记本' }
-elseif (@(3,4,5,6,7,13,15,16,24) -contains $chassis)  { $kind = '台式机' }
-
+# ---- 设备形态：输出 SMBIOS ChassisTypes 原始数字，与 Rust 库内 i64 口径一致 ----
 # ---- 输出：字段顺序与 Rust collect() 一致，UTF-8 无 BOM ----
 $lines = @(
   "machine_guid=$g"
@@ -67,7 +63,7 @@ $lines = @(
   "os=$($os.Caption) $($os.Version)"
   "install=$($os.InstallDate)"
   "monitors=$mons"
-  "terminal_kind=$kind"
+  "terminal_kind=$chassis"
 )
 $kv = ($lines -join "`r`n") + "`r`n"
 $out = Join-Path $PSScriptRoot ("collect_{0}_{1}.txt" -f $env:COMPUTERNAME, (Get-Date -Format yyyyMMdd_HHmmss))

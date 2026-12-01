@@ -42,6 +42,28 @@ pub const STATUS_CONFIRMED: &str = "confirmed";
 /// 兼容保留：旧协议里新设备的待核实态；新逻辑以 id 为中心，登记即有 id。
 pub const STATUS_PENDING: &str = "pending";
 
+// ---- 终端形态：库内存 SMBIOS ChassisTypes 原始数字，展示时换算中文设备名 ----
+/// 未知/不统计的设备形态（服务器、虚拟机、取不到机箱类型等）。
+pub const TERMINAL_KIND_UNKNOWN: i64 = 0;
+
+/// SMBIOS ChassisTypes → 中文设备名；只分笔记本/台式机，一体机归台式机。
+pub fn terminal_kind_text(code: i64) -> &'static str {
+    match code {
+        8 | 9 | 10 | 14 | 30 | 31 | 32 => "笔记本",
+        3 | 4 | 5 | 6 | 7 | 13 | 15 | 16 | 24 => "台式机",
+        _ => "",
+    }
+}
+
+/// 兼容旧采集文件的中文设备名 → 数字代码（取同类代表值，仅供过渡解析）。
+pub fn terminal_kind_code_from_text(text: &str) -> i64 {
+    match text.trim() {
+        "笔记本" => 10,
+        "台式机" => 3,
+        _ => TERMINAL_KIND_UNKNOWN,
+    }
+}
+
 /// 由 state 位图判定是否允许离线：无终端 ID（bit2）拦截，其余放行。
 pub fn offline_allowed(state: i64) -> bool {
     state & STATE_NO_TERMINAL == 0

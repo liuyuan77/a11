@@ -49,13 +49,13 @@ const TABLE_SPECS: &[TableSpec] = &[
         label: "终端台账（id 第一锚点 / 部门·责任人为 id / 资产核对 / MAC·硬盘·显示器已拆独立表）",
         headers: &[
             "id", "machine_guid", "system_uuid", "terminal_sn", "cpu", "cpu_model",
-            "brand_model", "terminal_kind", "memory", "gpu", "disk_capacity", "os_version",
+            "brand_model", "terminal_kind", "memory", "gpu", "os_version",
             "os_install_time", "no", "asset_no", "department", "owner", "owner_suffix",
             "security_level", "usage", "location", "usage_state", "purchase_date",
             "state", "edit_mask", "last_hello", "audit",
         ],
         sql: "SELECT id, machine_guid, system_uuid, terminal_sn, cpu, cpu_model, \
-              brand_model, terminal_kind, memory, gpu, disk_capacity, os_version, os_install_time, \
+              brand_model, terminal_kind, memory, gpu, os_version, os_install_time, \
               no, asset_no, department, owner, owner_suffix, security_level, usage, location, \
               usage_state, purchase_date, state, edit_mask, last_hello, audit \
               FROM terminals ORDER BY id LIMIT 200",
@@ -368,10 +368,11 @@ fn cell_text(table: &str, col: usize, v: Value) -> String {
         "departments" if col == 0 || col == 2 => wire(v),
         "department_members" => wire(v),
         "terminals" => match col {
-            0 | 15 | 16 => wire(v),
+            0 | 14 | 15 => wire(v),
             1 | 2 => guid(v),
             4 => cpu(v),
-            12 | 25 => time_text(v),
+            7 => kind(v),
+            11 | 24 => time_text(v),
             _ => plain(v),
         },
         "monitors" => match col {
@@ -420,6 +421,13 @@ fn guid(v: Value) -> String {
 fn cpu(v: Value) -> String {
     match v {
         Value::Integer(i) => a11::util::cpu_i64_to_hex(i),
+        _ => plain(v),
+    }
+}
+
+fn kind(v: Value) -> String {
+    match v {
+        Value::Integer(i) => a11::terminal::terminal_kind_text(i).to_string(),
         _ => plain(v),
     }
 }
@@ -505,12 +513,13 @@ mod tests {
     fn cell_decoders_match_management_page() {
         assert_eq!(cell_text("users", 0, Value::Integer(0)), a11::util::to_wire(0));
         assert_eq!(cell_text("users", 1, Value::Text("张三".into())), "张三");
+        assert_eq!(cell_text("terminals", 7, Value::Integer(10)), "笔记本");
         assert_eq!(
-            cell_text("terminals", 15, Value::Integer(0x0004i64 << 48)),
+            cell_text("terminals", 14, Value::Integer(0x0004i64 << 48)),
             a11::util::to_wire(0x0004i64 << 48)
         );
         assert_eq!(
-            cell_text("terminals", 16, Value::Integer(850123456789)),
+            cell_text("terminals", 15, Value::Integer(850123456789)),
             a11::util::to_wire(850123456789)
         );
         assert_eq!(

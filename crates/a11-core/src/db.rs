@@ -63,10 +63,9 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              -- 资产参数（机器采集 + 部分人工改确认，标记位见 edit_mask；不做指纹）
              cpu_model TEXT NOT NULL DEFAULT '',      -- 近似短名，人工改后定稿（edit_mask bit2），不留完整串
              brand_model TEXT NOT NULL DEFAULT '',    -- 品牌及型号（edit_mask bit5）
-             terminal_kind TEXT NOT NULL DEFAULT '',  -- 设备类型存储形式，展示换算笔记本/台式机
+             terminal_kind INTEGER NOT NULL DEFAULT 0, -- SMBIOS ChassisTypes 数字，展示换算笔记本/台式机
              memory TEXT NOT NULL DEFAULT '',         -- 容量 x 条数 类型
              gpu TEXT NOT NULL DEFAULT '',            -- 简写，无独显留空
-             disk_capacity TEXT NOT NULL DEFAULT '',  -- 圆整总量，多盘 '+' 连接
              os_version TEXT NOT NULL DEFAULT '',     -- 非 win10/11 人工填（edit_mask bit3）
              os_install_time INTEGER NOT NULL DEFAULT 0, -- 内部 i64 毫秒；主流软件抽、非主流人工（bit4）
              no INTEGER NOT NULL DEFAULT 0,           -- 序号：表格流水号，人工确认（edit_mask bit0）
@@ -414,7 +413,7 @@ fn verify_identity(conn: &Connection) -> Result<()> {
             "terminals",
             vec![
                 "id", "machine_guid", "system_uuid", "terminal_sn", "cpu", "cpu_model",
-                "brand_model", "terminal_kind", "memory", "gpu", "disk_capacity", "os_version",
+                "brand_model", "terminal_kind", "memory", "gpu", "os_version",
                 "os_install_time", "no", "asset_no", "department", "owner", "owner_suffix",
                 "security_level", "usage", "location", "usage_state", "purchase_date",
                 "state", "edit_mask", "last_hello", "audit",
@@ -447,7 +446,7 @@ fn verify_identity(conn: &Connection) -> Result<()> {
     }
     // 归属与枚举列必须是 i64：旧库把 terminals.department/owner 存成 TEXT，显示口径不同，拒绝打开。
     for (table, int_cols) in [
-        ("terminals", vec!["department", "owner"]),
+        ("terminals", vec!["terminal_kind", "department", "owner"]),
         ("monitors", vec!["department", "owner", "usage", "purchase_date"]),
         ("terminal_macs", vec!["mac", "net_type"]),
         ("terminal_disks", vec!["disk_type"]),
@@ -906,12 +905,16 @@ mod tests {
             .unwrap()
             .collect::<std::result::Result<Vec<_>, rusqlite::Error>>()
             .unwrap();
-        for name in ["department", "owner"] {
+        for name in ["terminal_kind", "department", "owner"] {
             assert!(
                 cols.iter().any(|(n, t)| n == name && t == "INTEGER"),
                 "terminals.{name} 应为 INTEGER(i64)"
             );
         }
+        assert!(
+            !cols.iter().any(|(n, _)| n == "disk_capacity"),
+            "硬盘容量已移入 terminal_disks，主表不应再存 disk_capacity"
+        );
         let dept_id = 0x0004i64 << 48;
         let user_id = 850123456789i64;
         conn.execute(

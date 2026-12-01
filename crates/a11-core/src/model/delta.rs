@@ -140,12 +140,14 @@ pub enum ClientMsg {
         disk_serials: Vec<String>,
         #[serde(default)]
         brand_model: String,
+        /// SMBIOS ChassisTypes 原始数字（库内 i64）；展示时换算笔记本/台式机。
         #[serde(default)]
-        terminal_kind: String,
+        terminal_kind: i64,
         #[serde(default)]
         memory: String,
         #[serde(default)]
         gpu: String,
+        /// 按盘容量用 `+` 拼接，仅用于写 `terminal_disks`，主表不保存聚合列。
         #[serde(default)]
         disk_capacity: String,
         #[serde(default)]

@@ -22,6 +22,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 use a11::model::{BeijingTimeId, ClientMsg, IdKind};
 use a11::rusqlite::{params, Connection};
+use a11::terminal::terminal_kind_code_from_text;
 
 /// 本机资产指纹（未规范化原值），字段与 `terminals` 台账 / `TerminalHello` 一一对应。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,12 +40,12 @@ pub struct LocalTerminal {
     /// 逗号分隔的硬盘序列号集
     pub disk_serial_set: String,
     pub brand_model: String,
-    /// 设备形态（中文：笔记本 / 台式机；未知留空）。
-    /// 由机箱类型 SMBIOS ChassisTypes 判定，见 `kind_from_chassis`。
-    /// 一体机按台式机统计（显示屏在显示器行单列）；服务器由其它表格统计，此处留空。
-    pub terminal_kind: String,
+    /// 设备形态：SMBIOS ChassisTypes 原始数字（库内 i64），展示时换算笔记本/台式机。
+    /// 一体机按台式机统计（显示屏在显示器行单列）；服务器/未知为 0，由其它表格统计。
+    pub terminal_kind: i64,
     pub memory: String,
     pub gpu: String,
+    /// 按盘容量用 `+` 拼接；只用于填充 `terminal_disks` 与资产表现场展示，主表不保存聚合列。
     pub disk_capacity: String,
     pub os_version: String,
     pub os_install_time: String,
@@ -66,6 +67,7 @@ fn parse_kv(text: &str, d: &mut LocalTerminal) {
             "disks" => d.disk_serial_set = v.to_string(),
             "brand" => d.brand_model = v.to_string(),
             "chassis" => d.terminal_kind = kind_from_chassis(v),
+            "terminal_kind" => d.terminal_kind = terminal_kind_code_from_text(v),
             "memory" => d.memory = v.to_string(),
             "gpu" => d.gpu = v.to_string(),
             "capacity" => d.disk_capacity = v.to_string(),
@@ -77,22 +79,18 @@ fn parse_kv(text: &str, d: &mut LocalTerminal) {
     }
 }
 
-/// 机箱类型（SMBIOS ChassisTypes / `Win32_SystemEnclosure.ChassisTypes`）→ 设备形态。
-/// 只分「笔记本 / 台式机」两类：一体机按主机形态归台式机（显示屏在显示器行单列）；
-/// 服务器由其它表格统计，此处留空。取不到或未知同样留空，交由 best-effort 缺项处理。
-fn kind_from_chassis(raw: &str) -> String {
-    let Ok(code) = raw.trim().parse::<i32>() else {
-        return String::new();
+/// 机箱类型（SMBIOS ChassisTypes / `Win32_SystemEnclosure.ChassisTypes`）→ 库内数字。
+/// 只保留笔记本/台式机两类的原始代码；一体机归台式机，服务器/未知返回 0 由其它表格统计。
+/// 展示时统一用 `a11::terminal::terminal_kind_text` 换算中文设备名。
+fn kind_from_chassis(raw: &str) -> i64 {
+    let Ok(code) = raw.trim().parse::<i64>() else {
+        return 0;
     };
-    let kind = match code {
-        // 便携形态：Portable / Laptop / Notebook / Sub-Notebook / Tablet / Convertible / Detachable
-        8 | 9 | 10 | 14 | 30 | 31 | 32 => "笔记本",
-        // 固定办公形态：桌面/矮式/pizza box/迷你塔/塔式/节省空间/lunch box/密封机箱 + All-in-One 一体机
-        3 | 4 | 5 | 6 | 7 | 13 | 15 | 16 | 24 => "台式机",
-        // 服务器机架/刀片/扩展机箱交给其它表格；Other/Unknown/手持/扩展坞/虚拟机/云主机也不计 → 留空
-        _ => "",
-    };
-    kind.to_string()
+    match code {
+        8 | 9 | 10 | 14 | 30 | 31 | 32 => code,
+        3 | 4 | 5 | 6 | 7 | 13 | 15 | 16 | 24 => code,
+        _ => 0,
+    }
 }
 
 fn is_word(b: u8) -> bool {
@@ -309,7 +307,7 @@ impl LocalTerminal {
             macs: list(&self.mac_set),
             disk_serials: list(&self.disk_serial_set),
             brand_model: self.brand_model.clone(),
-            terminal_kind: self.terminal_kind.clone(),
+            terminal_kind: self.terminal_kind,
             memory: self.memory.clone(),
             gpu: self.gpu.clone(),
             disk_capacity: self.disk_capacity.clone(),
@@ -414,15 +412,13 @@ pub fn seed_local_terminal_with(
     let at = a11::util::now();              // 审计 JSON 仍用可读时间
     let at_i64 = a11::util::datetime_i64(); // 表内时间列存内部 i64
     let by = source.replace(['"', '\\'], "");
-    // 核对字段：前 6 项为文本，第 7 项 os_install_time 是内部 i64。
-    // 显示器型号（d.monitors）不再入主表——显示器已独立成表、需人工资产编号，
-    // 采集到的型号只写入 audit 供核对（见下方 audit 事件）。
+    // 核对字段：品牌/内存/显卡/系统版本为文本，末项 os_install_time 是内部 i64。
+    // 终端形态 terminal_kind 是 SMBIOS 数字，硬盘容量由 terminal_disks 现场计算，均不在此元组。
+    // 显示器型号（d.monitors）不再入主表——显示器已独立成表、需人工资产编号。
     let check = (
         d.brand_model.trim(),
-        d.terminal_kind.trim(),
         d.memory.trim(),
         d.gpu.trim(),
-        d.disk_capacity.trim(),
         d.os_version.trim(),
         a11::util::datetime_i64_from_text(d.os_install_time.trim()),
     );
@@ -454,7 +450,7 @@ pub fn seed_local_terminal_with(
         let mut new_state = a11::terminal::state_with_abnormal(state, !changes.is_empty());
         let old_install: i64 = conn
             .query_row("SELECT os_install_time FROM terminals WHERE id=?1", params![tid], |r| r.get(0))?;
-        if old_install != 0 && old_install != check.6 {
+        if old_install != 0 && old_install != check.4 {
             new_state = a11::terminal::state_mark_soft_id_changed(new_state);
         }
         let event = if changes.is_empty() {
@@ -480,11 +476,11 @@ pub fn seed_local_terminal_with(
         }
         conn.execute(
             "UPDATE terminals SET cpu_model=?1, brand_model=?2, terminal_kind=?3, memory=?4, gpu=?5, \
-             disk_capacity=?6, os_version=?7, os_install_time=?8, \
-             state=?9, last_hello=?10, audit=?11 WHERE id=?12",
+             os_version=?6, os_install_time=?7, \
+             state=?8, last_hello=?9, audit=?10 WHERE id=?11",
             params![
-                d.cpu_model.trim(), check.0, check.1, check.2, check.3, check.4, check.5,
-                check.6, // os_install_time（?8）
+                d.cpu_model.trim(), check.0, d.terminal_kind, check.1, check.2, check.3,
+                check.4, // os_install_time（?7）
                 new_state, at_i64, push_audit(&old_audit, event), tid,
             ],
         )?;
@@ -534,7 +530,7 @@ pub fn seed_local_terminal_with(
         let mut new_state = a11::terminal::state_with_abnormal(state, true);
         let old_install: i64 = conn
             .query_row("SELECT os_install_time FROM terminals WHERE id=?1", params![tid], |r| r.get(0))?;
-        if old_install != 0 && old_install != check.6 {
+        if old_install != 0 && old_install != check.4 {
             new_state = a11::terminal::state_mark_soft_id_changed(new_state);
         }
         // 重装更新全部锚点：独立表覆盖写。
@@ -548,14 +544,14 @@ pub fn seed_local_terminal_with(
         conn.execute(
             "UPDATE terminals SET machine_guid=?1, system_uuid=?2, terminal_sn=?3, cpu=?4, \
              cpu_model=?5, brand_model=?6, terminal_kind=?7, memory=?8, \
-             gpu=?9, disk_capacity=?10, os_version=?11, os_install_time=?12, \
-             state=?13, last_hello=?14, audit=?15 WHERE id=?16",
+             gpu=?9, os_version=?10, os_install_time=?11, \
+             state=?12, last_hello=?13, audit=?14 WHERE id=?15",
             params![
                 a11::util::guid_text_to_blob(&a.machine_guid),
                 a11::util::guid_text_to_blob(&a.system_uuid),
                 a.terminal_sn, a11::util::cpu_hex_to_i64(&a.cpu), d.cpu_model.trim(),
-                check.0, check.1, check.2, check.3, check.4, check.5,
-                check.6, // os_install_time（?12）
+                check.0, d.terminal_kind, check.1, check.2, check.3,
+                check.4, // os_install_time（?11）
                 new_state, at_i64, push_audit(&old_audit, event), tid,
             ],
         )?;
@@ -571,9 +567,9 @@ pub fn seed_local_terminal_with(
     conn.execute(
         "INSERT INTO terminals \
          (id, machine_guid, system_uuid, terminal_sn, cpu, cpu_model, brand_model, terminal_kind, \
-          memory, gpu, disk_capacity, os_version, os_install_time, \
+          memory, gpu, os_version, os_install_time, \
           state, edit_mask, last_hello, audit) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,0,?15,?16)",
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,0,?14,?15)",
         params![
             id,
             a11::util::guid_text_to_blob(&a.machine_guid),
@@ -581,11 +577,11 @@ pub fn seed_local_terminal_with(
             a.terminal_sn,
             a11::util::cpu_hex_to_i64(&a.cpu),
             d.cpu_model.trim(),
-            check.0, check.1, check.2, check.3, check.4, check.5,
-            check.6, // os_install_time（?13）
-            0i64,    // state（?14）：新设备无异常位
-            at_i64,  // last_hello（?15）
-            audit,   // ?16
+            check.0, d.terminal_kind, check.1, check.2, check.3,
+            check.4, // os_install_time（?12）
+            0i64,    // state（?13）：新设备无异常位
+            at_i64,  // last_hello（?14）
+            audit,   // ?15
         ],
     )?;
     // 独立指纹表：新设备写入 mac/disk。
@@ -602,23 +598,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kind_from_chassis_maps_smbios_codes() {
-        // 笔记本：便携 / 笔记本 / 平板 / 可翻转 / 可拆卸
-        for code in [8, 9, 10, 14, 30, 31, 32] {
-            assert_eq!(kind_from_chassis(&code.to_string()), "笔记本", "code={code}");
+    fn kind_from_chassis_keeps_smbios_codes() {
+        // 笔记本：便携 / 笔记本 / 平板 / 可翻转 / 可拆卸；库内保留原始数字。
+        for code in [8i64, 9, 10, 14, 30, 31, 32] {
+            assert_eq!(kind_from_chassis(&code.to_string()), code, "code={code}");
+            assert_eq!(a11::terminal::terminal_kind_text(code), "笔记本");
         }
         // 台式机：桌面 / 矮式 / pizza box / 迷你塔 / 塔式 / 节省空间 / lunch box / 密封机箱 / 一体机
-        for code in [3, 4, 5, 6, 7, 13, 15, 16, 24] {
-            assert_eq!(kind_from_chassis(&code.to_string()), "台式机", "code={code}");
+        for code in [3i64, 4, 5, 6, 7, 13, 15, 16, 24] {
+            assert_eq!(kind_from_chassis(&code.to_string()), code, "code={code}");
+            assert_eq!(a11::terminal::terminal_kind_text(code), "台式机");
         }
-        // 服务器机架/刀片/扩展机箱由其它表格统计 → 留空
+        // 服务器机架/刀片/扩展机箱由其它表格统计 → 0
         for code in [17, 18, 19, 20, 21, 22, 23, 25, 26, 27, 28, 29, 33, 34] {
-            assert!(kind_from_chassis(&code.to_string()).is_empty(), "code={code}");
+            assert_eq!(kind_from_chassis(&code.to_string()), 0, "code={code}");
         }
-        // 未知 / 手持 / 扩展坞 / 虚拟机 / 非法 / 空 → 留空
+        // 未知 / 手持 / 扩展坞 / 虚拟机 / 非法 / 空 → 0
         for raw in ["", "1", "2", "11", "12", "35", "36", "0", "-1", "abc"] {
-            let got = kind_from_chassis(raw);
-            assert!(got.is_empty(), "raw={raw} got={got}");
+            assert_eq!(kind_from_chassis(raw), 0, "raw={raw}");
         }
     }
 
@@ -686,14 +683,16 @@ mod tests {
     }
 
     #[test]
-    fn parse_kv_chassis_becomes_chinese_kind() {
+    fn parse_kv_chassis_stores_numeric_kind() {
         let mut d = LocalTerminal::default();
-        parse_kv("chassis=13\n", &mut d); // 一体机 → 台式机
-        assert_eq!(d.terminal_kind, "台式机");
+        parse_kv("chassis=13\n", &mut d); // 一体机 → 台式机代码
+        assert_eq!(d.terminal_kind, 13);
         parse_kv("chassis=10\n", &mut d);
-        assert_eq!(d.terminal_kind, "笔记本");
+        assert_eq!(d.terminal_kind, 10);
+        parse_kv("terminal_kind=笔记本\n", &mut d); // 兼容旧采集文件
+        assert_eq!(d.terminal_kind, 10);
         parse_kv("chassis=\n", &mut d);
-        assert!(d.terminal_kind.is_empty());
+        assert_eq!(d.terminal_kind, 0);
     }
 
     #[test]
@@ -736,8 +735,8 @@ mod tests {
         c.execute_batch(
             "CREATE TABLE terminals (\
              id INTEGER PRIMARY KEY, machine_guid BLOB, system_uuid BLOB, terminal_sn TEXT, \
-             cpu INTEGER, cpu_model TEXT, brand_model TEXT, terminal_kind TEXT, \
-             memory TEXT, gpu TEXT, disk_capacity TEXT, os_version TEXT, os_install_time INTEGER, \
+             cpu INTEGER, cpu_model TEXT, brand_model TEXT, terminal_kind INTEGER, \
+             memory TEXT, gpu TEXT, os_version TEXT, os_install_time INTEGER, \
              no INTEGER, asset_no TEXT, department INTEGER, owner INTEGER, owner_suffix TEXT, \
              security_level TEXT, usage TEXT, location TEXT, usage_state TEXT, purchase_date TEXT, \
              state INTEGER, edit_mask INTEGER, last_hello INTEGER, audit TEXT);\
