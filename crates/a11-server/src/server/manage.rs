@@ -462,7 +462,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             guid_cols: &[],
         },
         "terminals" => IdentityTable {
-            label: "终端台账（id 第一锚点 / 资产核对 / MAC·硬盘·显示器已拆独立表）",
+            label: "终端台账（id 第一锚点 / 部门·责任人为 id / 资产核对 / MAC·硬盘·显示器已拆独立表）",
             headers: &[
                 "id", "machine_guid", "system_uuid", "terminal_sn", "cpu", "cpu_model",
                 "brand_model", "terminal_kind", "memory", "gpu", "disk_capacity", "os_version",
@@ -478,7 +478,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             decode_card_col: None,
             time_cols: &[12, 25],
             id_time_cols: &[],
-            wire_cols: &[0],
+            wire_cols: &[0, 15, 16],
             cpu_cols: &[4],
             mac_cols: &[],
             guid_cols: &[1, 2],
@@ -944,18 +944,23 @@ mod tests {
              id INTEGER PRIMARY KEY, machine_guid BLOB, system_uuid BLOB, terminal_sn TEXT, \
              cpu INTEGER, cpu_model TEXT, brand_model TEXT, terminal_kind TEXT, memory TEXT, \
              gpu TEXT, disk_capacity TEXT, os_version TEXT, os_install_time INTEGER, \
-             no INTEGER, asset_no TEXT, department TEXT, owner TEXT, owner_suffix TEXT, \
+             no INTEGER, asset_no TEXT, department INTEGER, owner INTEGER, owner_suffix TEXT, \
              security_level TEXT, usage TEXT, location TEXT, usage_state TEXT, purchase_date TEXT, \
              state INTEGER, edit_mask INTEGER, last_hello INTEGER, audit TEXT)",
         )
         .unwrap();
         let guid = "0ea3ea04-b02a-4155-a749-0e34802eca66";
         let uuid = "abcdef01-2222-3333-4444-555566667777";
+        let dept_id = 0x0004i64 << 48;
+        let owner_id = 850123456789i64;
         db.execute(
-            "INSERT INTO terminals (id, machine_guid, system_uuid) VALUES (1, ?1, ?2)",
+            "INSERT INTO terminals (id, machine_guid, system_uuid, department, owner) \
+             VALUES (1, ?1, ?2, ?3, ?4)",
             params![
                 a11::util::guid_text_to_blob(guid),
-                a11::util::guid_text_to_blob(uuid)
+                a11::util::guid_text_to_blob(uuid),
+                dept_id,
+                owner_id
             ],
         )
         .unwrap();
@@ -965,5 +970,8 @@ mod tests {
         // 第 1/2 列应还原成小写连字符文本，而不是 "<blob>"。
         assert_eq!(rows[0][1], json!(guid));
         assert_eq!(rows[0][2], json!(uuid));
+        // 部门/责任人存 i64 领域 id，页面按线上十进制串展示，避免 JS 精度丢失。
+        assert_eq!(rows[0][15], json!(to_wire(dept_id)));
+        assert_eq!(rows[0][16], json!(to_wire(owner_id)));
     }
 }

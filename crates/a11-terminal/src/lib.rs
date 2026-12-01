@@ -738,7 +738,7 @@ mod tests {
              id INTEGER PRIMARY KEY, machine_guid BLOB, system_uuid BLOB, terminal_sn TEXT, \
              cpu INTEGER, cpu_model TEXT, brand_model TEXT, terminal_kind TEXT, \
              memory TEXT, gpu TEXT, disk_capacity TEXT, os_version TEXT, os_install_time INTEGER, \
-             no INTEGER, asset_no TEXT, department TEXT, owner TEXT, owner_suffix TEXT, \
+             no INTEGER, asset_no TEXT, department INTEGER, owner INTEGER, owner_suffix TEXT, \
              security_level TEXT, usage TEXT, location TEXT, usage_state TEXT, purchase_date TEXT, \
              state INTEGER, edit_mask INTEGER, last_hello INTEGER, audit TEXT);\
              CREATE TABLE terminal_macs (\

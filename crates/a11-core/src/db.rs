@@ -71,8 +71,8 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              os_install_time INTEGER NOT NULL DEFAULT 0, -- 内部 i64 毫秒；主流软件抽、非主流人工（bit4）
              no INTEGER NOT NULL DEFAULT 0,           -- 序号：表格流水号，人工确认（edit_mask bit0）
              asset_no TEXT NOT NULL DEFAULT '',       -- 固定资产编号，字符（edit_mask bit1）
-             department TEXT NOT NULL DEFAULT '',     -- 部门，实时当前归属
-             owner TEXT NOT NULL DEFAULT '',          -- 设备拥有人（标签印「责任人」），存 ID 号
+             department INTEGER NOT NULL DEFAULT 0,   -- 部门 id（领域 Id 原始 i64），实时当前归属
+             owner INTEGER NOT NULL DEFAULT 0,        -- 用户 id（领域 Id 原始 i64），标签印「责任人」
              owner_suffix TEXT NOT NULL DEFAULT '',   -- 责任人后缀：（公用）/投标专用等
              security_level TEXT NOT NULL DEFAULT '', -- 密级：互联网/内部
              usage TEXT NOT NULL DEFAULT '',          -- 用途：办公等
@@ -410,6 +410,16 @@ fn verify_identity(conn: &Connection) -> Result<()> {
         }
     }
     for (table, need) in [
+        (
+            "terminals",
+            vec![
+                "id", "machine_guid", "system_uuid", "terminal_sn", "cpu", "cpu_model",
+                "brand_model", "terminal_kind", "memory", "gpu", "disk_capacity", "os_version",
+                "os_install_time", "no", "asset_no", "department", "owner", "owner_suffix",
+                "security_level", "usage", "location", "usage_state", "purchase_date",
+                "state", "edit_mask", "last_hello", "audit",
+            ],
+        ),
         ("departments", vec!["id", "name", "parent_id"]),
         ("department_members", vec!["user_id", "dept_id"]),
         (
@@ -432,6 +442,24 @@ fn verify_identity(conn: &Connection) -> Result<()> {
         for col in need {
             if !cols.iter().any(|c| c == col) {
                 bail!("身份库 {table} 缺少列 {col}；请先用盘古工具重建库");
+            }
+        }
+    }
+    // 归属与枚举列必须是 i64：旧库把 terminals.department/owner 存成 TEXT，显示口径不同，拒绝打开。
+    for (table, int_cols) in [
+        ("terminals", vec!["department", "owner"]),
+        ("monitors", vec!["department", "owner", "usage", "purchase_date"]),
+        ("terminal_macs", vec!["mac", "net_type"]),
+        ("terminal_disks", vec!["disk_type"]),
+    ] {
+        let cols: Vec<(String, String)> = conn
+            .prepare(&format!("PRAGMA main.table_info({table})"))?
+            .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        for col in int_cols {
+            match cols.iter().find(|(name, _)| name == col) {
+                Some((_, ty)) if ty == "INTEGER" => {}
+                _ => bail!("身份库 {table}.{col} 应为 INTEGER(i64)；请先用盘古工具重建库"),
             }
         }
     }
@@ -865,6 +893,40 @@ mod tests {
         // 枚举常量：1=在用 2=报废
         assert_eq!(crate::terminal::MONITOR_USAGE_IN_USE, 1);
         assert_eq!(crate::terminal::MONITOR_USAGE_SCRAPPED, 2);
+    }
+
+    #[test]
+    fn terminals_store_owner_department_as_i64_ids() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&identity_schema()).unwrap();
+        let cols: Vec<(String, String)> = conn
+            .prepare("PRAGMA table_info(terminals)")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, rusqlite::Error>>()
+            .unwrap();
+        for name in ["department", "owner"] {
+            assert!(
+                cols.iter().any(|(n, t)| n == name && t == "INTEGER"),
+                "terminals.{name} 应为 INTEGER(i64)"
+            );
+        }
+        let dept_id = 0x0004i64 << 48;
+        let user_id = 850123456789i64;
+        conn.execute(
+            "INSERT INTO terminals (id, department, owner) VALUES (?1, ?2, ?3)",
+            params![1i64, dept_id, user_id],
+        )
+        .unwrap();
+        let got: (i64, i64) = conn
+            .query_row(
+                "SELECT department, owner FROM terminals WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(got, (dept_id, user_id));
     }
 
     #[test]

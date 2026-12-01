@@ -46,7 +46,7 @@ const TABLE_SPECS: &[TableSpec] = &[
     },
     TableSpec {
         name: "terminals",
-        label: "终端台账（id 第一锚点 / 资产核对 / MAC·硬盘·显示器已拆独立表）",
+        label: "终端台账（id 第一锚点 / 部门·责任人为 id / 资产核对 / MAC·硬盘·显示器已拆独立表）",
         headers: &[
             "id", "machine_guid", "system_uuid", "terminal_sn", "cpu", "cpu_model",
             "brand_model", "terminal_kind", "memory", "gpu", "disk_capacity", "os_version",
@@ -368,7 +368,7 @@ fn cell_text(table: &str, col: usize, v: Value) -> String {
         "departments" if col == 0 || col == 2 => wire(v),
         "department_members" => wire(v),
         "terminals" => match col {
-            0 => wire(v),
+            0 | 15 | 16 => wire(v),
             1 | 2 => guid(v),
             4 => cpu(v),
             12 | 25 => time_text(v),
@@ -505,6 +505,14 @@ mod tests {
     fn cell_decoders_match_management_page() {
         assert_eq!(cell_text("users", 0, Value::Integer(0)), a11::util::to_wire(0));
         assert_eq!(cell_text("users", 1, Value::Text("张三".into())), "张三");
+        assert_eq!(
+            cell_text("terminals", 15, Value::Integer(0x0004i64 << 48)),
+            a11::util::to_wire(0x0004i64 << 48)
+        );
+        assert_eq!(
+            cell_text("terminals", 16, Value::Integer(850123456789)),
+            a11::util::to_wire(850123456789)
+        );
         assert_eq!(
             cell_text("terminal_macs", 2, Value::Integer(0xAABBCCDDEEFF)),
             "AA-BB-CC-DD-EE-FF"
