@@ -1,8 +1,9 @@
 //! 身份库只读预览：表结构（字段信息）+ 表内容。
 //!
 //! 口径与管理口「身份库阅读」一致：
-//! - 覆盖身份库 6 张表（users / id_cards / departments / department_members /
-//!   terminals / app_log 运行日志），app_log v3.7 归位身份库；会话库不在预览范围；
+//! - 覆盖身份库 9 张表（users / id_cards / departments / department_members /
+//!   terminals / monitors / terminal_macs / terminal_disks / app_log 运行日志），
+//!   app_log v3.7 归位身份库；会话库不在预览范围；
 //! - 结构信息展示真实列（含 password 列名，便于核对建库结果），
 //!   但表内容**永不展示 password 哈希**；
 //! - 领域 id 转线上字符串、身份证解压、UUID / ProcessorId / 时间列解码后展示，
@@ -52,17 +53,43 @@ const TABLE_SPECS: &[TableSpec] = &[
     },
     TableSpec {
         name: "terminals",
-        label: "终端台账（锚点 / 资产 / 显示器）",
+        label: "终端台账（id 第一锚点 / 资产核对 / MAC·硬盘·显示器已拆独立表）",
         headers: &[
-            "id", "machine_guid", "system_uuid", "terminal_sn", "cpu", "mac_set",
-            "disk_serial_set", "brand_model", "terminal_kind", "memory", "gpu",
-            "disk_capacity", "os_version", "os_install_time", "monitors", "status",
-            "review", "first_seen", "last_hello", "audit", "cpu_model",
+            "id", "machine_guid", "system_uuid", "terminal_sn", "cpu", "cpu_model",
+            "brand_model", "terminal_kind", "memory", "gpu", "disk_capacity", "os_version",
+            "os_install_time", "no", "asset_no", "department", "owner", "owner_suffix",
+            "security_level", "usage", "location", "usage_state", "purchase_date",
+            "state", "edit_mask", "last_hello", "audit",
         ],
-        sql: "SELECT id, machine_guid, system_uuid, terminal_sn, cpu, mac_set, disk_serial_set, \
+        sql: "SELECT id, machine_guid, system_uuid, terminal_sn, cpu, cpu_model, \
               brand_model, terminal_kind, memory, gpu, disk_capacity, os_version, os_install_time, \
-              monitors, status, review, first_seen, last_hello, audit, cpu_model \
+              no, asset_no, department, owner, owner_suffix, security_level, usage, location, \
+              usage_state, purchase_date, state, edit_mask, last_hello, audit \
               FROM terminals ORDER BY id LIMIT 200",
+    },
+    TableSpec {
+        name: "monitors",
+        label: "显示器（独立资产项，编号含 /N；主机行之后单列）",
+        headers: &[
+            "id", "asset_no", "brand_model", "department", "owner", "owner_suffix",
+            "location", "usage", "purchase_date",
+        ],
+        sql: "SELECT id, asset_no, brand_model, department, owner, owner_suffix, \
+              location, usage, purchase_date FROM monitors ORDER BY asset_no LIMIT 200",
+    },
+    TableSpec {
+        name: "terminal_macs",
+        label: "终端 MAC（多对 1；0=有线 1=无线）",
+        headers: &["id", "terminal_id", "mac", "net_type", "seq"],
+        sql: "SELECT id, terminal_id, mac, net_type, seq \
+              FROM terminal_macs ORDER BY terminal_id, seq LIMIT 200",
+    },
+    TableSpec {
+        name: "terminal_disks",
+        label: "终端硬盘序列号（多对 1；横杠/下划线两种格式）",
+        headers: &["id", "terminal_id", "serial", "capacity", "seq"],
+        sql: "SELECT id, terminal_id, serial, capacity, seq \
+              FROM terminal_disks ORDER BY terminal_id, seq LIMIT 200",
     },
     TableSpec {
         // v3.7 起 app_log 归位身份库：id 低 48 位时间 + 高 14 位 kind 类型，无 ts 列。
@@ -352,7 +379,18 @@ fn cell_text(table: &str, col: usize, v: Value) -> String {
             0 => wire(v),
             1 | 2 => guid(v),
             4 => cpu(v),
-            13 | 17 | 18 => time_text(v),
+            12 | 25 => time_text(v),
+            _ => plain(v),
+        },
+        "monitors" if col == 0 => id_time_text(v),
+        "terminal_macs" => match col {
+            0 => id_time_text(v),
+            1 => wire(v),
+            _ => plain(v),
+        },
+        "terminal_disks" => match col {
+            0 => id_time_text(v),
+            1 => wire(v),
             _ => plain(v),
         },
         "app_log" if col == 0 => id_time_text(v),
@@ -440,7 +478,20 @@ mod tests {
         let mut p = DbPreview::default();
         p.refresh(&path);
         assert!(p.error.is_none(), "预览读取失败：{:?}", p.error);
-        assert_eq!(p.tables.len(), 6, "身份库应有 6 张表（含 app_log）");
+        assert_eq!(
+            p.tables.len(),
+            9,
+            "身份库应有 9 张表（含 app_log 和三张终端独立表）"
+        );
+        let terminals = p.tables.iter().find(|t| t.name == "terminals").unwrap();
+        assert!(terminals.headers.iter().any(|h| h == "state"));
+        assert!(terminals.headers.iter().any(|h| h == "edit_mask"));
+        assert!(!terminals.headers.iter().any(|h| h == "mac_set"));
+        assert!(!terminals.headers.iter().any(|h| h == "status"));
+        assert!(!terminals.headers.iter().any(|h| h == "first_seen"));
+        for name in ["monitors", "terminal_macs", "terminal_disks"] {
+            assert!(p.tables.iter().any(|t| t.name == name), "缺少独立表 {name}");
+        }
         let users = p.tables.iter().find(|t| t.name == "users").unwrap();
         // 结构信息展示真实列（含 password 列名，便于核对建库结果）。
         assert!(users.columns.iter().any(|c| c.name == "password"));

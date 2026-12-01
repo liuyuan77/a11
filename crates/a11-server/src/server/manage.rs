@@ -416,6 +416,9 @@ const READABLE_TABLE_NAMES: &[&str] = &[
     "departments",
     "department_members",
     "terminals",
+    "monitors",
+    "terminal_macs",
+    "terminal_disks",
     "app_log",
 ];
 
@@ -467,21 +470,62 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             guid_cols: &[],
         },
         "terminals" => IdentityTable {
-            label: "终端台账（锚点认定 / 资产核对 / 显示器仅统计）",
+            label: "终端台账（id 第一锚点 / 资产核对 / MAC·硬盘·显示器已拆独立表）",
             headers: &[
-                "id", "machine_guid", "system_uuid", "terminal_sn", "cpu", "mac_set", "disk_serial_set",
-                "brand_model", "terminal_kind", "memory", "gpu", "disk_capacity", "os_version", "os_install_time",
-                "monitors", "status", "review", "first_seen", "last_hello", "audit", "cpu_model",
+                "id", "machine_guid", "system_uuid", "terminal_sn", "cpu", "cpu_model",
+                "brand_model", "terminal_kind", "memory", "gpu", "disk_capacity", "os_version",
+                "os_install_time", "no", "asset_no", "department", "owner", "owner_suffix",
+                "security_level", "usage", "location", "usage_state", "purchase_date",
+                "state", "edit_mask", "last_hello", "audit",
             ],
-            sql: "SELECT id, machine_guid, system_uuid, terminal_sn, cpu, mac_set, disk_serial_set, \
+            sql: "SELECT id, machine_guid, system_uuid, terminal_sn, cpu, cpu_model, \
                   brand_model, terminal_kind, memory, gpu, disk_capacity, os_version, os_install_time, \
-                  monitors, status, review, first_seen, last_hello, audit, cpu_model FROM terminals ORDER BY id",
+                  no, asset_no, department, owner, owner_suffix, security_level, usage, location, \
+                  usage_state, purchase_date, state, edit_mask, last_hello, audit \
+                  FROM terminals ORDER BY id",
             decode_card_col: None,
-            time_cols: &[13, 17, 18],
+            time_cols: &[12, 25],
             id_time_cols: &[],
             wire_cols: &[0],
             cpu_cols: &[4],
             guid_cols: &[1, 2],
+        },
+        "monitors" => IdentityTable {
+            label: "显示器（独立资产项，编号含 /N；主机行之后单列）",
+            headers: &[
+                "id", "asset_no", "brand_model", "department", "owner", "owner_suffix",
+                "location", "usage", "purchase_date",
+            ],
+            sql: "SELECT id, asset_no, brand_model, department, owner, owner_suffix, \
+                  location, usage, purchase_date FROM monitors ORDER BY asset_no",
+            decode_card_col: None,
+            time_cols: &[],
+            id_time_cols: &[0],
+            wire_cols: &[],
+            cpu_cols: &[],
+            guid_cols: &[],
+        },
+        "terminal_macs" => IdentityTable {
+            label: "终端 MAC（多对 1；0=有线 1=无线）",
+            headers: &["id", "terminal_id", "mac", "net_type", "seq"],
+            sql: "SELECT id, terminal_id, mac, net_type, seq FROM terminal_macs ORDER BY terminal_id, seq",
+            decode_card_col: None,
+            time_cols: &[],
+            id_time_cols: &[0],
+            wire_cols: &[1],
+            cpu_cols: &[],
+            guid_cols: &[],
+        },
+        "terminal_disks" => IdentityTable {
+            label: "终端硬盘序列号（多对 1；横杠/下划线两种格式）",
+            headers: &["id", "terminal_id", "serial", "capacity", "seq"],
+            sql: "SELECT id, terminal_id, serial, capacity, seq FROM terminal_disks ORDER BY terminal_id, seq",
+            decode_card_col: None,
+            time_cols: &[],
+            id_time_cols: &[0],
+            wire_cols: &[1],
+            cpu_cols: &[],
+            guid_cols: &[],
         },
         // 运行日志 v3.7 归位身份库 main.app_log：id 自带时间（低 48 位）与类型（高 14 位 kind），无 ts 列。
         // 时间已编码进 id 低 48 位、类型在高 14 位（kind）：一列 id 直接还原成可读时间，
@@ -519,12 +563,19 @@ const EXPECTED_IDENTITY_SCHEMA: &[(&str, &[&str])] = &[
     (
         "terminals",
         &[
-            "id", "machine_guid", "system_uuid", "terminal_sn", "cpu", "mac_set",
-            "disk_serial_set", "cpu_model", "brand_model", "terminal_kind", "memory", "gpu",
-            "disk_capacity", "os_version", "os_install_time", "monitors", "status",
-            "review", "first_seen", "last_hello", "audit",
+            "id", "machine_guid", "system_uuid", "terminal_sn", "cpu", "cpu_model",
+            "brand_model", "terminal_kind", "memory", "gpu", "disk_capacity", "os_version",
+            "os_install_time", "no", "asset_no", "department", "owner", "owner_suffix",
+            "security_level", "usage", "location", "usage_state", "purchase_date",
+            "state", "edit_mask", "last_hello", "audit",
         ],
     ),
+    ("monitors", &[
+        "id", "asset_no", "brand_model", "department", "owner", "owner_suffix",
+        "location", "usage", "purchase_date",
+    ]),
+    ("terminal_macs", &["id", "terminal_id", "mac", "net_type", "seq"]),
+    ("terminal_disks", &["id", "terminal_id", "serial", "capacity", "seq"]),
 ];
 
 /// 已废弃列：服务端开库时会拒绝它们，页面也标红便于核对。
@@ -881,10 +932,11 @@ mod tests {
         db.execute_batch(
             "CREATE TABLE terminals (\
              id INTEGER PRIMARY KEY, machine_guid BLOB, system_uuid BLOB, terminal_sn TEXT, \
-             cpu INTEGER, mac_set TEXT, disk_serial_set TEXT, cpu_model TEXT, brand_model TEXT, \
-             terminal_kind TEXT, memory TEXT, gpu TEXT, disk_capacity TEXT, os_version TEXT, \
-             os_install_time INTEGER, monitors TEXT, status TEXT, review INTEGER, \
-             first_seen INTEGER, last_hello INTEGER, audit TEXT)",
+             cpu INTEGER, cpu_model TEXT, brand_model TEXT, terminal_kind TEXT, memory TEXT, \
+             gpu TEXT, disk_capacity TEXT, os_version TEXT, os_install_time INTEGER, \
+             no INTEGER, asset_no TEXT, department TEXT, owner TEXT, owner_suffix TEXT, \
+             security_level TEXT, usage TEXT, location TEXT, usage_state TEXT, purchase_date TEXT, \
+             state INTEGER, edit_mask INTEGER, last_hello INTEGER, audit TEXT)",
         )
         .unwrap();
         let guid = "0ea3ea04-b02a-4155-a749-0e34802eca66";

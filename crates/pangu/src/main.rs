@@ -123,18 +123,7 @@ fn cli_device(args: &[String]) -> anyhow::Result<()> {
     );
     let mut ids = BeijingTimeId::new(0);
     let conn = a11::rusqlite::Connection::open(db_path).context("打开身份库失败")?;
-    let migrated = a11_terminal::migrate_terminal_times(&conn)?;
-    if migrated > 0 {
-        println!("[pangu] 已把 {migrated} 条旧设备时间换算为内部 i64");
-    }
-    let cpu_migrated = a11_terminal::migrate_terminal_cpu(&conn)?;
-    if cpu_migrated > 0 {
-        println!("[pangu] 已把 {cpu_migrated} 条旧设备的 ProcessorId 压缩为 i64");
-    }
-    let guid_migrated = a11_terminal::migrate_terminal_guids(&conn)?;
-    if guid_migrated > 0 {
-        println!("[pangu] 已把 {guid_migrated} 条旧设备的 GUID 压缩为 BLOB(16)");
-    }
+    // 定稿 v2：新库全部为 i64 时间 / i64 cpu / BLOB guid，无旧库迁移；结构不符请用盘古重建。
     match seed_local_terminal(&conn, &mut ids, "pangu-cli-device")? {
         Some(msg) => println!("[pangu] {msg}"),
         None => println!("[pangu] 本机设备未补录（MachineGuid 缺失）"),
@@ -143,13 +132,13 @@ fn cli_device(args: &[String]) -> anyhow::Result<()> {
     println!("[pangu] 设备台账共 {} 条：", rows.len());
     for t in rows {
         println!(
-            "  {} | {} | {} | {} | review={} | first_seen={}",
+            "  {} | {} | {} | state={:#x} | abnormal={} | created={}",
             t.id,
             t.machine_guid,
             t.brand_model,
-            t.status,
-            t.review,
-            datetime_text(t.first_seen)
+            t.state,
+            t.is_abnormal(),
+            datetime_text(t.created_at())
         );
     }
     Ok(())
@@ -297,15 +286,7 @@ impl PanguApp {
                 return;
             }
         };
-        if let Err(e) = a11_terminal::migrate_terminal_times(&conn) {
-            self.log(format!("[设备] 旧时间换算失败：{e:#}"));
-        }
-        if let Err(e) = a11_terminal::migrate_terminal_cpu(&conn) {
-            self.log(format!("[设备] ProcessorId 压缩迁移失败：{e:#}"));
-        }
-        if let Err(e) = a11_terminal::migrate_terminal_guids(&conn) {
-            self.log(format!("[设备] GUID 压缩迁移失败：{e:#}"));
-        }
+        // 定稿 v2：无旧库迁移，新库全为 i64/BLOB；结构不符请用盘古重建。
         if do_seed {
             let mut ids = BeijingTimeId::new(0);
             match seed_local_terminal(&conn, &mut ids, "pangu-gui") {
@@ -572,14 +553,14 @@ impl eframe::App for PanguApp {
                 } else {
                     egui::Grid::new("devices_grid").striped(true).show(ui, |ui| {
                         ui.strong("id"); ui.strong("machine_guid"); ui.strong("brand_model");
-                        ui.strong("status"); ui.strong("review"); ui.strong("first_seen"); ui.end_row();
+                        ui.strong("state"); ui.strong("状态"); ui.strong("建档时间"); ui.end_row();
                         for t in &self.devices {
                             ui.label(t.id.to_string());
                             ui.label(&t.machine_guid);
                             ui.label(&t.brand_model);
-                            ui.label(&t.status);
-                            ui.label(if t.review { "1" } else { "0" });
-                            ui.label(datetime_text(t.first_seen));
+                            ui.label(format!("{:#x}", t.state));
+                            ui.label(t.status_text());
+                            ui.label(datetime_text(t.created_at()));
                             ui.end_row();
                         }
                     });

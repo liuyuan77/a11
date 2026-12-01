@@ -13,6 +13,9 @@
 //! 0x0005  Log           运行日志·通用（兼容旧数据；app_log 时间编码在低 48 位）
 //! 0x0006  LogBoot       运行日志·启动诊断（app_log；source=boot，时间编码在低 48 位）
 //! 0x0007  LogAudit      运行日志·业务审计（app_log；source=audit，时间编码在低 48 位）
+//! 0x0008  Monitor       显示器（独立资产，monitors 表）
+//! 0x0009  Mac           MAC 地址（terminal_macs 表，辅助指纹）
+//! 0x000A  Disk          硬盘序列号（terminal_disks 表，辅助指纹）
 //! 0x3FFF  Group         组（会话 / 项目；不再承载部门）
 //! ```
 //!
@@ -191,6 +194,21 @@ pub enum IdKind {
     /// 与 [`Self::Log`] 共用编码布局；区别仅在高 14 位 kind，便于按类型查询/归档。
     LogAudit = 0x0007,
 
+    /// 显示器（独立资产项，与主机多对 1）
+    ///
+    /// `monitors.id`：高 14 位 kind + 低 48 位建档时间；资产编号为普通唯一列 `asset_no`。
+    Monitor = 0x0008,
+
+    /// MAC 地址（终端辅助指纹，与主机多对 1）
+    ///
+    /// `terminal_macs.id`：高 14 位 kind + 低 48 位建档时间；`net_type` 0=有线（默认）/1=无线。
+    Mac = 0x0009,
+
+    /// 硬盘序列号（终端辅助指纹，与主机多对 1）
+    ///
+    /// `terminal_disks.id`：高 14 位 kind + 低 48 位建档时间；`capacity` 存规正后的显示值。
+    Disk = 0x000A,
+
     /// 组
     ///
     /// 事实拥有者通过 `groups.owner_id`，层级通过 `org_edges`，
@@ -214,6 +232,9 @@ impl IdKind {
             0x0005 => Some(Self::Log),
             0x0006 => Some(Self::LogBoot),
             0x0007 => Some(Self::LogAudit),
+            0x0008 => Some(Self::Monitor),
+            0x0009 => Some(Self::Mac),
+            0x000A => Some(Self::Disk),
             0x3FFF => Some(Self::Group),
             _ => None,
         }
@@ -294,6 +315,9 @@ mod tests {
             IdKind::Log,
             IdKind::LogBoot,
             IdKind::LogAudit,
+            IdKind::Monitor,
+            IdKind::Mac,
+            IdKind::Disk,
             IdKind::Group,
         ] {
             assert_eq!(IdKind::from_u16(k.to_u16()), Some(k));
@@ -310,12 +334,15 @@ mod tests {
         assert_eq!(IdKind::Log as u16, 0x0005);
         assert_eq!(IdKind::LogBoot as u16, 0x0006);
         assert_eq!(IdKind::LogAudit as u16, 0x0007);
+        assert_eq!(IdKind::Monitor as u16, 0x0008);
+        assert_eq!(IdKind::Mac as u16, 0x0009);
+        assert_eq!(IdKind::Disk as u16, 0x000A);
         assert_eq!(IdKind::Group as u16, 0x3FFF);
     }
 
     #[test]
     fn test_unknown() {
-        assert_eq!(IdKind::from_u16(0x0008), None);
+        assert_eq!(IdKind::from_u16(0x000B), None);
         assert_eq!(IdKind::from_u16(0x1000), None);
         assert_eq!(IdKind::from_u16(0x3FFE), None);
         assert_eq!(IdKind::from_u16(0xFFFF), None);
@@ -332,6 +359,9 @@ mod tests {
             IdKind::Log,
             IdKind::LogBoot,
             IdKind::LogAudit,
+            IdKind::Monitor,
+            IdKind::Mac,
+            IdKind::Disk,
             IdKind::Group,
         ] {
             assert!(k.to_u16() <= 0x3FFF, "kind {:?} exceeds 14 bits", k);

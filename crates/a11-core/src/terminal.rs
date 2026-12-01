@@ -17,10 +17,49 @@
 /// 与 PANGU（User:0）同构的系统内置记录，全库一条、不属任何人。
 pub const TERMINAL_FALLBACK_ID: i64 = 1i64 << 48; // 281474976710656
 
-/// 设备状态（terminals.status）
-pub const STATUS_BUILTIN: &str = "builtin"; // 兜底记录（Terminal:0）
-pub const STATUS_PENDING: &str = "pending"; // 新设备，兜底权限（同浏览器）
-pub const STATUS_CONFIRMED: &str = "confirmed"; // 已认定，可解锁离线
+// ---- state 位图（terminals.state，机器产生的设备身份/信任状态）----
+/// bit0：核实异常（原 `review`），锚点漂移时置位；只标记，权限不衰减。
+pub const STATE_ABNORMAL: i64 = 1 << 0;
+/// bit1：软件 ID 变化存疑（`os_install_time` 变化 = 系统重装）；仅报警，不封号。
+pub const STATE_SOFT_ID_CHANGED: i64 = 1 << 1;
+/// bit2：无终端 ID / 待核实 —— 唯一拦截离线的位（MachineGuid 缺失回落 Terminal:0）。
+pub const STATE_NO_TERMINAL: i64 = 1 << 2;
+
+// ---- edit_mask 位图（terminals.edit_mask，资产字段人工「改+确认」进度）----
+/// 0 = 未确认（计算机语义 0=假），1 = 已确认；整值 0 = 全部未确认。
+pub const EDIT_NO: i64 = 1 << 0;            // 序号
+pub const EDIT_ASSET_NO: i64 = 1 << 1;      // 固定资产编号
+pub const EDIT_CPU_MODEL: i64 = 1 << 2;     // cpu_model
+pub const EDIT_OS_VERSION: i64 = 1 << 3;    // os_version
+pub const EDIT_OS_INSTALL_TIME: i64 = 1 << 4; // os_install_time
+pub const EDIT_BRAND_MODEL: i64 = 1 << 5;   // brand_model
+
+// ---- 协议兼容常量（TerminalAck.status 仍用字符串，服务端按新逻辑填值）----
+/// 兜底记录（Terminal:0，无真实终端 ID）——离线拦截。
+pub const STATUS_BUILTIN: &str = "builtin";
+/// 已认定真实终端（有 id）——可离线。新设备登记即分配 id，故直接为该状态。
+pub const STATUS_CONFIRMED: &str = "confirmed";
+/// 兼容保留：旧协议里新设备的待核实态；新逻辑以 id 为中心，登记即有 id。
+pub const STATUS_PENDING: &str = "pending";
+
+/// 由 state 位图判定是否允许离线：无终端 ID（bit2）拦截，其余放行。
+pub fn offline_allowed(state: i64) -> bool {
+    state & STATE_NO_TERMINAL == 0
+}
+
+/// 从旧的锚点变化布尔量构造 state 的 bit0（核实异常）。
+pub fn state_with_abnormal(state: i64, abnormal: bool) -> i64 {
+    if abnormal {
+        state | STATE_ABNORMAL
+    } else {
+        state & !STATE_ABNORMAL
+    }
+}
+
+/// os_install_time 变化 → 置 state bit1（软件 ID 变化存疑）。
+pub fn state_mark_soft_id_changed(state: i64) -> i64 {
+    state | STATE_SOFT_ID_CHANGED
+}
 
 // ============================================================
 // 指纹规范化

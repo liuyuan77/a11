@@ -16,7 +16,7 @@ use rusqlite::{params, Connection, OpenFlags};
 
 use crate::model::{BeijingTimeId, DEPARTMENT_ROOT_ID};
 
-use crate::util::{datetime_i64, hash_password, to_wire};
+use crate::util::{hash_password, to_wire};
 
 /// 身份库默认路径；可用环境变量 A11_DB 覆盖（便于独立测试实例）。
 /// 身份库只含 users/departments/department_members/id_cards/terminals，必须由盘古工具创建。
@@ -58,31 +58,64 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              id_card_i64 INTEGER NOT NULL DEFAULT 0
          );
          CREATE TABLE IF NOT EXISTS terminals (
+             -- 认定锚点（id 为第一锚点，其余验证 id 匹配性；机器产生、无人工干预）
+             id INTEGER PRIMARY KEY,                  -- 领域 Id（kind=Terminal + 建档时间低 48 位）
+             machine_guid BLOB NOT NULL DEFAULT x'',  -- 128 位 UUID 压 BLOB(16)
+             system_uuid BLOB NOT NULL DEFAULT x'',   -- 128 位 UUID 压 BLOB(16)
+             terminal_sn TEXT NOT NULL DEFAULT '',    -- 兼容机可空；辅助指纹 + 资产标记
+             cpu INTEGER NOT NULL DEFAULT 0,          -- cpu_id = ProcessorId 的 i64 位模式
+             -- 资产参数（机器采集 + 部分人工改确认，标记位见 edit_mask；不做指纹）
+             cpu_model TEXT NOT NULL DEFAULT '',      -- 近似短名，人工改后定稿（edit_mask bit2），不留完整串
+             brand_model TEXT NOT NULL DEFAULT '',    -- 品牌及型号（edit_mask bit5）
+             terminal_kind TEXT NOT NULL DEFAULT '',  -- 设备类型存储形式，展示换算笔记本/台式机
+             memory TEXT NOT NULL DEFAULT '',         -- 容量 x 条数 类型
+             gpu TEXT NOT NULL DEFAULT '',            -- 简写，无独显留空
+             disk_capacity TEXT NOT NULL DEFAULT '',  -- 圆整总量，多盘 '+' 连接
+             os_version TEXT NOT NULL DEFAULT '',     -- 非 win10/11 人工填（edit_mask bit3）
+             os_install_time INTEGER NOT NULL DEFAULT 0, -- 内部 i64 毫秒；主流软件抽、非主流人工（bit4）
+             no INTEGER NOT NULL DEFAULT 0,           -- 序号：表格流水号，人工确认（edit_mask bit0）
+             asset_no TEXT NOT NULL DEFAULT '',       -- 固定资产编号，字符（edit_mask bit1）
+             department TEXT NOT NULL DEFAULT '',     -- 部门，实时当前归属
+             owner TEXT NOT NULL DEFAULT '',          -- 设备拥有人（标签印「责任人」），存 ID 号
+             owner_suffix TEXT NOT NULL DEFAULT '',   -- 责任人后缀：（公用）/投标专用等
+             security_level TEXT NOT NULL DEFAULT '', -- 密级：互联网/内部
+             usage TEXT NOT NULL DEFAULT '',          -- 用途：办公等
+             location TEXT NOT NULL DEFAULT '',       -- 放置地点
+             usage_state TEXT NOT NULL DEFAULT '在用',-- 使用情况：在用/报废（资产状态，非设备身份状态）
+             purchase_date TEXT NOT NULL DEFAULT '',  -- 购机日期（启用日期）
+             -- 状态与审计
+             state INTEGER NOT NULL DEFAULT 0,        -- 状态位（bit0 核实异常/bit1 软件ID变化/bit2 无终端ID拦截）
+             edit_mask INTEGER NOT NULL DEFAULT 0,    -- 资产字段人工「改+确认」进度位；0=全部未确认
+             last_hello INTEGER NOT NULL DEFAULT 0,   -- 最近握手时间，内部 i64 毫秒
+             audit TEXT NOT NULL DEFAULT '[]'         -- 事件流水 JSON（append-only，IT 核实依据）
+         );
+         -- 显示器：独立资产项，与主机多对 1；id 为领域 Id（kind=Monitor），asset_no 唯一。
+         CREATE TABLE IF NOT EXISTS monitors (
              id INTEGER PRIMARY KEY,
-             -- 主锚点（认定依据，见 terminal.rs）：MachineGuid / System UUID / SN / CPU / MAC 集 / 硬盘序列号集
-             -- machine_guid / system_uuid 为 128 位 UUID，库内以 BLOB(16) 压缩存储（读写边界转换）
-             machine_guid BLOB NOT NULL DEFAULT x'',
-             system_uuid BLOB NOT NULL DEFAULT x'',
-             terminal_sn TEXT NOT NULL DEFAULT '',
-             cpu INTEGER NOT NULL DEFAULT 0,     -- ProcessorId 的 i64 位模式（压缩存储，认定仍按 16 位 hex 比较）
-             mac_set TEXT NOT NULL DEFAULT '',
-             disk_serial_set TEXT NOT NULL DEFAULT '',
-             -- 资产核对字段（变化只记审计不动作）
-             cpu_model TEXT NOT NULL DEFAULT '', -- CPU 完整型号（展示用，如 Intel(R) Core(TM) i5-4590 CPU @ 3.30GHz）
-             brand_model TEXT NOT NULL DEFAULT '',
-             terminal_kind TEXT NOT NULL DEFAULT '',
-             memory TEXT NOT NULL DEFAULT '',
-             gpu TEXT NOT NULL DEFAULT '',
-             disk_capacity TEXT NOT NULL DEFAULT '',
-             os_version TEXT NOT NULL DEFAULT '',
-             os_install_time INTEGER NOT NULL DEFAULT 0, -- DateTime 内部 i64 毫秒
-             -- 软件辅助项（显示器读取不稳定，仅设备统计参考，永不参与认定）
-             monitors TEXT NOT NULL DEFAULT '',
-             status TEXT NOT NULL DEFAULT 'pending',  -- builtin / pending / confirmed
-             review INTEGER NOT NULL DEFAULT 0,       -- 1 = 同机待核实（重装/锚点变化），权限不衰减
-             first_seen INTEGER NOT NULL DEFAULT 0,   -- DateTime 内部 i64 毫秒
-             last_hello INTEGER NOT NULL DEFAULT 0,   -- DateTime 内部 i64 毫秒
-             audit TEXT NOT NULL DEFAULT '[]'         -- JSON 数组：差异与事件记录（IT 核实依据）
+             asset_no TEXT NOT NULL DEFAULT '',       -- 固定资产编号（含 /N），唯一
+             brand_model TEXT NOT NULL DEFAULT '',    -- 品牌及型号
+             department TEXT NOT NULL DEFAULT '',
+             owner TEXT NOT NULL DEFAULT '',          -- 设备拥有人（存 ID 号）
+             owner_suffix TEXT NOT NULL DEFAULT '',   -- 后缀：（公用）/投标专用
+             location TEXT NOT NULL DEFAULT '',       -- 管理字段，不上标签
+             usage TEXT NOT NULL DEFAULT '',          -- 使用情况，默认「在用」
+             purchase_date TEXT NOT NULL DEFAULT ''   -- 购机日期
+         );
+         -- MAC 地址：与主机多对 1；id 为领域 Id（kind=Mac）。
+         CREATE TABLE IF NOT EXISTS terminal_macs (
+             id INTEGER PRIMARY KEY,
+             terminal_id INTEGER NOT NULL,            -- 外键 → terminals.id
+             mac TEXT NOT NULL DEFAULT '',            -- 规范化大写 AA-BB-CC-DD-EE-FF
+             net_type INTEGER NOT NULL DEFAULT 0,     -- 枚举：0=有线（默认），1=无线；蓝牙不采
+             seq INTEGER NOT NULL DEFAULT 0           -- 同主机内顺序，仅排序不显示
+         );
+         -- 硬盘序列号：与主机多对 1；id 为领域 Id（kind=Disk）。
+         CREATE TABLE IF NOT EXISTS terminal_disks (
+             id INTEGER PRIMARY KEY,
+             terminal_id INTEGER NOT NULL,            -- 外键 → terminals.id
+             serial TEXT NOT NULL DEFAULT '',         -- 硬盘序列号，横杠式/下划线式存原文
+             capacity TEXT NOT NULL DEFAULT '',       -- 单盘容量显示值（数值规正，如 1TB / 256GB SSD）
+             seq INTEGER NOT NULL DEFAULT 0           -- 同主机内顺序，仅排序不显示
          );
          -- 运行日志：盘古建库时写第一条建库审计，服务端后续日志接着写同一张表。
          -- id 为领域 Id（高 14 位日志类型 kind + 低 48 位内部时间毫秒，无独立 ts 列）。
@@ -95,7 +128,10 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              detail TEXT NOT NULL DEFAULT ''
          );
          CREATE INDEX IF NOT EXISTS idx_app_log_id ON app_log(id);
-         CREATE INDEX IF NOT EXISTS idx_terminals_guid ON terminals(machine_guid) WHERE length(machine_guid)=16;";
+         CREATE INDEX IF NOT EXISTS idx_terminals_guid ON terminals(machine_guid) WHERE length(machine_guid)=16;
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_monitors_asset_no ON monitors(asset_no) WHERE asset_no<>'';
+         CREATE INDEX IF NOT EXISTS idx_terminal_macs_tid ON terminal_macs(terminal_id);
+         CREATE INDEX IF NOT EXISTS idx_terminal_disks_tid ON terminal_disks(terminal_id);";
 
 /// 会话库表结构：groups/relations（会话与成员）+ messages/offline_queue（消息与离线补发）。
 /// 建在 ATTACH 的 `msg` 库；索引名带 `msg.` 限定，表名用未限定名由 SQLite 路由。
@@ -175,12 +211,101 @@ fn count_table(conn: &Connection, schema: &str, table: &str) -> Result<i64> {
     Ok(conn.query_row(&sql, params![table], |r| r.get(0))?)
 }
 
+// ============================================================
+// 独立表读写：MAC / 硬盘序列号（终端辅助指纹，多对 1）
+// 主表已不含 mac_set / disk_serial_set 列，认定时的集合由这两个函数拼回。
+// 逗号串顺序即 seq（规范化后的稳定顺序），保证读写往返一致。
+// ============================================================
+
+/// 读某终端的 MAC 列表，拼成规范化逗号串（供 `Anchors` 比对）。
+pub fn load_terminal_macs(conn: &Connection, tid: i64) -> Result<String> {
+    let mut stmt = conn.prepare(
+        "SELECT mac FROM terminal_macs WHERE terminal_id=?1 ORDER BY seq, id",
+    )?;
+    let rows = stmt
+        .query_map(params![tid], |r| r.get::<_, String>(0))?
+        .collect::<std::result::Result<Vec<String>, _>>()?;
+    Ok(rows.join(","))
+}
+
+/// 读某终端的硬盘序列号列表，拼成规范化逗号串。
+pub fn load_terminal_disks(conn: &Connection, tid: i64) -> Result<String> {
+    let mut stmt = conn.prepare(
+        "SELECT serial FROM terminal_disks WHERE terminal_id=?1 ORDER BY seq, id",
+    )?;
+    let rows = stmt
+        .query_map(params![tid], |r| r.get::<_, String>(0))?
+        .collect::<std::result::Result<Vec<String>, _>>()?;
+    Ok(rows.join(","))
+}
+
+/// 覆盖写某终端的 MAC 列表：先删旧行，再按逗号串顺序插入（net_type 默认 0 有线）。
+/// `next_id` 为领域 id 分配器（调用方用 `ids.next_id(IdKind::Mac)`，返回已编码的 raw i64）。
+pub fn replace_terminal_macs<F>(
+    conn: &Connection,
+    tid: i64,
+    mac_csv: &str,
+    mut next_id: F,
+) -> Result<()>
+where
+    F: FnMut() -> i64,
+{
+    conn.execute("DELETE FROM terminal_macs WHERE terminal_id=?1", params![tid])?;
+    let items: Vec<&str> = mac_csv
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if items.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare(
+        "INSERT INTO terminal_macs (id, terminal_id, mac, net_type, seq) \
+         VALUES (?1, ?2, ?3, 0, ?4)",
+    )?;
+    for (seq, mac) in items.iter().enumerate() {
+        stmt.execute(params![next_id(), tid, mac, seq as i64])?;
+    }
+    Ok(())
+}
+
+/// 覆盖写某终端的硬盘序列号列表（先删后插，seq 为逗号串顺序）。
+/// `next_id` 为领域 id 分配器（调用方用 `ids.next_id(IdKind::Disk)`）。
+pub fn replace_terminal_disks<F>(
+    conn: &Connection,
+    tid: i64,
+    disk_csv: &str,
+    mut next_id: F,
+) -> Result<()>
+where
+    F: FnMut() -> i64,
+{
+    conn.execute("DELETE FROM terminal_disks WHERE terminal_id=?1", params![tid])?;
+    let items: Vec<&str> = disk_csv
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if items.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare(
+        "INSERT INTO terminal_disks (id, terminal_id, serial, seq) \
+         VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for (seq, serial) in items.iter().enumerate() {
+        stmt.execute(params![next_id(), tid, serial, seq as i64])?;
+    }
+    Ok(())
+}
+
 /// 服务端开库前的结构校验：身份库必须恰好是盘古建出的当前形态。
 /// 不做任何 ALTER/DROP；发现旧结构直接报错，让用户用盘古重建。
 fn verify_identity(conn: &Connection) -> Result<()> {
     // app_log 也在身份库（v3.7 从资源库归位），与其余身份表一同校验。
     for table in [
         "users", "id_cards", "terminals", "departments", "department_members", APP_LOG_TABLE,
+        "monitors", "terminal_macs", "terminal_disks",
     ] {
         if count_table(conn, "main", table)? == 0 {
             bail!("身份库缺少必需表 {table}；请先用盘古工具建库");
@@ -288,10 +413,10 @@ pub fn create_db_at(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connectio
     }
 
     // 兜底设备 Terminal:0：浏览器与未确认设备共用，不采指纹（用户 2026-11-28 定调）。
+    // builtin 身份改由 id 识别（不再写 status）；建档时间编码在 id 低 48 位。
     conn.execute(
-        "INSERT OR IGNORE INTO terminals (id, machine_guid, status, first_seen) \
-         VALUES (?1, x'', 'builtin', ?2)",
-        params![crate::terminal::TERMINAL_FALLBACK_ID, datetime_i64()],
+        "INSERT OR IGNORE INTO terminals (id, machine_guid) VALUES (?1, x'')",
+        params![crate::terminal::TERMINAL_FALLBACK_ID],
     )?;
 
     verify_identity(&conn)?;

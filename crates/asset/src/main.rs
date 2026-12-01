@@ -41,7 +41,7 @@ const COLUMNS: [(&str, u16); 23] = [
     ("security_level", 10),
     ("usage", 15),
     ("location", 20),
-    ("status", 15),
+    ("usage_state", 15),
     ("purchase_date", 25),
     ("terminal_sn", 25),
     ("software_id", 40),
