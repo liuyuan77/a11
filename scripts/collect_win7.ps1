@@ -17,9 +17,14 @@ $c  = Get-CimInstance Win32_Processor | Select-Object -First 1
 $cs = Get-CimInstance Win32_ComputerSystem
 
 # ---- MAC：Win7 没有 Get-NetAdapter，改用 Win32_NetworkAdapter ----
-$macs = (Get-CimInstance Win32_NetworkAdapter |
-         Where-Object { $_.NetEnabled -eq $true -and $_.MACAddress } |
-         ForEach-Object { $_.MACAddress.Trim() }) -join ','
+# 无线项加“无线”前缀上报，入库时剥离并写 net_type=1；蓝牙不采。
+$macItems = @(Get-CimInstance Win32_NetworkAdapter |
+  Where-Object { $_.NetEnabled -eq $true -and $_.MACAddress } |
+  ForEach-Object {
+    $prefix = if ($_.Name -match 'Wireless|Wi-Fi|无线' -or $_.InterfaceType -eq 9) { '无线' } else { '' }
+    "$prefix$($_.MACAddress.Trim())"
+  })
+$macs = ($macItems -join ',')
 
 # ---- 磁盘：Win7 没有 Get-PhysicalDisk，改用 Win32_DiskDrive ----
 # capacity 按盘输出并与 disks 按位置对齐；型号含 SSD/Solid State 判固态，其余默认机械。

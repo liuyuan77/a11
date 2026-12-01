@@ -493,9 +493,9 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             guid_cols: &[],
         },
         "terminal_macs" => IdentityTable {
-            label: "终端 MAC（多对 1；0=有线 1=无线）",
-            headers: &["id", "terminal_id", "mac", "net_type", "seq"],
-            sql: "SELECT id, terminal_id, mac, net_type, seq FROM terminal_macs ORDER BY terminal_id, seq",
+            label: "终端 MAC（多对 1；0=有线 1=无线；按 id 排序）",
+            headers: &["id", "terminal_id", "mac", "net_type"],
+            sql: "SELECT id, terminal_id, mac, net_type FROM terminal_macs ORDER BY id",
             decode_card_col: None,
             time_cols: &[],
             id_time_cols: &[0],
@@ -560,7 +560,7 @@ const EXPECTED_IDENTITY_SCHEMA: &[(&str, &[&str])] = &[
         "id", "asset_no", "brand_model", "department", "owner", "owner_suffix",
         "location", "usage", "purchase_date",
     ]),
-    ("terminal_macs", &["id", "terminal_id", "mac", "net_type", "seq"]),
+    ("terminal_macs", &["id", "terminal_id", "mac", "net_type"]),
     (
         "terminal_disks",
         &["id", "terminal_id", "serial", "capacity", "disk_type"],

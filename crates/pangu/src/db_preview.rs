@@ -72,10 +72,10 @@ const TABLE_SPECS: &[TableSpec] = &[
     },
     TableSpec {
         name: "terminal_macs",
-        label: "终端 MAC（多对 1；0=有线 1=无线）",
-        headers: &["id", "terminal_id", "mac", "net_type", "seq"],
-        sql: "SELECT id, terminal_id, mac, net_type, seq \
-              FROM terminal_macs ORDER BY terminal_id, seq LIMIT 200",
+        label: "终端 MAC（多对 1；0=有线 1=无线；按 id 排序）",
+        headers: &["id", "terminal_id", "mac", "net_type"],
+        sql: "SELECT id, terminal_id, mac, net_type \
+              FROM terminal_macs ORDER BY id LIMIT 200",
     },
     TableSpec {
         name: "terminal_disks",

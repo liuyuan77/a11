@@ -223,7 +223,11 @@ $p = Get-CimInstance Win32_ComputerSystemProduct
 $b = Get-CimInstance Win32_BIOS
 $c = Get-CimInstance Win32_Processor | Select-Object -First 1
 $cs = Get-CimInstance Win32_ComputerSystem
-$macs = (Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | ForEach-Object { $_.MacAddress }) -join ','
+$macItems = @(Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.MacAddress } | ForEach-Object {
+  $prefix = if ($_.InterfaceType -match 'Wireless|Wi-Fi') { '无线' } else { '' }
+  "$prefix$($_.MacAddress.Trim())"
+})
+$macs = ($macItems -join ',')
 $diskLines = @(Get-PhysicalDisk | Sort-Object DeviceId | ForEach-Object {
   $serial = if ($_.SerialNumber) { $_.SerialNumber.Trim() } else { '' }
   $cap = if ($_.Size) { '{0}GB' -f [math]::Round($_.Size / 1GB) } else { '' }
@@ -466,7 +470,7 @@ pub fn seed_local_terminal_with(
         };
         // 锚点变化时同步覆盖独立指纹表；无变化则保留原样（不覆盖旧锚点）。
         if !changes.is_empty() {
-            a11::db::replace_terminal_macs(conn, tid, &a.mac_set, || {
+            a11::db::replace_terminal_macs(conn, tid, &d.mac_set, || {
                 ids.next_id(IdKind::Mac).as_i64()
             })?;
             a11::db::replace_terminal_disks(
@@ -534,7 +538,7 @@ pub fn seed_local_terminal_with(
             new_state = a11::terminal::state_mark_soft_id_changed(new_state);
         }
         // 重装更新全部锚点：独立表覆盖写。
-        a11::db::replace_terminal_macs(conn, tid, &a.mac_set, || {
+        a11::db::replace_terminal_macs(conn, tid, &d.mac_set, || {
             ids.next_id(IdKind::Mac).as_i64()
         })?;
         a11::db::replace_terminal_disks(
@@ -585,7 +589,7 @@ pub fn seed_local_terminal_with(
         ],
     )?;
     // 独立指纹表：新设备写入 mac/disk。
-    a11::db::replace_terminal_macs(conn, id, &a.mac_set, || ids.next_id(IdKind::Mac).as_i64())?;
+    a11::db::replace_terminal_macs(conn, id, &d.mac_set, || ids.next_id(IdKind::Mac).as_i64())?;
     a11::db::replace_terminal_disks(
         conn, id, &a.disk_serial_set, &d.disk_capacity,
         || ids.next_id(IdKind::Disk).as_i64(),
@@ -738,7 +742,7 @@ mod tests {
              security_level TEXT, usage TEXT, location TEXT, usage_state TEXT, purchase_date TEXT, \
              state INTEGER, edit_mask INTEGER, last_hello INTEGER, audit TEXT);\
              CREATE TABLE terminal_macs (\
-             id INTEGER PRIMARY KEY, terminal_id INTEGER, mac TEXT, net_type INTEGER, seq INTEGER);\
+             id INTEGER PRIMARY KEY, terminal_id INTEGER, mac TEXT, net_type INTEGER);\
              CREATE TABLE terminal_disks (\
              id INTEGER PRIMARY KEY, terminal_id INTEGER, serial TEXT, capacity TEXT, disk_type INTEGER);",
         )
@@ -947,14 +951,22 @@ mod tests {
             "sn-1",
             "0000000000000001",
         );
-        d.mac_set = "AA-BB-CC-DD-EE-FF,11-22-33-44-55-66".into();
+        d.mac_set = "无线11-22-33-44-55-66,AA-BB-CC-DD-EE-FF".into();
         d.disk_serial_set = "DSK1,DSK2".into();
         seed_local_terminal_with(&c, &mut ids, "test", &d).unwrap();
         let tid: i64 = c.query_row("SELECT id FROM terminals", [], |r| r.get(0)).unwrap();
-        // 独立表按规范化顺序存两行 MAC、两行硬盘。
+        // 独立表按先有线后无线存两行 MAC、两行硬盘；无线前缀入库时剥离。
         let macs = a11::db::load_terminal_macs(&c, tid).unwrap();
         let disks = a11::db::load_terminal_disks(&c, tid).unwrap();
-        assert_eq!(macs, "11-22-33-44-55-66,AA-BB-CC-DD-EE-FF");
+        assert_eq!(macs, "AA-BB-CC-DD-EE-FF,11-22-33-44-55-66");
+        let net_types: Vec<i64> = c
+            .prepare("SELECT net_type FROM terminal_macs WHERE terminal_id=?1 ORDER BY id")
+            .unwrap()
+            .query_map([tid], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(net_types, [0, 1]);
         assert_eq!(disks, "DSK1,DSK2");
         let (nm, nd): (i64, i64) = c
             .query_row(

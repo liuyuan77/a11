@@ -64,13 +64,15 @@ pub(crate) fn terminal_hello(
         return Err(anyhow!("terminal_hello 收到非设备指纹消息"));
     };
 
+    // 原始 MAC 串保留无线前缀（用于 net_type 判定与排序），指纹规范化会剥离前缀。
+    let mac_csv = macs.join(",");
     // 规范化指纹
     let fp = Anchors::new(
         machine_guid,
         system_uuid,
         terminal_sn,
         cpu,
-        &macs.join(","),
+        &mac_csv,
         &disk_serials.join(","),
     );
     // 核对字段：显示器（monitors）已拆独立表、需人工资产编号，采集上报的型号只作参考不入库。
@@ -139,7 +141,7 @@ pub(crate) fn terminal_hello(
         };
         // 锚点变化时同步覆盖独立指纹表；无变化则保留旧锚点（等 IT 实地核实）。
         if !changes.is_empty() {
-            a11::db::replace_terminal_macs(&db, tid, &fp.mac_set, || {
+            a11::db::replace_terminal_macs(&db, tid, &mac_csv, || {
                 to_raw_id(&state.new_id(a11::model::IdKind::Mac)).unwrap_or(0)
             })?;
             a11::db::replace_terminal_disks(
@@ -250,7 +252,7 @@ pub(crate) fn terminal_hello(
                      "disk_serial_set": fp.disk_serial_set }
         });
         // 重装更新全部锚点：独立表覆盖写。
-        a11::db::replace_terminal_macs(&db, tid, &fp.mac_set, || {
+        a11::db::replace_terminal_macs(&db, tid, &mac_csv, || {
             to_raw_id(&state.new_id(a11::model::IdKind::Mac)).unwrap_or(0)
         })?;
         a11::db::replace_terminal_disks(
@@ -302,7 +304,7 @@ pub(crate) fn terminal_hello(
             serde_json::json!([{ "type": "new_terminal", "at": now_str }]).to_string(),
         ],
     )?;
-    a11::db::replace_terminal_macs(&db, tid_raw, &fp.mac_set, || {
+    a11::db::replace_terminal_macs(&db, tid_raw, &mac_csv, || {
         to_raw_id(&state.new_id(a11::model::IdKind::Mac)).unwrap_or(0)
     })?;
     a11::db::replace_terminal_disks(

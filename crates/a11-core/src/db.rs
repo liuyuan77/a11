@@ -102,8 +102,7 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              id INTEGER PRIMARY KEY,
              terminal_id INTEGER NOT NULL,            -- 外键 → terminals.id
              mac TEXT NOT NULL DEFAULT '',            -- 规范化大写 AA-BB-CC-DD-EE-FF
-             net_type INTEGER NOT NULL DEFAULT 0,     -- 枚举：0=有线（默认），1=无线；蓝牙不采
-             seq INTEGER NOT NULL DEFAULT 0           -- 同主机内顺序，仅排序不显示
+            net_type INTEGER NOT NULL DEFAULT 0      -- 枚举：0=有线（默认），1=无线；蓝牙不采
          );
          -- 硬盘序列号：与主机多对 1；id 为领域 Id（kind=Disk）。
          CREATE TABLE IF NOT EXISTS terminal_disks (
@@ -209,13 +208,14 @@ fn count_table(conn: &Connection, schema: &str, table: &str) -> Result<i64> {
 // ============================================================
 // 独立表读写：MAC / 硬盘序列号（终端辅助指纹，多对 1）
 // 主表已不含 mac_set / disk_serial_set 列，认定时的集合由这两个函数拼回。
-// MAC 按 seq 排序；硬盘已取消 seq，按 id 先后即录入顺序，保证读写往返一致。
+// MAC 与硬盘均已取消 seq：按 id 先后即录入顺序，保证读写往返一致；
+// MAC 先有线后无线，硬盘先固态后机械。
 // ============================================================
 
 /// 读某终端的 MAC 列表，拼成规范化逗号串（供 `Anchors` 比对）。
 pub fn load_terminal_macs(conn: &Connection, tid: i64) -> Result<String> {
     let mut stmt = conn.prepare(
-        "SELECT mac FROM terminal_macs WHERE terminal_id=?1 ORDER BY seq, id",
+        "SELECT mac FROM terminal_macs WHERE terminal_id=?1 ORDER BY id",
     )?;
     let rows = stmt
         .query_map(params![tid], |r| r.get::<_, String>(0))?
@@ -234,7 +234,26 @@ pub fn load_terminal_disks(conn: &Connection, tid: i64) -> Result<String> {
     Ok(rows.join(","))
 }
 
-/// 覆盖写某终端的 MAC 列表：先删旧行，再按逗号串顺序插入（net_type 默认 0 有线）。
+/// 识别 MAC 上报文本里的无线前缀，返回 (net_type, 去掉前缀的 MAC 文本)。
+/// `wifi`/`wireless` 含十六进制字符 `f`/`e`，必须先剥前缀再交给 normalize_macs，
+/// 否则会被误当成 MAC 的一部分导致 12 位校验失败。
+fn mac_net_type_and_text(text: &str) -> (i64, &str) {
+    let t = text.trim();
+    if let Some(rest) = t.strip_prefix("无线") {
+        return (1, rest.trim());
+    }
+    let lower = t.to_ascii_lowercase();
+    if lower.starts_with("wireless") {
+        return (1, t[8..].trim());
+    }
+    if lower.starts_with("wifi") {
+        return (1, t[4..].trim());
+    }
+    (0, t)
+}
+
+/// 覆盖写某终端的 MAC 列表：先删旧行，按先有线后无线排序后分配 id。
+/// 上报串里无线项可带 `无线` 前缀；入库剥前缀只存纯 MAC，并以 `net_type=1` 标记。
 /// `next_id` 为领域 id 分配器（调用方用 `ids.next_id(IdKind::Mac)`，返回已编码的 raw i64）。
 pub fn replace_terminal_macs<F>(
     conn: &Connection,
@@ -246,20 +265,31 @@ where
     F: FnMut() -> i64,
 {
     conn.execute("DELETE FROM terminal_macs WHERE terminal_id=?1", params![tid])?;
-    let items: Vec<&str> = mac_csv
+    let mut rows: Vec<(String, i64, usize)> = mac_csv
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .enumerate()
+        .filter_map(|(order, text)| {
+            let (net_type, clean) = mac_net_type_and_text(text);
+            let mac = crate::terminal::normalize_macs(&[clean.to_string()]);
+            if mac.is_empty() {
+                None
+            } else {
+                Some((mac, net_type, order))
+            }
+        })
         .collect();
-    if items.is_empty() {
+    if rows.is_empty() {
         return Ok(());
     }
+    rows.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)));
     let mut stmt = conn.prepare(
-        "INSERT INTO terminal_macs (id, terminal_id, mac, net_type, seq) \
-         VALUES (?1, ?2, ?3, 0, ?4)",
+        "INSERT INTO terminal_macs (id, terminal_id, mac, net_type) \
+         VALUES (?1, ?2, ?3, ?4)",
     )?;
-    for (seq, mac) in items.iter().enumerate() {
-        stmt.execute(params![next_id(), tid, mac, seq as i64])?;
+    for (mac, net_type, _) in rows {
+        stmt.execute(params![next_id(), tid, mac, net_type])?;
     }
     Ok(())
 }
@@ -389,6 +419,7 @@ fn verify_identity(conn: &Connection) -> Result<()> {
     for (table, need) in [
         ("departments", vec!["id", "name", "parent_id"]),
         ("department_members", vec!["user_id", "dept_id"]),
+        ("terminal_macs", vec!["id", "terminal_id", "mac", "net_type"]),
         (
             "terminal_disks",
             vec!["id", "terminal_id", "serial", "capacity", "disk_type"],
@@ -690,6 +721,60 @@ mod tests {
         assert_eq!(group_digits("12345678"), "1234 5678");
         assert_eq!(group_digits("1234"), "1234");
         assert_eq!(group_digits("0"), "0");
+    }
+
+    #[test]
+    fn terminal_macs_wired_first_and_wireless_prefix_stripped() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&identity_schema()).unwrap();
+        let tid = 41i64;
+
+        // 上报顺序：无线、有线、WiFi；录入应按有线 → 无线（原顺序）→ WiFi。
+        let mut next = 2000;
+        replace_terminal_macs(
+            &conn,
+            tid,
+            "无线11-22-33-44-55-66,AA-BB-CC-DD-EE-FF,wifi 66-77-88-99-AA-BB",
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        )
+        .unwrap();
+
+        let rows: Vec<(String, i64)> = conn
+            .prepare(
+                "SELECT mac, net_type FROM terminal_macs \
+                 WHERE terminal_id=?1 ORDER BY id",
+            )
+            .unwrap()
+            .query_map(params![tid], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?)))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, rusqlite::Error>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                ("AA-BB-CC-DD-EE-FF".to_string(), 0),
+                ("11-22-33-44-55-66".to_string(), 1),
+                ("66-77-88-99-AA-BB".to_string(), 1),
+            ]
+        );
+        assert_eq!(
+            load_terminal_macs(&conn, tid).unwrap(),
+            "AA-BB-CC-DD-EE-FF,11-22-33-44-55-66,66-77-88-99-AA-BB"
+        );
+
+        let cols: Vec<String> = conn
+            .prepare("PRAGMA table_info(terminal_macs)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, rusqlite::Error>>()
+            .unwrap();
+        assert!(cols.contains(&"net_type".to_string()));
+        assert!(!cols.contains(&"seq".to_string()));
     }
 
     #[test]
