@@ -224,14 +224,19 @@ $b = Get-CimInstance Win32_BIOS
 $c = Get-CimInstance Win32_Processor | Select-Object -First 1
 $cs = Get-CimInstance Win32_ComputerSystem
 $macs = (Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | ForEach-Object { $_.MacAddress }) -join ','
-$disks = (Get-PhysicalDisk | ForEach-Object { $_.SerialNumber }) -join ','
+$diskLines = @(Get-PhysicalDisk | Sort-Object DeviceId | ForEach-Object {
+  $serial = if ($_.SerialNumber) { $_.SerialNumber.Trim() } else { '' }
+  $cap = if ($_.Size) { '{0}GB' -f [math]::Round($_.Size / 1GB) } else { '' }
+  if ($_.MediaType -eq 'SSD') { $cap = "$cap SSD" }
+  [pscustomobject]@{ Serial = $serial; Cap = $cap }
+})
+$disks = (($diskLines | ForEach-Object { $_.Serial } | Where-Object { $_ }) -join ',')
 $gpu = (Get-CimInstance Win32_VideoController | Select-Object -First 1).Name
 $os = Get-CimInstance Win32_OperatingSystem
 $mons = (Get-CimInstance Win32_DesktopMonitor | ForEach-Object { $_.Name }) -join ','
 $chassis = @((Get-CimInstance Win32_SystemEnclosure | Select-Object -First 1).ChassisTypes)[0]
 $mem = if ($cs.TotalPhysicalMemory) { '{0}GB' -f [math]::Round($cs.TotalPhysicalMemory / 1GB) } else { '' }
-$capSum = (Get-PhysicalDisk | Measure-Object -Property Size -Sum).Sum
-$cap = if ($capSum) { '{0}GB' -f [math]::Round($capSum / 1GB) } else { '' }
+$cap = (($diskLines | Where-Object { $_.Serial } | ForEach-Object { $_.Cap }) -join ' + ')
 Write-Output "machine_guid=$g"
 Write-Output "system_uuid=$($p.UUID)"
 Write-Output "terminal_sn=$($b.SerialNumber)"
@@ -464,9 +469,10 @@ pub fn seed_local_terminal_with(
             a11::db::replace_terminal_macs(conn, tid, &a.mac_set, || {
                 ids.next_id(IdKind::Mac).as_i64()
             })?;
-            a11::db::replace_terminal_disks(conn, tid, &a.disk_serial_set, || {
-                ids.next_id(IdKind::Disk).as_i64()
-            })?;
+            a11::db::replace_terminal_disks(
+                conn, tid, &a.disk_serial_set, &d.disk_capacity,
+                || ids.next_id(IdKind::Disk).as_i64(),
+            )?;
         }
         conn.execute(
             "UPDATE terminals SET cpu_model=?1, brand_model=?2, terminal_kind=?3, memory=?4, gpu=?5, \
@@ -531,9 +537,10 @@ pub fn seed_local_terminal_with(
         a11::db::replace_terminal_macs(conn, tid, &a.mac_set, || {
             ids.next_id(IdKind::Mac).as_i64()
         })?;
-        a11::db::replace_terminal_disks(conn, tid, &a.disk_serial_set, || {
-            ids.next_id(IdKind::Disk).as_i64()
-        })?;
+        a11::db::replace_terminal_disks(
+            conn, tid, &a.disk_serial_set, &d.disk_capacity,
+            || ids.next_id(IdKind::Disk).as_i64(),
+        )?;
         conn.execute(
             "UPDATE terminals SET machine_guid=?1, system_uuid=?2, terminal_sn=?3, cpu=?4, \
              cpu_model=?5, brand_model=?6, terminal_kind=?7, memory=?8, \
@@ -579,7 +586,10 @@ pub fn seed_local_terminal_with(
     )?;
     // 独立指纹表：新设备写入 mac/disk。
     a11::db::replace_terminal_macs(conn, id, &a.mac_set, || ids.next_id(IdKind::Mac).as_i64())?;
-    a11::db::replace_terminal_disks(conn, id, &a.disk_serial_set, || ids.next_id(IdKind::Disk).as_i64())?;
+    a11::db::replace_terminal_disks(
+        conn, id, &a.disk_serial_set, &d.disk_capacity,
+        || ids.next_id(IdKind::Disk).as_i64(),
+    )?;
     Ok(Some(format!("本机设备已补录（confirmed，来源={by}）：{}", a.machine_guid)))
 }
 
@@ -730,7 +740,7 @@ mod tests {
              CREATE TABLE terminal_macs (\
              id INTEGER PRIMARY KEY, terminal_id INTEGER, mac TEXT, net_type INTEGER, seq INTEGER);\
              CREATE TABLE terminal_disks (\
-             id INTEGER PRIMARY KEY, terminal_id INTEGER, serial TEXT, capacity TEXT, seq INTEGER);",
+             id INTEGER PRIMARY KEY, terminal_id INTEGER, serial TEXT, capacity TEXT, disk_type INTEGER);",
         )
         .unwrap();
         c

@@ -206,7 +206,8 @@ pub enum IdKind {
 
     /// 硬盘序列号（终端辅助指纹，与主机多对 1）
     ///
-    /// `terminal_disks.id`：高 14 位 kind + 低 48 位建档时间；`capacity` 存规正后的显示值。
+    /// `terminal_disks.id`：高 14 位 kind + 低 48 位建档时间；`capacity` 存规正后的显示值，
+    /// `disk_type` 0=机械（默认）/1=固态；id 先后即固态优先、容量降序的录入顺序。
     Disk = 0x000A,
 
     /// 组

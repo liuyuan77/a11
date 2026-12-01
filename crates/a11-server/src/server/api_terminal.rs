@@ -142,9 +142,10 @@ pub(crate) fn terminal_hello(
             a11::db::replace_terminal_macs(&db, tid, &fp.mac_set, || {
                 to_raw_id(&state.new_id(a11::model::IdKind::Mac)).unwrap_or(0)
             })?;
-            a11::db::replace_terminal_disks(&db, tid, &fp.disk_serial_set, || {
-                to_raw_id(&state.new_id(a11::model::IdKind::Disk)).unwrap_or(0)
-            })?;
+            a11::db::replace_terminal_disks(
+                &db, tid, &fp.disk_serial_set, &disk_capacity,
+                || to_raw_id(&state.new_id(a11::model::IdKind::Disk)).unwrap_or(0),
+            )?;
         }
         db.execute(
             "UPDATE terminals SET cpu_model=?1, brand_model=?2, terminal_kind=?3, memory=?4, gpu=?5, \
@@ -252,9 +253,10 @@ pub(crate) fn terminal_hello(
         a11::db::replace_terminal_macs(&db, tid, &fp.mac_set, || {
             to_raw_id(&state.new_id(a11::model::IdKind::Mac)).unwrap_or(0)
         })?;
-        a11::db::replace_terminal_disks(&db, tid, &fp.disk_serial_set, || {
-            to_raw_id(&state.new_id(a11::model::IdKind::Disk)).unwrap_or(0)
-        })?;
+        a11::db::replace_terminal_disks(
+            &db, tid, &fp.disk_serial_set, &disk_capacity,
+            || to_raw_id(&state.new_id(a11::model::IdKind::Disk)).unwrap_or(0),
+        )?;
         db.execute(
             "UPDATE terminals SET machine_guid=?1, system_uuid=?2, terminal_sn=?3, cpu=?4, \
              cpu_model=?5, brand_model=?6, terminal_kind=?7, memory=?8, \
@@ -303,9 +305,10 @@ pub(crate) fn terminal_hello(
     a11::db::replace_terminal_macs(&db, tid_raw, &fp.mac_set, || {
         to_raw_id(&state.new_id(a11::model::IdKind::Mac)).unwrap_or(0)
     })?;
-    a11::db::replace_terminal_disks(&db, tid_raw, &fp.disk_serial_set, || {
-        to_raw_id(&state.new_id(a11::model::IdKind::Disk)).unwrap_or(0)
-    })?;
+    a11::db::replace_terminal_disks(
+        &db, tid_raw, &fp.disk_serial_set, &disk_capacity,
+        || to_raw_id(&state.new_id(a11::model::IdKind::Disk)).unwrap_or(0),
+    )?;
     state.audit(
         "terminal_new",
         peer_ip,

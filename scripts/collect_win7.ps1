@@ -22,9 +22,16 @@ $macs = (Get-CimInstance Win32_NetworkAdapter |
          ForEach-Object { $_.MACAddress.Trim() }) -join ','
 
 # ---- 磁盘：Win7 没有 Get-PhysicalDisk，改用 Win32_DiskDrive ----
-$dd     = Get-CimInstance Win32_DiskDrive
-$disks  = ($dd | ForEach-Object { $_.SerialNumber.Trim() } | Where-Object { $_ }) -join ','
-$capSum = ($dd | Measure-Object -Property Size -Sum).Sum
+# capacity 按盘输出并与 disks 按位置对齐；型号含 SSD/Solid State 判固态，其余默认机械。
+$dd = @(Get-CimInstance Win32_DiskDrive | Sort-Object DeviceID)
+$diskLines = @($dd | ForEach-Object {
+  $serial = if ($_.SerialNumber) { $_.SerialNumber.Trim() } else { '' }
+  $cap = if ($_.Size) { '{0}GB' -f [math]::Round($_.Size / 1GB) } else { '' }
+  if ($_.Model -match 'SSD|Solid State') { $cap = "$cap SSD" }
+  [pscustomobject]@{ Serial = $serial; Cap = $cap }
+})
+$disks = (($diskLines | ForEach-Object { $_.Serial } | Where-Object { $_ }) -join ',')
+$cap = (($diskLines | Where-Object { $_.Serial } | ForEach-Object { $_.Cap }) -join ' + ')
 
 $gpu  = (Get-CimInstance Win32_VideoController | Select-Object -First 1).Name
 $os   = Get-CimInstance Win32_OperatingSystem
@@ -32,7 +39,6 @@ $mons = (Get-CimInstance Win32_DesktopMonitor | ForEach-Object { $_.Name }) -joi
 $chassis = @((Get-CimInstance Win32_SystemEnclosure | Select-Object -First 1).ChassisTypes)[0]
 
 $mem = if ($cs.TotalPhysicalMemory) { '{0}GB' -f [math]::Round($cs.TotalPhysicalMemory / 1GB) } else { '' }
-$cap = if ($capSum) { '{0}GB' -f [math]::Round($capSum / 1GB) } else { '' }
 
 # ---- 设备形态：与 Rust kind_from_chassis 一致，只输出笔记本/台式机 ----
 $kind = ''

@@ -504,9 +504,9 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             guid_cols: &[],
         },
         "terminal_disks" => IdentityTable {
-            label: "终端硬盘序列号（多对 1；横杠/下划线两种格式）",
-            headers: &["id", "terminal_id", "serial", "capacity", "seq"],
-            sql: "SELECT id, terminal_id, serial, capacity, seq FROM terminal_disks ORDER BY terminal_id, seq",
+            label: "终端硬盘（多对 1；0=机械 1=固态；按 id 排序）",
+            headers: &["id", "terminal_id", "serial", "capacity", "disk_type"],
+            sql: "SELECT id, terminal_id, serial, capacity, disk_type FROM terminal_disks ORDER BY id",
             decode_card_col: None,
             time_cols: &[],
             id_time_cols: &[0],
@@ -561,7 +561,10 @@ const EXPECTED_IDENTITY_SCHEMA: &[(&str, &[&str])] = &[
         "location", "usage", "purchase_date",
     ]),
     ("terminal_macs", &["id", "terminal_id", "mac", "net_type", "seq"]),
-    ("terminal_disks", &["id", "terminal_id", "serial", "capacity", "seq"]),
+    (
+        "terminal_disks",
+        &["id", "terminal_id", "serial", "capacity", "disk_type"],
+    ),
 ];
 
 /// 已废弃列：服务端开库时会拒绝它们，页面也标红便于核对。

@@ -79,10 +79,10 @@ const TABLE_SPECS: &[TableSpec] = &[
     },
     TableSpec {
         name: "terminal_disks",
-        label: "终端硬盘序列号（多对 1；横杠/下划线两种格式）",
-        headers: &["id", "terminal_id", "serial", "capacity", "seq"],
-        sql: "SELECT id, terminal_id, serial, capacity, seq \
-              FROM terminal_disks ORDER BY terminal_id, seq LIMIT 200",
+        label: "终端硬盘（多对 1；0=机械 1=固态；按 id 排序）",
+        headers: &["id", "terminal_id", "serial", "capacity", "disk_type"],
+        sql: "SELECT id, terminal_id, serial, capacity, disk_type \
+              FROM terminal_disks ORDER BY id LIMIT 200",
     },
     TableSpec {
         // v3.7 起 app_log 归位身份库：id 低 48 位时间 + 高 14 位 kind 类型，无 ts 列。

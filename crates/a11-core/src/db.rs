@@ -19,7 +19,8 @@ use crate::model::{BeijingTimeId, DEPARTMENT_ROOT_ID};
 use crate::util::{hash_password, to_wire};
 
 /// 身份库默认路径；可用环境变量 A11_DB 覆盖（便于独立测试实例）。
-/// 身份库只含 users/departments/department_members/terminals，必须由盘古工具创建。
+/// 身份库只含 users/departments/department_members/terminals/monitors/terminal_macs/
+/// terminal_disks/app_log，必须由盘古工具创建。
 pub const DB_PATH: &str = "a11_identity.db";
 /// 会话库固定为身份库同目录 `a11_message.db`，含 groups/relations/messages/offline_queue。
 /// 会话数据与身份数据分文件：身份库不再承载任何聊天/群成员关系。
@@ -109,8 +110,8 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              id INTEGER PRIMARY KEY,
              terminal_id INTEGER NOT NULL,            -- 外键 → terminals.id
              serial TEXT NOT NULL DEFAULT '',         -- 硬盘序列号，横杠式/下划线式存原文
-             capacity TEXT NOT NULL DEFAULT '',       -- 单盘容量显示值（数值规正，如 1TB / 256GB SSD）
-             seq INTEGER NOT NULL DEFAULT 0           -- 同主机内顺序，仅排序不显示
+            capacity TEXT NOT NULL DEFAULT '',       -- 单盘容量显示值（数值规正，如 1TB / 256GB SSD）
+            disk_type INTEGER NOT NULL DEFAULT 0     -- 枚举：0=机械（默认），1=固态
          );
          -- 运行日志：盘古建库时写第一条建库审计，服务端后续日志接着写同一张表。
          -- id 为领域 Id（高 14 位日志类型 kind + 低 48 位内部时间毫秒，无独立 ts 列）。
@@ -208,7 +209,7 @@ fn count_table(conn: &Connection, schema: &str, table: &str) -> Result<i64> {
 // ============================================================
 // 独立表读写：MAC / 硬盘序列号（终端辅助指纹，多对 1）
 // 主表已不含 mac_set / disk_serial_set 列，认定时的集合由这两个函数拼回。
-// 逗号串顺序即 seq（规范化后的稳定顺序），保证读写往返一致。
+// MAC 按 seq 排序；硬盘已取消 seq，按 id 先后即录入顺序，保证读写往返一致。
 // ============================================================
 
 /// 读某终端的 MAC 列表，拼成规范化逗号串（供 `Anchors` 比对）。
@@ -225,7 +226,7 @@ pub fn load_terminal_macs(conn: &Connection, tid: i64) -> Result<String> {
 /// 读某终端的硬盘序列号列表，拼成规范化逗号串。
 pub fn load_terminal_disks(conn: &Connection, tid: i64) -> Result<String> {
     let mut stmt = conn.prepare(
-        "SELECT serial FROM terminal_disks WHERE terminal_id=?1 ORDER BY seq, id",
+        "SELECT serial FROM terminal_disks WHERE terminal_id=?1 ORDER BY id",
     )?;
     let rows = stmt
         .query_map(params![tid], |r| r.get::<_, String>(0))?
@@ -263,32 +264,92 @@ where
     Ok(())
 }
 
-/// 覆盖写某终端的硬盘序列号列表（先删后插，seq 为逗号串顺序）。
+/// 从容量显示值判定硬盘类型：`SSD`/`固态` 为固态(1)，其余默认机械(0)。
+fn disk_type_from_capacity(capacity: &str) -> i64 {
+    let upper = capacity.to_ascii_uppercase();
+    if upper.contains("SSD") || capacity.contains("固态") {
+        1
+    } else {
+        0
+    }
+}
+
+/// 容量显示值转成用于排序的 GB 数值；无法识别时按 0。
+fn capacity_sort_gb(capacity: &str) -> f64 {
+    let upper = capacity.to_ascii_uppercase();
+    let mut num = String::new();
+    let mut chars = upper.trim_start().chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_ascii_whitespace() {
+            chars.next();
+        } else if c.is_ascii_digit() || c == '.' {
+            num.push(c);
+            chars.next();
+        } else {
+            break;
+        }
+    }
+    let v = num.parse::<f64>().unwrap_or(0.0);
+    if upper.contains("TB") {
+        v * 1024.0
+    } else if upper.contains("GB") {
+        v
+    } else if upper.contains("MB") {
+        v / 1024.0
+    } else {
+        v
+    }
+}
+
+/// 覆盖写某终端的硬盘列表（先删后插，无 seq）。
+/// `disk_csv` 为序列号逗号串；`capacity_text` 为按盘输出的容量串（如 `512GB SSD + 1TB`），
+/// 按位置与序列号对齐。录入顺序 = id 顺序：先固态后机械，同类容量从大到小。
 /// `next_id` 为领域 id 分配器（调用方用 `ids.next_id(IdKind::Disk)`）。
 pub fn replace_terminal_disks<F>(
     conn: &Connection,
     tid: i64,
     disk_csv: &str,
+    capacity_text: &str,
     mut next_id: F,
 ) -> Result<()>
 where
     F: FnMut() -> i64,
 {
     conn.execute("DELETE FROM terminal_disks WHERE terminal_id=?1", params![tid])?;
-    let items: Vec<&str> = disk_csv
+    let serials: Vec<&str> = disk_csv
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    if items.is_empty() {
+    if serials.is_empty() {
         return Ok(());
     }
+    let capacities: Vec<String> = capacity_text
+        .split('+')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut rows: Vec<(String, String, i64, f64, usize)> = serials
+        .into_iter()
+        .enumerate()
+        .map(|(order, serial)| {
+            let capacity = capacities.get(order).cloned().unwrap_or_default();
+            let disk_type = disk_type_from_capacity(&capacity);
+            let gb = capacity_sort_gb(&capacity);
+            (serial.to_string(), capacity, disk_type, gb, order)
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then_with(|| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| a.4.cmp(&b.4))
+    });
     let mut stmt = conn.prepare(
-        "INSERT INTO terminal_disks (id, terminal_id, serial, seq) \
-         VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO terminal_disks (id, terminal_id, serial, capacity, disk_type) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
-    for (seq, serial) in items.iter().enumerate() {
-        stmt.execute(params![next_id(), tid, serial, seq as i64])?;
+    for (serial, capacity, disk_type, _, _) in rows {
+        stmt.execute(params![next_id(), tid, serial, capacity, disk_type])?;
     }
     Ok(())
 }
@@ -328,6 +389,10 @@ fn verify_identity(conn: &Connection) -> Result<()> {
     for (table, need) in [
         ("departments", vec!["id", "name", "parent_id"]),
         ("department_members", vec!["user_id", "dept_id"]),
+        (
+            "terminal_disks",
+            vec!["id", "terminal_id", "serial", "capacity", "disk_type"],
+        ),
     ] {
         let cols: Vec<String> = conn
             .prepare(&format!("PRAGMA main.table_info({table})"))?
@@ -625,6 +690,61 @@ mod tests {
         assert_eq!(group_digits("12345678"), "1234 5678");
         assert_eq!(group_digits("1234"), "1234");
         assert_eq!(group_digits("0"), "0");
+    }
+
+    #[test]
+    fn terminal_disks_sorted_ssd_first_capacity_desc() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&identity_schema()).unwrap();
+        let tid = 42i64;
+
+        // 上报顺序：机械512G、机械2T、固态256G、固态1T；录入应按固态1T、固态256G、机械2T、机械512G。
+        let mut next = 1000;
+        replace_terminal_disks(
+            &conn,
+            tid,
+            "H1,H2,H3,H4",
+            "512GB + 2TB + 256GB SSD + 1TB SSD",
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        )
+        .unwrap();
+
+        let rows: Vec<(String, String, i64)> = conn
+            .prepare(
+                "SELECT serial, capacity, disk_type FROM terminal_disks \
+                 WHERE terminal_id=?1 ORDER BY id",
+            )
+            .unwrap()
+            .query_map(params![tid], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)?))
+            })
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, rusqlite::Error>>()
+            .unwrap();
+        assert_eq!(
+            rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+            ["H4", "H3", "H2", "H1"]
+        );
+        assert_eq!(
+            rows.iter().map(|r| r.2).collect::<Vec<_>>(),
+            [1, 1, 0, 0]
+        );
+        assert_eq!(rows[0].1, "1TB SSD");
+        assert_eq!(load_terminal_disks(&conn, tid).unwrap(), "H4,H3,H2,H1");
+
+        let cols: Vec<String> = conn
+            .prepare("PRAGMA table_info(terminal_disks)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, rusqlite::Error>>()
+            .unwrap();
+        assert!(cols.contains(&"disk_type".to_string()));
+        assert!(!cols.contains(&"seq".to_string()));
     }
 
     #[test]
