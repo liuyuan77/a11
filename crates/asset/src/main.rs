@@ -23,7 +23,8 @@ use rfd::MessageDialog;
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook, Worksheet};
 
 /// (列名, 列宽) —— 在原版基础上把 cpu 列改为可读型号短名，末列补 ProcessorId（i64 还原的 hex）。
-const COLUMNS: [(&str, u16); 23] = [
+/// 设备 SN 不是固定资产项，不进资产表；仅作为终端辅助指纹留在身份库。
+const COLUMNS: [(&str, u16); 22] = [
     ("no", 6),
     ("asset_no", 12),
     ("device_name", 15),
@@ -43,7 +44,6 @@ const COLUMNS: [(&str, u16); 23] = [
     ("location", 20),
     ("usage_state", 15),
     ("purchase_date", 25),
-    ("terminal_sn", 25),
     ("software_id", 40),
     ("hardware_id", 40),
     ("processor_id", 20),
@@ -108,7 +108,6 @@ fn build_rows(d: &LocalTerminal) -> Vec<Vec<(String, Mark)>> {
         blank(),                  // 放置地点
         ("在用".to_string(), Mark::Normal),   // 使用情况
         blank(),                  // 购机日期
-        marked(d.terminal_sn.clone()),
         marked(d.machine_guid.clone()), // 软件ID = MachineGuid
         marked(d.system_uuid.clone()),  // 硬件ID = System UUID
         marked(a11::util::cpu_i64_to_hex(a11::util::cpu_hex_to_i64(&d.cpu))), // ProcessorId（末列，给程序核对用）
@@ -131,7 +130,6 @@ fn build_rows(d: &LocalTerminal) -> Vec<Vec<(String, Mark)>> {
         row.push(blank());                 // 放置地点
         row.push(("在用".to_string(), Mark::Normal));
         row.push(blank());                 // 购机日期
-        row.push(blank());                 // 设备SN（显示器标识已并入品牌型号）
         row.push(blank());                 // 软件ID
         row.push(blank());                 // 硬件ID
         row.push(blank());                 // ProcessorId（显示器无）
@@ -291,6 +289,13 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn asset_columns_exclude_terminal_sn() {
+        // 设备 SN 是终端辅助指纹，不是固定资产项，不进资产表。
+        assert!(!COLUMNS.iter().any(|(name, _)| *name == "terminal_sn"));
+        assert_eq!(COLUMNS.len(), 22);
+    }
 
     #[test]
     fn default_name_has_date_and_xlsx_ext() {

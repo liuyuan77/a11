@@ -58,7 +58,7 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              id INTEGER PRIMARY KEY,                  -- 领域 Id（kind=Terminal + 建档时间低 48 位）
              machine_guid BLOB NOT NULL DEFAULT x'',  -- 128 位 UUID 压 BLOB(16)
              system_uuid BLOB NOT NULL DEFAULT x'',   -- 128 位 UUID 压 BLOB(16)
-             terminal_sn TEXT NOT NULL DEFAULT '',    -- 兼容机可空；辅助指纹 + 资产标记
+             terminal_sn TEXT NOT NULL DEFAULT '',    -- 兼容机可空；辅助指纹，不是固定资产项
              cpu INTEGER NOT NULL DEFAULT 0,          -- cpu_id = ProcessorId 的 i64 位模式
              -- 资产参数（机器采集 + 部分人工改确认，标记位见 edit_mask；不做指纹）
              cpu_model TEXT NOT NULL DEFAULT '',      -- 近似短名，人工改后定稿（edit_mask bit2），不留完整串
