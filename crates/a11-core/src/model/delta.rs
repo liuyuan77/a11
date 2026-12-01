@@ -124,12 +124,11 @@ pub enum ClientMsg {
     },
     /// 设备握手（nvwa Rust 直连，设备线①）：上报资产指纹，服务端跑认定状态机。
     /// 免登录、免 Cookie；machine_guid 为空或 nil 时回落兜底设备 Terminal:0。
-    /// 锚点：machine_guid / system_uuid / terminal_sn / cpu / macs / disk_serials；
+    /// 锚点：machine_guid / system_uuid / cpu / macs / disk_serials；设备 SN 已取消。
     /// 核对字段与显示器（monitors）只记审计与统计，不参与认定（用户 2026-11-28 定调）。
     TerminalHello {
         machine_guid: String,
         system_uuid: String,
-        terminal_sn: String,
         cpu: String,
         /// CPU 完整型号（展示用，不参与认定）；旧客户端可能不上报，故 default。
         #[serde(default)]

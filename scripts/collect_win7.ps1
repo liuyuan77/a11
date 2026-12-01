@@ -12,7 +12,6 @@ $ErrorActionPreference = 'SilentlyContinue'
 # ---- 基础字段：以下 CIM 类 Win7 全都有 ----
 $g  = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name MachineGuid).MachineGuid
 $p  = Get-CimInstance Win32_ComputerSystemProduct
-$b  = Get-CimInstance Win32_BIOS
 $c  = Get-CimInstance Win32_Processor | Select-Object -First 1
 $cs = Get-CimInstance Win32_ComputerSystem
 
@@ -50,7 +49,6 @@ $mem = if ($cs.TotalPhysicalMemory) { '{0}GB' -f [math]::Round($cs.TotalPhysical
 $lines = @(
   "machine_guid=$g"
   "system_uuid=$($p.UUID)"
-  "terminal_sn=$($b.SerialNumber)"
   "cpu=$($c.ProcessorId)"
   "cpu_model=$($c.Name)"
   "macs=$macs"

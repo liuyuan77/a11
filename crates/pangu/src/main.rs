@@ -531,7 +531,6 @@ impl eframe::App for PanguApp {
                     let d = &self.local;
                     ui.label("machine_guid"); ui.label(&d.machine_guid); ui.end_row();
                     ui.label("system_uuid"); ui.label(&d.system_uuid); ui.end_row();
-                    ui.label("terminal_sn"); ui.label(&d.terminal_sn); ui.end_row();
                     ui.label("cpu"); ui.label(&d.cpu); ui.end_row();
                     ui.label("cpu_model"); ui.label(&d.cpu_model); ui.end_row();
                     ui.label("mac_set"); ui.label(&d.mac_set); ui.end_row();

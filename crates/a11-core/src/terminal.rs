@@ -1,8 +1,8 @@
 //! 设备认定（设备线①）：指纹规范化与锚点比对纯逻辑。
 //!
 //! 资产核对模型（用户 2026-11-28 定调）三层：
-//! - **主锚点**（认定依据，软件重装不动或变化即重装信号）：
-//!   MachineGuid / System UUID / 设备SN / CPU / MAC 集 / 硬盘序列号集
+//! - **辅助锚点**（验证终端 id 匹配性，软件重装不动或变化即重装信号）：
+//!   MachineGuid / System UUID / CPU / MAC 集 / 硬盘序列号集；设备 SN 已取消，不采集、不上报、不入库
 //! - **资产核对字段**（变化只记审计不动作）：品牌型号 / 设备形态 / 内存 /
 //!   显卡 / 硬盘容量 / 操作系统版本 / 系统安装时间
 //! - **软件辅助项**（永不参与认定）：显示器（读取不稳定，仅设备统计参考）
@@ -109,7 +109,7 @@ pub fn normalize_guid(s: &str) -> String {
     t
 }
 
-/// 序列号规范化：大写去空格（MAC / 硬盘 SN / 设备SN 比对用）。
+/// 序列号规范化：大写去空格（硬盘 SN 比对用）。
 pub fn normalize_serial(s: &str) -> String {
     s.trim().to_uppercase()
 }
@@ -201,12 +201,11 @@ pub fn normalize_serials(items: &[String]) -> String {
 // 锚点比对
 // ============================================================
 
-/// 已入库（或新上报）的六条主锚点（已规范化）。
+/// 已入库（或新上报）的五条辅助锚点（已规范化；终端 id 是独立第一锚点）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Anchors {
     pub machine_guid: String,
     pub system_uuid: String,
-    pub terminal_sn: String,
     pub cpu: String,
     pub mac_set: String,
     pub disk_serial_set: String,
@@ -217,7 +216,6 @@ impl Anchors {
     pub fn new(
         machine_guid: &str,
         system_uuid: &str,
-        terminal_sn: &str,
         cpu: &str,
         mac_set: &str,
         disk_serial_set: &str,
@@ -228,7 +226,6 @@ impl Anchors {
         Self {
             machine_guid: normalize_guid(machine_guid),
             system_uuid: normalize_guid(system_uuid),
-            terminal_sn: normalize_serial(terminal_sn),
             cpu: cpu.trim().to_string(),
             // MAC 指纹存 i64 规范串，比对在 i64 层进行（非文本形态）。
             mac_set: normalize_macs_i64(&list(mac_set)),
@@ -253,12 +250,6 @@ pub fn anchor_changes(stored: &Anchors, fp: &Anchors) -> Vec<&'static str> {
     {
         out.push("system_uuid");
     }
-    if !Anchors::is_blank(&stored.terminal_sn)
-        && !Anchors::is_blank(&fp.terminal_sn)
-        && stored.terminal_sn != fp.terminal_sn
-    {
-        out.push("terminal_sn");
-    }
     if !Anchors::is_blank(&stored.cpu) && !Anchors::is_blank(&fp.cpu) && stored.cpu != fp.cpu {
         out.push("cpu");
     }
@@ -280,19 +271,13 @@ pub fn anchor_changes(stored: &Anchors, fp: &Anchors) -> Vec<&'static str> {
 /// MachineGuid 之外：两份锚点是否「同一台机器」。
 ///
 /// 规则（用户定调：锚点吻合 = 同机待核实，权限不衰减）：
-/// - **强匹配**：System UUID 相等 或 设备SN 相等（二者重装都不变）
+/// - **强匹配**：System UUID 相等（重装不变）
 /// - **弱匹配**：CPU / MAC 集 / 硬盘序列号集中 ≥ 2 项吻合
 /// 空（未采集到）的项不参与比对，避免误判。
 pub fn anchors_likely_same(stored: &Anchors, fp: &Anchors) -> bool {
     if !Anchors::is_blank(&stored.system_uuid)
         && !Anchors::is_blank(&fp.system_uuid)
         && stored.system_uuid == fp.system_uuid
-    {
-        return true;
-    }
-    if !Anchors::is_blank(&stored.terminal_sn)
-        && !Anchors::is_blank(&fp.terminal_sn)
-        && stored.terminal_sn == fp.terminal_sn
     {
         return true;
     }
@@ -371,8 +356,8 @@ mod tests {
         );
         assert_eq!(normalize_macs_i64(&["AA-BB-CC".into()]), "");
         // 与库内 load_terminal_macs 同口径：Anchors 两侧都是 i64 串。
-        let s = Anchors::new("g", "u", "sn", "cpu", "AA-BB-CC-DD-EE-FF", "");
-        let f = Anchors::new("g", "u", "sn", "cpu", "aa:bb:cc:dd:ee:ff", "");
+        let s = Anchors::new("g", "u", "cpu", "AA-BB-CC-DD-EE-FF", "");
+        let f = Anchors::new("g", "u", "cpu", "aa:bb:cc:dd:ee:ff", "");
         assert_eq!(s.mac_set, f.mac_set);
     }
 
@@ -386,31 +371,27 @@ mod tests {
 
     #[test]
     fn anchor_changes_detected() {
-        let stored = Anchors::new("g1", UUID_A, "SN1", "i5-5200U", "AA-BB-CC-DD-EE-FF", "DSK1");
-        let same = Anchors::new("g1", UUID_A_UP, "sn1", "i5-5200U", "aa:bb:cc:dd:ee:ff", "dsk1");
+        let stored = Anchors::new("g1", UUID_A, "i5-5200U", "AA-BB-CC-DD-EE-FF", "DSK1");
+        let same = Anchors::new("g1", UUID_A_UP, "i5-5200U", "aa:bb:cc:dd:ee:ff", "dsk1");
         assert!(anchor_changes(&stored, &same).is_empty()); // 大小写差异不算变化
 
-        let diff = Anchors::new("g1", UUID_A, "SN9", "i7-12700K", "AA-BB-CC-DD-EE-FF", "DSK1");
-        assert_eq!(anchor_changes(&stored, &diff), vec!["terminal_sn", "cpu"]);
+        let diff = Anchors::new("g1", UUID_A, "i7-12700K", "AA-BB-CC-DD-EE-FF", "DSK1");
+        assert_eq!(anchor_changes(&stored, &diff), vec!["cpu"]);
     }
 
     #[test]
     fn anchors_likely_same_rules() {
         // 强匹配：System UUID 相等
-        let s = Anchors::new("g1", UUID_A, "SN1", "cpuA", "AA-BB-CC-DD-EE-FF", "D1");
-        let f = Anchors::new("g2", UUID_A, "SN2", "cpuB", "11-22-33-44-55-66", "D2");
-        assert!(anchors_likely_same(&s, &f));
-
-        // 强匹配：设备SN 相等
-        let f = Anchors::new("g2", "", "sn1", "cpuB", "11-22-33-44-55-66", "D2");
+        let s = Anchors::new("g1", UUID_A, "cpuA", "AA-BB-CC-DD-EE-FF", "D1");
+        let f = Anchors::new("g2", UUID_A, "cpuB", "11-22-33-44-55-66", "D2");
         assert!(anchors_likely_same(&s, &f));
 
         // 弱匹配：cpu + mac 两项吻合
-        let f = Anchors::new("g2", "", "SN2", "cpuA", "aa:bb:cc:dd:ee:ff", "D2");
+        let f = Anchors::new("g2", "", "cpuA", "aa:bb:cc:dd:ee:ff", "D2");
         assert!(anchors_likely_same(&s, &f));
 
         // 单项弱匹配不足
-        let f = Anchors::new("g2", "", "SN2", "cpuA", "11-22-33-44-55-66", "D2");
+        let f = Anchors::new("g2", "", "cpuA", "11-22-33-44-55-66", "D2");
         assert!(!anchors_likely_same(&s, &f));
 
         // 全空锚点不误判

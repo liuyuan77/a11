@@ -58,7 +58,6 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              id INTEGER PRIMARY KEY,                  -- 领域 Id（kind=Terminal + 建档时间低 48 位）
              machine_guid BLOB NOT NULL DEFAULT x'',  -- 128 位 UUID 压 BLOB(16)
              system_uuid BLOB NOT NULL DEFAULT x'',   -- 128 位 UUID 压 BLOB(16)
-             terminal_sn TEXT NOT NULL DEFAULT '',    -- 兼容机可空；辅助指纹，不是固定资产项
              cpu INTEGER NOT NULL DEFAULT 0,          -- cpu_id = ProcessorId 的 i64 位模式
              -- 资产参数（机器采集 + 部分人工改确认，标记位见 edit_mask；不做指纹）
              cpu_model TEXT NOT NULL DEFAULT '',      -- 近似短名，人工改后定稿（edit_mask bit2），不留完整串
@@ -412,7 +411,7 @@ fn verify_identity(conn: &Connection) -> Result<()> {
         (
             "terminals",
             vec![
-                "id", "machine_guid", "system_uuid", "terminal_sn", "cpu", "cpu_model",
+                "id", "machine_guid", "system_uuid", "cpu", "cpu_model",
                 "brand_model", "terminal_kind", "memory", "gpu", "os_version",
                 "os_install_time", "no", "asset_no", "department", "owner", "owner_suffix",
                 "security_level", "usage", "location", "usage_state", "purchase_date",
@@ -442,6 +441,16 @@ fn verify_identity(conn: &Connection) -> Result<()> {
             if !cols.iter().any(|c| c == col) {
                 bail!("身份库 {table} 缺少列 {col}；请先用盘古工具重建库");
             }
+        }
+    }
+    // 设备 SN 已彻底取消：不采集、不上报、不是固定资产项也不是指纹；旧库必须重建。
+    {
+        let cols: Vec<String> = conn
+            .prepare("PRAGMA main.table_info(terminals)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        if cols.iter().any(|c| c == "terminal_sn") {
+            bail!("身份库含已废弃列 terminals.terminal_sn；请用盘古工具重建库");
         }
     }
     // 归属与枚举列必须是 i64：旧库把 terminals.department/owner 存成 TEXT，显示口径不同，拒绝打开。
@@ -795,7 +804,7 @@ mod tests {
         );
         // Anchors 上报规范化（带无线前缀）与读库 i64 串完全一致。
         let fp = crate::terminal::Anchors::new(
-            "", "", "", "",
+            "", "", "",
             "无线66-77-88-99-AA-BB,AA-BB-CC-DD-EE-FF,wifi 11-22-33-44-55-66",
             "",
         );

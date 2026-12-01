@@ -464,22 +464,22 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
         "terminals" => IdentityTable {
             label: "终端台账（id 第一锚点 / 部门·责任人为 id / 资产核对 / MAC·硬盘·显示器已拆独立表）",
             headers: &[
-                "id", "machine_guid", "system_uuid", "terminal_sn", "cpu", "cpu_model",
+                "id", "machine_guid", "system_uuid", "cpu", "cpu_model",
                 "brand_model", "terminal_kind", "memory", "gpu", "os_version",
                 "os_install_time", "no", "asset_no", "department", "owner", "owner_suffix",
                 "security_level", "usage", "location", "usage_state", "purchase_date",
                 "state", "edit_mask", "last_hello", "audit",
             ],
-            sql: "SELECT id, machine_guid, system_uuid, terminal_sn, cpu, cpu_model, \
+            sql: "SELECT id, machine_guid, system_uuid, cpu, cpu_model, \
                   brand_model, terminal_kind, memory, gpu, os_version, os_install_time, \
                   no, asset_no, department, owner, owner_suffix, security_level, usage, location, \
                   usage_state, purchase_date, state, edit_mask, last_hello, audit \
                   FROM terminals ORDER BY id",
             decode_card_col: None,
-            time_cols: &[11, 24],
+            time_cols: &[10, 23],
             id_time_cols: &[],
-            wire_cols: &[0, 14, 15],
-            cpu_cols: &[4],
+            wire_cols: &[0, 13, 14],
+            cpu_cols: &[3],
             mac_cols: &[],
             guid_cols: &[1, 2],
         },
@@ -560,7 +560,7 @@ const EXPECTED_IDENTITY_SCHEMA: &[(&str, &[&str])] = &[
     (
         "terminals",
         &[
-            "id", "machine_guid", "system_uuid", "terminal_sn", "cpu", "cpu_model",
+            "id", "machine_guid", "system_uuid", "cpu", "cpu_model",
             "brand_model", "terminal_kind", "memory", "gpu", "os_version",
             "os_install_time", "no", "asset_no", "department", "owner", "owner_suffix",
             "security_level", "usage", "location", "usage_state", "purchase_date",
@@ -791,8 +791,8 @@ fn read_identity_table(db: &Connection, spec: &IdentityTable) -> Result<(Vec<Str
             }
         }
         // 终端形态存 SMBIOS ChassisTypes 数字，阅读页展示中文设备名。
-        if spec.headers.get(7).map(|s| s.as_ref()) == Some("terminal_kind") {
-            if let Some(v) = cells.get_mut(7) {
+        if spec.headers.get(6).map(|s| s.as_ref()) == Some("terminal_kind") {
+            if let Some(v) = cells.get_mut(6) {
                 if let Some(n) = v.as_i64() {
                     *v = json!(a11::terminal::terminal_kind_text(n));
                 }
@@ -949,7 +949,7 @@ mod tests {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE terminals (\
-             id INTEGER PRIMARY KEY, machine_guid BLOB, system_uuid BLOB, terminal_sn TEXT, \
+             id INTEGER PRIMARY KEY, machine_guid BLOB, system_uuid BLOB, \
              cpu INTEGER, cpu_model TEXT, brand_model TEXT, terminal_kind INTEGER, memory TEXT, \
              gpu TEXT, os_version TEXT, os_install_time INTEGER, \
              no INTEGER, asset_no TEXT, department INTEGER, owner INTEGER, owner_suffix TEXT, \
@@ -978,8 +978,10 @@ mod tests {
         // 第 1/2 列应还原成小写连字符文本，而不是 "<blob>"。
         assert_eq!(rows[0][1], json!(guid));
         assert_eq!(rows[0][2], json!(uuid));
+        // 设备 SN 已取消，不应出现在管理口表头。
+        assert!(!spec.headers.iter().any(|h| *h == "terminal_sn"));
         // 部门/责任人存 i64 领域 id，页面按线上十进制串展示，避免 JS 精度丢失。
-        assert_eq!(rows[0][14], json!(to_wire(dept_id)));
-        assert_eq!(rows[0][15], json!(to_wire(owner_id)));
+        assert_eq!(rows[0][13], json!(to_wire(dept_id)));
+        assert_eq!(rows[0][14], json!(to_wire(owner_id)));
     }
 }

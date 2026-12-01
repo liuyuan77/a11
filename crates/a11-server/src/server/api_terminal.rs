@@ -46,7 +46,6 @@ pub(crate) fn terminal_hello(
     let ClientMsg::TerminalHello {
         machine_guid,
         system_uuid,
-        terminal_sn,
         cpu,
         cpu_model,
         macs,
@@ -70,7 +69,6 @@ pub(crate) fn terminal_hello(
     let fp = Anchors::new(
         machine_guid,
         system_uuid,
-        terminal_sn,
         cpu,
         &mac_csv,
         &disk_serials.join(","),
@@ -101,26 +99,26 @@ pub(crate) fn terminal_hello(
     let db = state.db.lock().unwrap();
 
     // ---------- 路径一：MachineGuid 命中 ----------
-    let hit: Option<(i64, String, String, String, i64, i64, String)> = db
+    let hit: Option<(i64, String, String, i64, i64, String)> = db
         .query_row(
-            "SELECT id, system_uuid, terminal_sn, cpu, os_install_time, state, audit \
+            "SELECT id, system_uuid, cpu, os_install_time, state, audit \
              FROM terminals WHERE machine_guid=?1",
             params![guid_text_to_blob(&fp.machine_guid)],
             |r| {
                 let uuid: rusqlite::types::Value = r.get(1)?;
-                let cpu: rusqlite::types::Value = r.get(3)?;
+                let cpu: rusqlite::types::Value = r.get(2)?;
                 Ok((
-                    r.get(0)?, guid_hex_from_value(&uuid), r.get(2)?, cpu_hex_from_value(&cpu),
-                    r.get::<_, i64>(4)?, r.get::<_, i64>(5)?, r.get(6)?,
+                    r.get(0)?, guid_hex_from_value(&uuid), cpu_hex_from_value(&cpu),
+                    r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get(5)?,
                 ))
             },
         )
         .ok();
 
-    if let Some((tid, old_uuid, old_sn, old_cpu, old_install, state_bits, old_audit)) = hit {
+    if let Some((tid, old_uuid, old_cpu, old_install, state_bits, old_audit)) = hit {
         let old_macs = a11::db::load_terminal_macs(&db, tid)?;
         let old_disks = a11::db::load_terminal_disks(&db, tid)?;
-        let stored = Anchors::new("", &old_uuid, &old_sn, &old_cpu, &old_macs, &old_disks);
+        let stored = Anchors::new("", &old_uuid, &old_cpu, &old_macs, &old_disks);
         let changes = anchor_changes(&stored, &fp);
         // 锚点变化 → bit0 核实异常；os_install_time 变化 → bit1 软件ID变化存疑（仅报警）。
         let mut new_state = state_with_abnormal(state_bits, !changes.is_empty());
@@ -132,9 +130,9 @@ pub(crate) fn terminal_hello(
         } else {
             serde_json::json!({
                 "type": "anchor_change", "at": now_str, "changes": changes,
-                "old": { "system_uuid": old_uuid, "terminal_sn": old_sn, "cpu": old_cpu,
+                "old": { "system_uuid": old_uuid, "cpu": old_cpu,
                          "mac_set": old_macs, "disk_serial_set": old_disks },
-                "new": { "system_uuid": fp.system_uuid, "terminal_sn": fp.terminal_sn, "cpu": fp.cpu,
+                "new": { "system_uuid": fp.system_uuid, "cpu": fp.cpu,
                          "mac_set": fp.mac_set, "disk_serial_set": fp.disk_serial_set }
             })
         };
@@ -175,23 +173,21 @@ pub(crate) fn terminal_hello(
     }
 
     // ---------- 路径二：MachineGuid 不中，锚点吻合 = 同机重装 ----------
-    // 候选：强匹配（SystemUUID / SN 相等）先查，再全表扫弱匹配（cpu/mac/disk ≥ 2）。
+    // 候选：SystemUUID 强匹配先查，再全表扫弱匹配（cpu/mac/disk ≥ 2）。
     // mac/disk 已拆到独立表，这里先取主表锚点，再逐条 load 拼成 Anchors。
-    let mut candidates: Vec<(i64, String, String, String, String)> = {
+    let mut candidates: Vec<(i64, String, String, String)> = {
         let mut stmt = db.prepare(
-            "SELECT id, machine_guid, system_uuid, terminal_sn, cpu \
-             FROM terminals WHERE id<>?1 AND (\
-             (length(system_uuid)=16 AND system_uuid=?2) OR (terminal_sn<>'' AND terminal_sn=?3))",
+            "SELECT id, machine_guid, system_uuid, cpu \
+             FROM terminals WHERE id<>?1 AND length(system_uuid)=16 AND system_uuid=?2",
         )?;
-        stmt.query_map(params![TERMINAL_FALLBACK_ID, guid_text_to_blob(&fp.system_uuid), fp.terminal_sn], |r| {
+        stmt.query_map(params![TERMINAL_FALLBACK_ID, guid_text_to_blob(&fp.system_uuid)], |r| {
             let guid: rusqlite::types::Value = r.get(1)?;
             let uuid: rusqlite::types::Value = r.get(2)?;
-            let cpu: rusqlite::types::Value = r.get(4)?;
+            let cpu: rusqlite::types::Value = r.get(3)?;
             Ok((
                 r.get::<_, i64>(0)?,
                 guid_hex_from_value(&guid),
                 guid_hex_from_value(&uuid),
-                r.get::<_, String>(3)?,
                 cpu_hex_from_value(&cpu),
             ))
         })?
@@ -199,39 +195,38 @@ pub(crate) fn terminal_hello(
     };
     if candidates.is_empty() {
         let mut stmt = db.prepare(
-            "SELECT id, machine_guid, system_uuid, terminal_sn, cpu FROM terminals WHERE id<>?1",
+            "SELECT id, machine_guid, system_uuid, cpu FROM terminals WHERE id<>?1",
         )?;
-        let rows: Vec<(i64, String, String, String, String)> = stmt
+        let rows: Vec<(i64, String, String, String)> = stmt
             .query_map(params![TERMINAL_FALLBACK_ID], |r| {
                 let guid: rusqlite::types::Value = r.get(1)?;
                 let uuid: rusqlite::types::Value = r.get(2)?;
-                let cpu: rusqlite::types::Value = r.get(4)?;
+                let cpu: rusqlite::types::Value = r.get(3)?;
                 Ok((
                     r.get::<_, i64>(0)?,
                     guid_hex_from_value(&guid),
                     guid_hex_from_value(&uuid),
-                    r.get::<_, String>(3)?,
                     cpu_hex_from_value(&cpu),
                 ))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         candidates = rows
             .into_iter()
-            .filter(|(tid, _, _, _, c)| {
+            .filter(|(tid, _, _, c)| {
                 let macs = a11::db::load_terminal_macs(&db, *tid).unwrap_or_default();
                 let disks = a11::db::load_terminal_disks(&db, *tid).unwrap_or_default();
-                let stored = Anchors::new("", "", "", c, &macs, &disks);
-                let fp_only = Anchors::new("", "", "", &fp.cpu, &fp.mac_set, &fp.disk_serial_set);
+                let stored = Anchors::new("", "", c, &macs, &disks);
+                let fp_only = Anchors::new("", "", &fp.cpu, &fp.mac_set, &fp.disk_serial_set);
                 anchors_likely_same(&stored, &fp_only)
             })
             .collect();
     }
 
-    if let Some((tid, old_guid, old_uuid, old_sn, old_cpu)) = candidates.into_iter().next() {
+    if let Some((tid, old_guid, old_uuid, old_cpu)) = candidates.into_iter().next() {
         // 同机重装：MachineGuid 已变，锚点吻合 → 沿用记录、更新 MachineGuid、置待核实。
         let old_macs = a11::db::load_terminal_macs(&db, tid)?;
         let old_disks = a11::db::load_terminal_disks(&db, tid)?;
-        let stored = Anchors::new(&old_guid, &old_uuid, &old_sn, &old_cpu, &old_macs, &old_disks);
+        let stored = Anchors::new(&old_guid, &old_uuid, &old_cpu, &old_macs, &old_disks);
         let mut changes = anchor_changes(&stored, &fp);
         changes.push("machine_guid");
         let (state_bits, old_install, old_audit): (i64, i64, String) = db.query_row(
@@ -244,10 +239,10 @@ pub(crate) fn terminal_hello(
         }
         let audit_event = serde_json::json!({
             "type": "reinstall_pending_review", "at": now_str, "changes": changes,
-            "old": { "machine_guid": old_guid, "system_uuid": old_uuid, "terminal_sn": old_sn,
+            "old": { "machine_guid": old_guid, "system_uuid": old_uuid,
                      "cpu": old_cpu, "mac_set": old_macs, "disk_serial_set": old_disks },
             "new": { "machine_guid": fp.machine_guid, "system_uuid": fp.system_uuid,
-                     "terminal_sn": fp.terminal_sn, "cpu": fp.cpu, "mac_set": fp.mac_set,
+                     "cpu": fp.cpu, "mac_set": fp.mac_set,
                      "disk_serial_set": fp.disk_serial_set }
         });
         // 重装更新全部锚点：独立表覆盖写。
@@ -259,15 +254,15 @@ pub(crate) fn terminal_hello(
             || to_raw_id(&state.new_id(a11::model::IdKind::Disk)).unwrap_or(0),
         )?;
         db.execute(
-            "UPDATE terminals SET machine_guid=?1, system_uuid=?2, terminal_sn=?3, cpu=?4, \
-             cpu_model=?5, brand_model=?6, terminal_kind=?7, memory=?8, \
-             gpu=?9, os_version=?10, os_install_time=?11, \
-             state=?12, last_hello=?13, audit=?14 WHERE id=?15",
+            "UPDATE terminals SET machine_guid=?1, system_uuid=?2, cpu=?3, \
+             cpu_model=?4, brand_model=?5, terminal_kind=?6, memory=?7, \
+             gpu=?8, os_version=?9, os_install_time=?10, \
+             state=?11, last_hello=?12, audit=?13 WHERE id=?14",
             params![
                 guid_text_to_blob(&fp.machine_guid), guid_text_to_blob(&fp.system_uuid),
-                fp.terminal_sn, cpu_hex_to_i64(&fp.cpu), cpu_model.trim(),
+                cpu_hex_to_i64(&fp.cpu), cpu_model.trim(),
                 check.0, *terminal_kind, check.1, check.2, check.3,
-                install_i64, // os_install_time（?11）
+                install_i64, // os_install_time（?10）
                 new_state, at_i64, push_audit(&old_audit, &audit_event.to_string()), tid,
             ],
         )?;
@@ -291,13 +286,13 @@ pub(crate) fn terminal_hello(
     // ---------- 路径三：新设备 → 分配 id 登记（id 即信任根，可离线） ----------
     let tid_raw = to_raw_id(&state.new_id(a11::model::IdKind::Terminal))?;
     db.execute(
-        "INSERT INTO terminals (id, machine_guid, system_uuid, terminal_sn, cpu, cpu_model, \
+        "INSERT INTO terminals (id, machine_guid, system_uuid, cpu, cpu_model, \
          brand_model, terminal_kind, memory, gpu, os_version, os_install_time, \
          state, edit_mask, last_hello, audit) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,0,?14,?15)",
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0,?13,?14)",
         params![
             tid_raw, guid_text_to_blob(&fp.machine_guid), guid_text_to_blob(&fp.system_uuid),
-            fp.terminal_sn, cpu_hex_to_i64(&fp.cpu), cpu_model.trim(),
+            cpu_hex_to_i64(&fp.cpu), cpu_model.trim(),
             check.0, *terminal_kind, check.1, check.2, check.3, install_i64,
             0i64, at_i64,
             serde_json::json!([{ "type": "new_terminal", "at": now_str }]).to_string(),

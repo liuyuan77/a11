@@ -23,7 +23,7 @@ use rfd::MessageDialog;
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook, Worksheet};
 
 /// (列名, 列宽) —— 在原版基础上把 cpu 列改为可读型号短名，末列补 ProcessorId（i64 还原的 hex）。
-/// 设备 SN 不是固定资产项，不进资产表；仅作为终端辅助指纹留在身份库。
+/// 设备 SN 已取消：不进资产表，也不在采集/协议/身份库中保留。
 const COLUMNS: [(&str, u16); 22] = [
     ("no", 6),
     ("asset_no", 12),
@@ -292,7 +292,7 @@ mod tests {
 
     #[test]
     fn asset_columns_exclude_terminal_sn() {
-        // 设备 SN 是终端辅助指纹，不是固定资产项，不进资产表。
+        // 设备 SN 已彻底取消，不是固定资产项，也不应出现在资产表中。
         assert!(!COLUMNS.iter().any(|(name, _)| *name == "terminal_sn"));
         assert_eq!(COLUMNS.len(), 22);
     }

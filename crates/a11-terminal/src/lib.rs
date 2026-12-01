@@ -30,7 +30,6 @@ use a11::terminal::terminal_kind_code_from_text;
 pub struct LocalTerminal {
     pub machine_guid: String,
     pub system_uuid: String,
-    pub terminal_sn: String,
     /// ProcessorId 十六进制串（认定锚点，16 位 hex）；库内以 i64 位模式压缩存储。
     pub cpu: String,
     /// CPU 完整型号（展示用，如 `Intel(R) Core(TM) i5-4590 CPU @ 3.30GHz`），不参与认定。
@@ -60,7 +59,6 @@ fn parse_kv(text: &str, d: &mut LocalTerminal) {
         match k {
             "machine_guid" => d.machine_guid = v.to_string(),
             "system_uuid" => d.system_uuid = v.to_string(),
-            "terminal_sn" => d.terminal_sn = v.to_string(),
             "cpu" => d.cpu = v.to_string(),
             "cpu_model" => d.cpu_model = v.to_string(),
             "macs" => d.mac_set = v.to_string(),
@@ -218,7 +216,6 @@ pub fn collect() -> LocalTerminal {
 $ErrorActionPreference = 'SilentlyContinue'
 $g = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name MachineGuid).MachineGuid
 $p = Get-CimInstance Win32_ComputerSystemProduct
-$b = Get-CimInstance Win32_BIOS
 $c = Get-CimInstance Win32_Processor | Select-Object -First 1
 $cs = Get-CimInstance Win32_ComputerSystem
 $macItems = @(Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.MacAddress } | ForEach-Object {
@@ -241,7 +238,6 @@ $mem = if ($cs.TotalPhysicalMemory) { '{0}GB' -f [math]::Round($cs.TotalPhysical
 $cap = (($diskLines | Where-Object { $_.Serial } | ForEach-Object { $_.Cap }) -join ' + ')
 Write-Output "machine_guid=$g"
 Write-Output "system_uuid=$($p.UUID)"
-Write-Output "terminal_sn=$($b.SerialNumber)"
 Write-Output "cpu=$($c.ProcessorId)"
 Write-Output "cpu_model=$($c.Name)"
 Write-Output "macs=$macs"
@@ -277,12 +273,11 @@ pub fn collect() -> LocalTerminal {
 }
 
 impl LocalTerminal {
-    /// 六个主锚点走与 `terminal_hello` 相同的规范化，保证后续握手能命中本机记录。
+    /// 五个辅助锚点走与 `terminal_hello` 相同的规范化，保证后续握手能命中本机记录。
     pub fn anchors(&self) -> a11::terminal::Anchors {
         a11::terminal::Anchors::new(
             &self.machine_guid,
             &self.system_uuid,
-            &self.terminal_sn,
             &self.cpu,
             &self.mac_set,
             &self.disk_serial_set,
@@ -301,7 +296,6 @@ impl LocalTerminal {
         ClientMsg::TerminalHello {
             machine_guid: self.machine_guid.clone(),
             system_uuid: self.system_uuid.clone(),
-            terminal_sn: self.terminal_sn.clone(),
             cpu: self.cpu.clone(),
             cpu_model: self.cpu_model.clone(),
             macs: list(&self.mac_set),
@@ -424,27 +418,27 @@ pub fn seed_local_terminal_with(
     );
 
     // ---- 路径一：MachineGuid 命中 → 刷新核对字段，锚点变化只标记待核实 ----
-    let hit: Option<(i64, String, String, String, i64, String)> = conn
+    let hit: Option<(i64, String, String, i64, String)> = conn
         .query_row(
-            "SELECT id, system_uuid, terminal_sn, cpu, state, audit \
+            "SELECT id, system_uuid, cpu, state, audit \
              FROM terminals WHERE machine_guid=?1",
             params![a11::util::guid_text_to_blob(&a.machine_guid)],
             |r| {
                 use a11::rusqlite::types::Value;
                 let uuid: Value = r.get(1)?;
-                let cpu: Value = r.get(3)?;
+                let cpu: Value = r.get(2)?;
                 Ok((
-                    r.get(0)?, a11::util::guid_hex_from_value(&uuid), r.get(2)?,
-                    a11::util::cpu_hex_from_value(&cpu), r.get(4)?, r.get(5)?,
+                    r.get(0)?, a11::util::guid_hex_from_value(&uuid),
+                    a11::util::cpu_hex_from_value(&cpu), r.get(3)?, r.get(4)?,
                 ))
             },
         )
         .ok();
 
-    if let Some((tid, old_uuid, old_sn, old_cpu, state, old_audit)) = hit {
+    if let Some((tid, old_uuid, old_cpu, state, old_audit)) = hit {
         let old_macs = a11::db::load_terminal_macs(conn, tid)?;
         let old_disks = a11::db::load_terminal_disks(conn, tid)?;
-        let stored = a11::terminal::Anchors::new("", &old_uuid, &old_sn, &old_cpu, &old_macs, &old_disks);
+        let stored = a11::terminal::Anchors::new("", &old_uuid, &old_cpu, &old_macs, &old_disks);
         let changes = a11::terminal::anchor_changes(&stored, &a);
         // 锚点变化 → bit0 核实异常；os_install_time 变化 → bit1 软件ID变化存疑。
         let mut new_state = a11::terminal::state_with_abnormal(state, !changes.is_empty());
@@ -458,9 +452,9 @@ pub fn seed_local_terminal_with(
         } else {
             serde_json::json!({
                 "type": "seed_anchor_change", "at": at, "by": by, "changes": changes,
-                "old": {"system_uuid":old_uuid,"terminal_sn":old_sn,"cpu":old_cpu,
+                "old": {"system_uuid":old_uuid,"cpu":old_cpu,
                         "mac_set":old_macs,"disk_serial_set":old_disks},
-                "new": {"system_uuid":a.system_uuid,"terminal_sn":a.terminal_sn,"cpu":a.cpu,
+                "new": {"system_uuid":a.system_uuid,"cpu":a.cpu,
                         "mac_set":a.mac_set,"disk_serial_set":a.disk_serial_set}
             })
         };
@@ -497,28 +491,28 @@ pub fn seed_local_terminal_with(
     // ---- 路径二：MachineGuid 不中但锚点吻合 = 同机重装，沿用记录 ----
     // 仅遍历真实终端（排除兜底 id）；mac/disk 从独立表读。
     let mut stmt = conn.prepare(
-        "SELECT id, machine_guid, system_uuid, terminal_sn, cpu, state, audit \
+        "SELECT id, machine_guid, system_uuid, cpu, state, audit \
          FROM terminals WHERE id<>?1",
     )?;
     let fallback = a11::terminal::TERMINAL_FALLBACK_ID;
-    let candidates: Vec<(i64, String, String, String, String, i64, String)> = stmt
+    let candidates: Vec<(i64, String, String, String, i64, String)> = stmt
         .query_map(params![fallback], |r| {
             use a11::rusqlite::types::Value;
             let guid: Value = r.get(1)?;
             let uuid: Value = r.get(2)?;
-            let cpu: Value = r.get(4)?;
+            let cpu: Value = r.get(3)?;
             Ok((
                 r.get(0)?, a11::util::guid_hex_from_value(&guid),
-                a11::util::guid_hex_from_value(&uuid), r.get(3)?,
-                a11::util::cpu_hex_from_value(&cpu), r.get(5)?, r.get(6)?,
+                a11::util::guid_hex_from_value(&uuid),
+                a11::util::cpu_hex_from_value(&cpu), r.get(4)?, r.get(5)?,
             ))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     drop(stmt);
-    for (tid, old_guid, old_uuid, old_sn, old_cpu, state, old_audit) in candidates {
+    for (tid, old_guid, old_uuid, old_cpu, state, old_audit) in candidates {
         let old_macs = a11::db::load_terminal_macs(conn, tid)?;
         let old_disks = a11::db::load_terminal_disks(conn, tid)?;
-        let stored = a11::terminal::Anchors::new("", &old_uuid, &old_sn, &old_cpu, &old_macs, &old_disks);
+        let stored = a11::terminal::Anchors::new("", &old_uuid, &old_cpu, &old_macs, &old_disks);
         if !a11::terminal::anchors_likely_same(&stored, &a) {
             continue;
         }
@@ -542,16 +536,16 @@ pub fn seed_local_terminal_with(
             || ids.next_id(IdKind::Disk).as_i64(),
         )?;
         conn.execute(
-            "UPDATE terminals SET machine_guid=?1, system_uuid=?2, terminal_sn=?3, cpu=?4, \
-             cpu_model=?5, brand_model=?6, terminal_kind=?7, memory=?8, \
-             gpu=?9, os_version=?10, os_install_time=?11, \
-             state=?12, last_hello=?13, audit=?14 WHERE id=?15",
+            "UPDATE terminals SET machine_guid=?1, system_uuid=?2, cpu=?3, \
+             cpu_model=?4, brand_model=?5, terminal_kind=?6, memory=?7, \
+             gpu=?8, os_version=?9, os_install_time=?10, \
+             state=?11, last_hello=?12, audit=?13 WHERE id=?14",
             params![
                 a11::util::guid_text_to_blob(&a.machine_guid),
                 a11::util::guid_text_to_blob(&a.system_uuid),
-                a.terminal_sn, a11::util::cpu_hex_to_i64(&a.cpu), d.cpu_model.trim(),
+                a11::util::cpu_hex_to_i64(&a.cpu), d.cpu_model.trim(),
                 check.0, d.terminal_kind, check.1, check.2, check.3,
-                check.4, // os_install_time（?11）
+                check.4, // os_install_time（?10）
                 new_state, at_i64, push_audit(&old_audit, event), tid,
             ],
         )?;
@@ -566,22 +560,21 @@ pub fn seed_local_terminal_with(
     let audit = serde_json::json!({"type":"seed_local","at":at,"by":by}).to_string();
     conn.execute(
         "INSERT INTO terminals \
-         (id, machine_guid, system_uuid, terminal_sn, cpu, cpu_model, brand_model, terminal_kind, \
+         (id, machine_guid, system_uuid, cpu, cpu_model, brand_model, terminal_kind, \
           memory, gpu, os_version, os_install_time, \
           state, edit_mask, last_hello, audit) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,0,?14,?15)",
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0,?13,?14)",
         params![
             id,
             a11::util::guid_text_to_blob(&a.machine_guid),
             a11::util::guid_text_to_blob(&a.system_uuid),
-            a.terminal_sn,
             a11::util::cpu_hex_to_i64(&a.cpu),
             d.cpu_model.trim(),
             check.0, d.terminal_kind, check.1, check.2, check.3,
-            check.4, // os_install_time（?12）
-            0i64,    // state（?13）：新设备无异常位
-            at_i64,  // last_hello（?14）
-            audit,   // ?15
+            check.4, // os_install_time（?11）
+            0i64,    // state（?12）：新设备无异常位
+            at_i64,  // last_hello（?13）
+            audit,   // ?14
         ],
     )?;
     // 独立指纹表：新设备写入 mac/disk。
@@ -734,7 +727,7 @@ mod tests {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(
             "CREATE TABLE terminals (\
-             id INTEGER PRIMARY KEY, machine_guid BLOB, system_uuid BLOB, terminal_sn TEXT, \
+             id INTEGER PRIMARY KEY, machine_guid BLOB, system_uuid BLOB, \
              cpu INTEGER, cpu_model TEXT, brand_model TEXT, terminal_kind INTEGER, \
              memory TEXT, gpu TEXT, os_version TEXT, os_install_time INTEGER, \
              no INTEGER, asset_no TEXT, department INTEGER, owner INTEGER, owner_suffix TEXT, \
@@ -749,11 +742,10 @@ mod tests {
         c
     }
 
-    fn dev(guid: &str, uuid: &str, sn: &str, cpu: &str) -> LocalTerminal {
+    fn dev(guid: &str, uuid: &str, cpu: &str) -> LocalTerminal {
         LocalTerminal {
             machine_guid: guid.into(),
             system_uuid: uuid.into(),
-            terminal_sn: sn.into(),
             cpu: cpu.into(),
             brand_model: "ACME Box".into(),
             memory: "16GB".into(),
@@ -765,7 +757,7 @@ mod tests {
     fn seed_then_refresh_updates_check_fields_without_duplicate() {
         let c = test_conn();
         let mut ids = BeijingTimeId::new(0);
-        let d = dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "0000000000000001");
+        let d = dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "0000000000000001");
         assert!(seed_local_terminal_with(&c, &mut ids, "test", &d)
             .unwrap()
             .is_some());
@@ -791,7 +783,7 @@ mod tests {
     fn anchor_change_marks_review_and_keeps_old_anchor() {
         let c = test_conn();
         let mut ids = BeijingTimeId::new(0);
-        let d = dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "0000000000000001");
+        let d = dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "0000000000000001");
         seed_local_terminal_with(&c, &mut ids, "test", &d).unwrap();
         let mut d2 = d.clone();
         d2.cpu = "00000000000000FF".into();
@@ -814,9 +806,9 @@ mod tests {
     fn changed_guid_same_machine_reuses_row() {
         let c = test_conn();
         let mut ids = BeijingTimeId::new(0);
-        let d = dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "0000000000000001");
+        let d = dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "0000000000000001");
         seed_local_terminal_with(&c, &mut ids, "test", &d).unwrap();
-        let d2 = dev("22222222-2222-2222-2222-222222222222", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "0000000000000001");
+        let d2 = dev("22222222-2222-2222-2222-222222222222", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "0000000000000001");
         let msg = seed_local_terminal_with(&c, &mut ids, "test", &d2)
             .unwrap()
             .unwrap();
@@ -841,8 +833,8 @@ mod tests {
     fn different_machine_inserts_new_row() {
         let c = test_conn();
         let mut ids = BeijingTimeId::new(0);
-        seed_local_terminal_with(&c, &mut ids, "test", &dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "sn-1", "0000000000000001")).unwrap();
-        let msg = seed_local_terminal_with(&c, &mut ids, "test", &dev("33333333-3333-3333-3333-333333333333", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "sn-3", "0000000000000003"))
+        seed_local_terminal_with(&c, &mut ids, "test", &dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "0000000000000001")).unwrap();
+        let msg = seed_local_terminal_with(&c, &mut ids, "test", &dev("33333333-3333-3333-3333-333333333333", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "0000000000000003"))
             .unwrap()
             .unwrap();
         assert!(msg.contains("补录"), "{msg}");
@@ -860,7 +852,6 @@ mod tests {
         seed_local_terminal_with(&c, &mut ids, "test", &dev(
             "11111111-1111-1111-1111-111111111111",
             "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-            "sn-1",
             "0000000000000001",
         ))
         .unwrap();
@@ -892,7 +883,6 @@ mod tests {
         let mut d = dev(
             "11111111-1111-1111-1111-111111111111",
             "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-            "sn-1",
             "BFEBFBFF000306C3",
         );
         d.cpu_model = "Intel(R) Core(TM) i5-4590 CPU @ 3.30GHz".into();
@@ -919,7 +909,6 @@ mod tests {
         let d = dev(
             "0ea3ea04-b02a-4155-a749-0e34802eca66",
             "abcdef01-2222-3333-4444-555566667777",
-            "sn-1",
             "0000000000000001",
         );
         seed_local_terminal_with(&c, &mut ids, "test", &d).unwrap();
@@ -947,7 +936,6 @@ mod tests {
         let mut d = dev(
             "11111111-1111-1111-1111-111111111111",
             "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-            "sn-1",
             "0000000000000001",
         );
         d.mac_set = "无线11-22-33-44-55-66,AA-BB-CC-DD-EE-FF".into();
