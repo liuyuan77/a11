@@ -742,7 +742,7 @@ mod tests {
              security_level TEXT, usage TEXT, location TEXT, usage_state TEXT, purchase_date TEXT, \
              state INTEGER, edit_mask INTEGER, last_hello INTEGER, audit TEXT);\
              CREATE TABLE terminal_macs (\
-             id INTEGER PRIMARY KEY, terminal_id INTEGER, mac TEXT, net_type INTEGER);\
+             id INTEGER PRIMARY KEY, terminal_id INTEGER, mac INTEGER, net_type INTEGER);\
              CREATE TABLE terminal_disks (\
              id INTEGER PRIMARY KEY, terminal_id INTEGER, serial TEXT, capacity TEXT, disk_type INTEGER);",
         )

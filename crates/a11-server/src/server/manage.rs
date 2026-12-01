@@ -404,6 +404,8 @@ struct IdentityTable {
     wire_cols: &'static [usize],
     /// 这些列存 ProcessorId 的 i64 位模式，显示时还原成 16 位 hex（兼容旧 TEXT 行）。
     cpu_cols: &'static [usize],
+    /// 这些列存 48 位 MAC 的 i64 值，显示时还原成 AA-BB-CC-DD-EE-FF（兼容旧 TEXT 行）。
+    mac_cols: &'static [usize],
     /// 这些列存 UUID 的 BLOB(16)，显示时还原成 36 位小写连字符文本（兼容旧 TEXT 行）。
     guid_cols: &'static [usize],
 }
@@ -432,6 +434,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             id_time_cols: &[],
             wire_cols: &[0],
             cpu_cols: &[],
+            mac_cols: &[],
             guid_cols: &[],
         },
         "departments" => IdentityTable {
@@ -443,6 +446,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             id_time_cols: &[],
             wire_cols: &[0, 2],
             cpu_cols: &[],
+            mac_cols: &[],
             guid_cols: &[],
         },
         "department_members" => IdentityTable {
@@ -454,6 +458,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             id_time_cols: &[],
             wire_cols: &[0, 1],
             cpu_cols: &[],
+            mac_cols: &[],
             guid_cols: &[],
         },
         "terminals" => IdentityTable {
@@ -475,6 +480,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             id_time_cols: &[],
             wire_cols: &[0],
             cpu_cols: &[4],
+            mac_cols: &[],
             guid_cols: &[1, 2],
         },
         "monitors" => IdentityTable {
@@ -490,10 +496,11 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             id_time_cols: &[0],
             wire_cols: &[],
             cpu_cols: &[],
+            mac_cols: &[],
             guid_cols: &[],
         },
         "terminal_macs" => IdentityTable {
-            label: "终端 MAC（多对 1；0=有线 1=无线；按 id 排序）",
+            label: "终端 MAC（多对 1；0=有线 1=无线；先有线后无线、按 MAC 值升序配 id）",
             headers: &["id", "terminal_id", "mac", "net_type"],
             sql: "SELECT id, terminal_id, mac, net_type FROM terminal_macs ORDER BY id",
             decode_card_col: None,
@@ -501,6 +508,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             id_time_cols: &[0],
             wire_cols: &[1],
             cpu_cols: &[],
+            mac_cols: &[2],
             guid_cols: &[],
         },
         "terminal_disks" => IdentityTable {
@@ -512,6 +520,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             id_time_cols: &[0],
             wire_cols: &[1],
             cpu_cols: &[],
+            mac_cols: &[],
             guid_cols: &[],
         },
         // 运行日志 v3.7 归位身份库 main.app_log：id 自带时间（低 48 位）与类型（高 14 位 kind），无 ts 列。
@@ -535,6 +544,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             id_time_cols: &[0],
             wire_cols: &[],
             cpu_cols: &[],
+            mac_cols: &[],
             guid_cols: &[],
         },
         _ => return None,
@@ -784,6 +794,16 @@ fn read_identity_table(db: &Connection, spec: &IdentityTable) -> Result<(Vec<Str
             if let Some(v) = cells.get_mut(i) {
                 *v = json!(match v {
                     Value::Number(n) => n.as_i64().map(a11::util::cpu_i64_to_hex).unwrap_or_default(),
+                    Value::String(s) => s.clone(),
+                    _ => String::new(),
+                });
+            }
+        }
+        // MAC 以 48 位 i64 压缩存储，显示时还原成 AA-BB-CC-DD-EE-FF（旧 TEXT 行原样保留）。
+        for &i in spec.mac_cols {
+            if let Some(v) = cells.get_mut(i) {
+                *v = json!(match v {
+                    Value::Number(n) => n.as_i64().map(a11::util::mac_i64_to_text).unwrap_or_default(),
                     Value::String(s) => s.clone(),
                     _ => String::new(),
                 });

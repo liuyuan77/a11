@@ -72,7 +72,7 @@ const TABLE_SPECS: &[TableSpec] = &[
     },
     TableSpec {
         name: "terminal_macs",
-        label: "终端 MAC（多对 1；0=有线 1=无线；按 id 排序）",
+        label: "终端 MAC（多对 1；0=有线 1=无线；先有线后无线、按值升序配 id）",
         headers: &["id", "terminal_id", "mac", "net_type"],
         sql: "SELECT id, terminal_id, mac, net_type \
               FROM terminal_macs ORDER BY id LIMIT 200",
@@ -377,6 +377,7 @@ fn cell_text(table: &str, col: usize, v: Value) -> String {
         "terminal_macs" => match col {
             0 => id_time_text(v),
             1 => wire(v),
+            2 => mac(v),
             _ => plain(v),
         },
         "terminal_disks" => match col {
@@ -415,6 +416,10 @@ fn cpu(v: Value) -> String {
         Value::Integer(i) => a11::util::cpu_i64_to_hex(i),
         _ => plain(v),
     }
+}
+
+fn mac(v: Value) -> String {
+    a11::util::mac_hex_from_value(&v)
 }
 
 fn time_text(v: Value) -> String {
@@ -494,5 +499,9 @@ mod tests {
     fn cell_decoders_match_management_page() {
         assert_eq!(cell_text("users", 0, Value::Integer(0)), a11::util::to_wire(0));
         assert_eq!(cell_text("users", 1, Value::Text("张三".into())), "张三");
+        assert_eq!(
+            cell_text("terminal_macs", 2, Value::Integer(0xAABBCCDDEEFF)),
+            "AA-BB-CC-DD-EE-FF"
+        );
     }
 }

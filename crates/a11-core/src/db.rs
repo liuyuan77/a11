@@ -101,8 +101,8 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
          CREATE TABLE IF NOT EXISTS terminal_macs (
              id INTEGER PRIMARY KEY,
              terminal_id INTEGER NOT NULL,            -- 外键 → terminals.id
-             mac TEXT NOT NULL DEFAULT '',            -- 规范化大写 AA-BB-CC-DD-EE-FF
-            net_type INTEGER NOT NULL DEFAULT 0      -- 枚举：0=有线（默认），1=无线；蓝牙不采
+            mac INTEGER NOT NULL DEFAULT 0,          -- 48 位 i64 压缩值（0xAABBCCDDEEFF），显示还原 AA-BB-CC-DD-EE-FF
+           net_type INTEGER NOT NULL DEFAULT 0      -- 枚举：0=有线（默认），1=无线；蓝牙不采
          );
          -- 硬盘序列号：与主机多对 1；id 为领域 Id（kind=Disk）。
          CREATE TABLE IF NOT EXISTS terminal_disks (
@@ -209,7 +209,8 @@ fn count_table(conn: &Connection, schema: &str, table: &str) -> Result<i64> {
 // 独立表读写：MAC / 硬盘序列号（终端辅助指纹，多对 1）
 // 主表已不含 mac_set / disk_serial_set 列，认定时的集合由这两个函数拼回。
 // MAC 与硬盘均已取消 seq：按 id 先后即录入顺序，保证读写往返一致；
-// MAC 先有线后无线，硬盘先固态后机械。
+// MAC 先有线后无线、同类按 48 位值升序；硬盘先固态后机械、同类按容量降序。
+// MAC 库内存 48 位 i64，读出还原 AA-BB-CC-DD-EE-FF 文本供指纹比对。
 // ============================================================
 
 /// 读某终端的 MAC 列表，拼成规范化逗号串（供 `Anchors` 比对）。
@@ -218,9 +219,14 @@ pub fn load_terminal_macs(conn: &Connection, tid: i64) -> Result<String> {
         "SELECT mac FROM terminal_macs WHERE terminal_id=?1 ORDER BY id",
     )?;
     let rows = stmt
-        .query_map(params![tid], |r| r.get::<_, String>(0))?
-        .collect::<std::result::Result<Vec<String>, _>>()?;
-    Ok(rows.join(","))
+        .query_map(params![tid], |r| r.get::<_, i64>(0))?
+        .collect::<std::result::Result<Vec<i64>, _>>()?;
+    Ok(rows
+        .into_iter()
+        .map(crate::util::mac_i64_to_text)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(","))
 }
 
 /// 读某终端的硬盘序列号列表，拼成规范化逗号串。
@@ -252,8 +258,9 @@ fn mac_net_type_and_text(text: &str) -> (i64, &str) {
     (0, t)
 }
 
-/// 覆盖写某终端的 MAC 列表：先删旧行，按先有线后无线排序后分配 id。
-/// 上报串里无线项可带 `无线` 前缀；入库剥前缀只存纯 MAC，并以 `net_type=1` 标记。
+/// 覆盖写某终端的 MAC 列表：先删旧行，按「先有线后无线、同类按 MAC 值升序」排序后分配 id。
+/// 上报串里无线项可带 `无线` 前缀；入库剥前缀只存 48 位 i64 值，并以 `net_type=1` 标记。
+/// 排序键 = (net_type, mac_i64, 原上报顺序)，确保 id 先后即录入先后且可复现。
 /// `next_id` 为领域 id 分配器（调用方用 `ids.next_id(IdKind::Mac)`，返回已编码的 raw i64）。
 pub fn replace_terminal_macs<F>(
     conn: &Connection,
@@ -265,25 +272,34 @@ where
     F: FnMut() -> i64,
 {
     conn.execute("DELETE FROM terminal_macs WHERE terminal_id=?1", params![tid])?;
-    let mut rows: Vec<(String, i64, usize)> = mac_csv
+    let mut rows: Vec<(i64, i64, usize)> = mac_csv
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .enumerate()
         .filter_map(|(order, text)| {
             let (net_type, clean) = mac_net_type_and_text(text);
-            let mac = crate::terminal::normalize_macs(&[clean.to_string()]);
-            if mac.is_empty() {
+            let mac_text = crate::terminal::normalize_macs(&[clean.to_string()]);
+            if mac_text.is_empty() {
                 None
             } else {
-                Some((mac, net_type, order))
+                let value = crate::util::mac_text_to_i64(&mac_text);
+                if value == 0 {
+                    None
+                } else {
+                    Some((value, net_type, order))
+                }
             }
         })
         .collect();
     if rows.is_empty() {
         return Ok(());
     }
-    rows.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)));
+    rows.sort_by(|a, b| {
+        a.1.cmp(&b.1)
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.2.cmp(&b.2))
+    });
     let mut stmt = conn.prepare(
         "INSERT INTO terminal_macs (id, terminal_id, mac, net_type) \
          VALUES (?1, ?2, ?3, ?4)",
@@ -724,17 +740,17 @@ mod tests {
     }
 
     #[test]
-    fn terminal_macs_wired_first_and_wireless_prefix_stripped() {
+    fn terminal_macs_wired_first_then_value_asc_and_prefix_stripped() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(&identity_schema()).unwrap();
         let tid = 41i64;
 
-        // 上报顺序：无线、有线、WiFi；录入应按有线 → 无线（原顺序）→ WiFi。
+        // 上报顺序：无线、有线、WiFi；录入应按有线 → 无线按值升序（11… < 66…）。
         let mut next = 2000;
         replace_terminal_macs(
             &conn,
             tid,
-            "无线11-22-33-44-55-66,AA-BB-CC-DD-EE-FF,wifi 66-77-88-99-AA-BB",
+            "无线66-77-88-99-AA-BB,AA-BB-CC-DD-EE-FF,wifi 11-22-33-44-55-66",
             || {
                 let id = next;
                 next += 1;
@@ -743,7 +759,7 @@ mod tests {
         )
         .unwrap();
 
-        let rows: Vec<(String, i64)> = conn
+        let rows: Vec<(i64, i64)> = conn
             .prepare(
                 "SELECT mac, net_type FROM terminal_macs \
                  WHERE terminal_id=?1 ORDER BY id",
@@ -756,9 +772,9 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("AA-BB-CC-DD-EE-FF".to_string(), 0),
-                ("11-22-33-44-55-66".to_string(), 1),
-                ("66-77-88-99-AA-BB".to_string(), 1),
+                (0xAABBCCDDEEFFi64, 0),
+                (0x112233445566i64, 1),
+                (0x66778899AABBi64, 1),
             ]
         );
         assert_eq!(
@@ -766,15 +782,16 @@ mod tests {
             "AA-BB-CC-DD-EE-FF,11-22-33-44-55-66,66-77-88-99-AA-BB"
         );
 
-        let cols: Vec<String> = conn
+        let cols: Vec<(String, String)> = conn
             .prepare("PRAGMA table_info(terminal_macs)")
             .unwrap()
-            .query_map([], |r| r.get::<_, String>(1))
+            .query_map([], |r| Ok((r.get(1)?, r.get(2)?)))
             .unwrap()
             .collect::<std::result::Result<Vec<_>, rusqlite::Error>>()
             .unwrap();
-        assert!(cols.contains(&"net_type".to_string()));
-        assert!(!cols.contains(&"seq".to_string()));
+        assert!(cols.iter().any(|(n, t)| n == "mac" && t == "INTEGER"));
+        assert!(cols.iter().any(|(n, _)| n == "net_type"));
+        assert!(!cols.iter().any(|(n, _)| n == "seq"));
     }
 
     #[test]

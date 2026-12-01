@@ -125,6 +125,40 @@ pub fn cpu_hex_from_value(v: &crate::rusqlite::types::Value) -> String {
     }
 }
 
+/// MAC 规范化文本（`AA-BB-CC-DD-EE-FF`，12 位十六进制）→ 48 位 i64 值，用于库内压缩存储。
+/// 只取十六进制数字；不足/超过 12 位或为空返回 0。例：`AA-BB-CC-DD-EE-FF` → `0xAABBCCDDEEFF`。
+/// 48 位最大 `0xFFFFFFFFFFFF` 仍在 i64 正数区，无符号问题。
+pub fn mac_text_to_i64(text: &str) -> i64 {
+    let hex: Vec<u8> = text.bytes().filter(|b| b.is_ascii_hexdigit()).collect();
+    if hex.len() != 12 {
+        return 0;
+    }
+    let s = std::str::from_utf8(&hex).unwrap_or("");
+    u64::from_str_radix(s, 16).map(|v| v as i64).unwrap_or(0)
+}
+
+/// 库内 48 位 i64 → 规范化 MAC 文本（`AA-BB-CC-DD-EE-FF` 大写）；0 表示未填，返回空串。
+pub fn mac_i64_to_text(v: i64) -> String {
+    if v == 0 {
+        return String::new();
+    }
+    let h = format!("{:012X}", v as u64);
+    format!(
+        "{}-{}-{}-{}-{}-{}",
+        &h[0..2], &h[2..4], &h[4..6], &h[6..8], &h[8..10], &h[10..12]
+    )
+}
+
+/// 数据库单元格（整数压缩值或旧 TEXT 行）→ MAC 文本，兼容迁移前旧库。
+pub fn mac_hex_from_value(v: &crate::rusqlite::types::Value) -> String {
+    use crate::rusqlite::types::Value;
+    match v {
+        Value::Integer(n) => mac_i64_to_text(*n),
+        Value::Text(s) => s.trim().to_string(),
+        _ => String::new(),
+    }
+}
+
 /// GUID/UUID 文本（36 字符，含连字符）→ 16 字节二进制，库内以 BLOB(16) 压缩存储。
 /// 只取 32 位十六进制数字；不足或为空返回空 Vec（对应 SQLite 空 BLOB）。
 pub fn guid_text_to_blob(text: &str) -> Vec<u8> {
@@ -259,6 +293,28 @@ mod tests {
         let v = cpu_hex_to_i64("BFEBFBFF000306C3");
         assert_eq!(cpu_hex_from_value(&Value::Integer(v)), "BFEBFBFF000306C3");
         assert_eq!(cpu_hex_from_value(&Value::Null), "");
+    }
+
+    #[test]
+    fn mac_text_i64_roundtrip() {
+        assert_eq!(mac_text_to_i64("AA-BB-CC-DD-EE-FF"), 0xAABBCCDDEEFFi64);
+        assert_eq!(mac_text_to_i64("aa:bb:cc:dd:ee:ff"), 0xAABBCCDDEEFFi64);
+        assert_eq!(mac_text_to_i64("AABBCCDDEEFF"), 0xAABBCCDDEEFFi64);
+        assert_eq!(mac_i64_to_text(0xAABBCCDDEEFFi64), "AA-BB-CC-DD-EE-FF");
+        assert_eq!(mac_i64_to_text(0), "");
+        // 全 1 的 48 位 MAC 仍在正数区。
+        assert_eq!(mac_i64_to_text(mac_text_to_i64("FF-FF-FF-FF-FF-FF")), "FF-FF-FF-FF-FF-FF");
+        assert_eq!(mac_text_to_i64(""), 0);
+        assert_eq!(mac_text_to_i64("AA-BB-CC"), 0);
+        assert_eq!(mac_text_to_i64("GG-HH-II-JJ-KK-LL"), 0);
+    }
+
+    #[test]
+    fn mac_hex_from_value_compat() {
+        use crate::rusqlite::types::Value;
+        assert_eq!(mac_hex_from_value(&Value::Integer(0xAABBCCDDEEFF)), "AA-BB-CC-DD-EE-FF");
+        assert_eq!(mac_hex_from_value(&Value::Text("AA-BB-CC-DD-EE-FF".into())), "AA-BB-CC-DD-EE-FF");
+        assert_eq!(mac_hex_from_value(&Value::Null), "");
     }
 
     #[test]
