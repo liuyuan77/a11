@@ -6,9 +6,9 @@
 //!
 //! - 合并块改为「列值向下填充」：合并单元格在 xlsx 中只有左上角有值，
 //!   向下填充与解析合并区域等价，且对无合并块的普通表格同样有效。
-//! - 身份证校验沿用领域内核 `model::identity::valid_card`（GB11643）；压缩成 i64
-//!   由服务端导入阶段用 `IdCard` 完成（62 位布局）。**压缩值仅作登录标识，不用于用户 ID**，
-//!   用户 ID 一律由 `TimeId::next_id` / `add1_id` 生成。
+//! - 身份证校验沿用领域内核 `model::identity::valid_card`（GB11643）；只用于推导初始密码，
+//!   **a11 不存身份证、不按身份证查重**（已归人事库）。用户 ID 一律由 `TimeId::next_id` /
+//!   `add1_id` 生成。
 //! - 花名册 K 列「企业邮箱」**可选**（空 / `/` 视为未填），不是登录标识、不查重、
 //!   不建唯一索引；填了则须是小写完整地址。手机号保持字符串，便于 `LIKE` 查找。
 //!
@@ -439,14 +439,14 @@ pub fn write_users(
     users: &[RosterUser],
 ) -> Result<(usize, Vec<ImportSkipped>)> {
     use rusqlite::params;
-    use crate::model::{IdCard, IdKind};
+    use crate::model::IdKind;
     use crate::util::hash_password;
 
     let mut created = 0usize;
     let mut skipped_rows: Vec<ImportSkipped> = Vec::new();
 
-    // 待写入行：(id, hash, name, dept, phone, email, id_card_i64)
-    let mut pending: Vec<(i64, String, String, String, String, String, i64)> = Vec::new();
+    // 待写入行：(id, hash, name, dept, phone, email)
+    let mut pending: Vec<(i64, String, String, String, String, String)> = Vec::new();
     for u in users {
         // 防御篡改：按与解析阶段完全相同的严格规则复核
         let (phone, email, card) = match validate_row(&u.name, &u.phone, &u.email, &u.id_card) {
@@ -472,37 +472,13 @@ pub fn write_users(
             });
             continue;
         }
-        // 身份证压缩成 i64，存独立表 id_cards（敏感字段，不与姓名/邮箱同资源）
-        let id_card_i64 = if card.is_empty() {
-            0
-        } else {
-            IdCard::parse(&card).map(|c| c.as_i64()).unwrap_or(0)
-        };
-        // 与库内已有用户查重：仅身份证（邮箱可选、不参与查重；登录只用工号）
-        let dup: Option<String> = conn
-            .query_row(
-                "SELECT CASE
-                    WHEN ?1<>0 AND EXISTS(SELECT 1 FROM id_cards WHERE id_card_i64=?1) THEN '身份证'
-                    ELSE NULL END",
-                params![id_card_i64],
-                |r| r.get(0),
-            )
-            .unwrap_or(None);
-        if let Some(what) = dup {
-            skipped_rows.push(ImportSkipped {
-                name: u.name.clone(),
-                phone: phone.clone(),
-                dept: u.dept.clone(),
-                reason: format!("与已有用户{what}重复"),
-            });
-            continue;
-        }
+        // 身份证只参与初始密码推导，不落库、不查重（已归人事库）。
         let hash = hash_password(&password)?;
         let id = ids.next_id(IdKind::User).as_i64();
-        pending.push((id, hash, u.name.clone(), u.dept.clone(), phone, email, id_card_i64));
+        pending.push((id, hash, u.name.clone(), u.dept.clone(), phone, email));
     }
 
-    for (id, hash, name, dept, phone, email, id_card_i64) in pending {
+    for (id, hash, name, dept, phone, email) in pending {
         let res = conn.execute(
             "INSERT INTO users (id,password,name,phone,email) VALUES (?1,?2,?3,?4,?5)",
             params![id, hash, name, phone, email],
@@ -517,20 +493,13 @@ pub fn write_users(
                         params![id, dept_id],
                     )?;
                 }
-                // 身份证落独立表（剥离出 users，仅人事角色可查阅）
-                if id_card_i64 != 0 {
-                    let _ = conn.execute(
-                        "INSERT OR IGNORE INTO id_cards (user_id, id_card_i64) VALUES (?1, ?2)",
-                        params![id, id_card_i64],
-                    );
-                }
             }
-            // 唯一索引兜底冲突（目前只剩身份证）
+            // 工号由 TimeId 生成，冲突只可能是主键重复。
             Err(_) => skipped_rows.push(ImportSkipped {
                 name: name.clone(),
                 phone: phone.clone(),
                 dept: dept.clone(),
-                reason: "写入冲突（身份证与已有用户重复）".to_string(),
+                reason: "写入冲突（工号重复）".to_string(),
             }),
         }
     }
@@ -547,7 +516,6 @@ mod dept_tests {
         let schema = format!(
             "CREATE TABLE users (id INTEGER PRIMARY KEY, password TEXT NOT NULL,
                  name TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', email TEXT DEFAULT '');
-             CREATE TABLE id_cards (user_id INTEGER PRIMARY KEY, id_card_i64 INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
                  parent_id INTEGER NOT NULL DEFAULT {});
              CREATE TABLE department_members (user_id INTEGER NOT NULL, dept_id INTEGER NOT NULL,

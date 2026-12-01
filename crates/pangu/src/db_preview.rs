@@ -1,7 +1,7 @@
 //! 身份库只读预览：表结构（字段信息）+ 表内容。
 //!
 //! 口径与管理口「身份库阅读」一致：
-//! - 覆盖身份库 9 张表（users / id_cards / departments / department_members /
+//! - 覆盖身份库 8 张表（users / departments / department_members /
 //!   terminals / monitors / terminal_macs / terminal_disks / app_log 运行日志），
 //!   app_log v3.7 归位身份库；会话库不在预览范围；
 //! - 结构信息展示真实列（含 password 列名，便于核对建库结果），
@@ -31,13 +31,6 @@ const TABLE_SPECS: &[TableSpec] = &[
         label: "用户（不含密码哈希）",
         headers: &["工号", "姓名", "手机", "邮箱"],
         sql: "SELECT id, name, phone, COALESCE(email,'') FROM users ORDER BY name LIMIT 200",
-    },
-    TableSpec {
-        name: "id_cards",
-        label: "身份证（独立表）",
-        headers: &["工号", "姓名", "身份证"],
-        sql: "SELECT c.user_id, COALESCE(u.name,''), c.id_card_i64 \
-              FROM id_cards c LEFT JOIN users u ON u.id = c.user_id ORDER BY u.name LIMIT 200",
     },
     TableSpec {
         name: "departments",
@@ -371,8 +364,6 @@ fn load_table(conn: &Connection, spec: &TableSpec) -> anyhow::Result<TablePrevie
 fn cell_text(table: &str, col: usize, v: Value) -> String {
     match table {
         "users" if col == 0 => wire(v),
-        "id_cards" if col == 0 => wire(v),
-        "id_cards" if col == 2 => id_card(v),
         "departments" if col == 0 || col == 2 => wire(v),
         "department_members" => wire(v),
         "terminals" => match col {
@@ -415,14 +406,6 @@ fn wire(v: Value) -> String {
     }
 }
 
-fn id_card(v: Value) -> String {
-    match v {
-        Value::Integer(0) | Value::Null => String::new(),
-        Value::Integer(i) => a11::model::IdCard::from_i64(i).to_string(),
-        _ => plain(v),
-    }
-}
-
 fn guid(v: Value) -> String {
     a11::util::guid_hex_from_value(&v)
 }
@@ -453,7 +436,7 @@ fn id_time_text(v: Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use a11::model::{BeijingTimeId, IdCard};
+    use a11::model::BeijingTimeId;
 
     fn temp_db() -> (String, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!(
@@ -480,8 +463,8 @@ mod tests {
         assert!(p.error.is_none(), "预览读取失败：{:?}", p.error);
         assert_eq!(
             p.tables.len(),
-            9,
-            "身份库应有 9 张表（含 app_log 和三张终端独立表）"
+            8,
+            "身份库应有 8 张表（含 app_log 和三张终端独立表）"
         );
         let terminals = p.tables.iter().find(|t| t.name == "terminals").unwrap();
         assert!(terminals.headers.iter().any(|h| h == "state"));
@@ -509,12 +492,6 @@ mod tests {
 
     #[test]
     fn cell_decoders_match_management_page() {
-        // 校验位由压缩值重算，测试样本须用校验码正确的号码。
-        let raw = IdCard::parse("110101199003075613").unwrap().as_i64();
-        assert_eq!(
-            cell_text("id_cards", 2, Value::Integer(raw)),
-            "110101199003075613"
-        );
         assert_eq!(cell_text("users", 0, Value::Integer(0)), a11::util::to_wire(0));
         assert_eq!(cell_text("users", 1, Value::Text("张三".into())), "张三");
     }

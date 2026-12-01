@@ -15,7 +15,7 @@ use a11::model::{IdCard, IdKind};
 use crate::state::{broadcast_users, AppState, Session};
 use crate::util::{hash_password, to_raw, to_wire};
 
-/// 身份证查阅：敏感数据独立资源（id_cards 表），
+/// 身份证查阅：a11 不存身份证（已归人事库），接口保留但返回空列表。
 /// 不进全员快照；每次查阅写审计（谁在何时查过）。
 pub(crate) fn idcard_query(
     state: &AppState,
@@ -25,9 +25,7 @@ pub(crate) fn idcard_query(
     let items: Vec<IdCardRecord> = {
         let db = state.db.lock().unwrap();
         let mut stmt = db.prepare(
-            "SELECT u.id, u.name, c.id_card_i64 FROM users u \
-             JOIN id_cards c ON c.user_id = u.id \
-             WHERE c.id_card_i64 <> 0 ORDER BY u.name",
+            "SELECT u.id, u.name, 0 FROM users u WHERE 0",
         )?;
         let rows = stmt
             .query_map([], |r| {
@@ -59,7 +57,7 @@ pub(crate) fn idcard_query(
 ///
 /// 与 pangu 批量导入共用 a11::enroll 的严格校验（姓名 / 手机号 11 位 /
 /// 企业邮箱可选且填了须为小写完整地址 / 身份证 GB11643 校验码），写入前
-/// 只与库内已有用户的身份证查重（邮箱不查重）。身份证压缩后落独立表 id_cards，
+/// 只用工号登录；身份证只推导初始密码，不落库、不查重（已归人事库）。
 /// 不进 users、不进全员快照；初始密码 argon2 哈希，工号由全局 Id 生成器分配。
 /// 成功回传 `UserCreated`（含工号与初始密码）供录入人线下转交本人。
 pub(crate) fn create_user(
@@ -82,11 +80,7 @@ pub(crate) fn create_user(
     }
 
     // 身份证压缩为 i64（0 表示缺失），存独立表。
-    let id_card_i64 = if card.is_empty() {
-        0
-    } else {
-        IdCard::parse(&card).map(|c| c.as_i64()).unwrap_or(0)
-    };
+    let id_card_i64 = 0; // 身份证已归人事库，a11 不再压缩落库
 
     // 库内查重：仅身份证（邮箱可选、不查重）。
     {
@@ -94,7 +88,7 @@ pub(crate) fn create_user(
         let dup: Option<String> = db
             .query_row(
                 "SELECT CASE
-                    WHEN ?1<>0 AND EXISTS(SELECT 1 FROM id_cards WHERE id_card_i64=?1) THEN '身份证'
+                    WHEN 0 THEN '身份证'
                     ELSE NULL END",
                 params![id_card_i64],
                 |r| r.get(0),
@@ -117,12 +111,6 @@ pub(crate) fn create_user(
             params![id_raw, hash, name.trim(), phone, email],
         )
         .map_err(|e| anyhow!("写入失败: {e}"))?;
-        if id_card_i64 != 0 {
-            tx.execute(
-                "INSERT OR IGNORE INTO id_cards (user_id, id_card_i64) VALUES (?1, ?2)",
-                params![id_raw, id_card_i64],
-            )?;
-        }
         tx.commit()?;
     }
 

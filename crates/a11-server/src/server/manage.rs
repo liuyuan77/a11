@@ -412,7 +412,6 @@ struct IdentityTable {
 /// 会话表 groups/relations/messages 已迁至独立会话库 a11_message.db，不在身份阅读页。
 const READABLE_TABLE_NAMES: &[&str] = &[
     "users",
-    "id_cards",
     "departments",
     "department_members",
     "terminals",
@@ -429,18 +428,6 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             headers: &["工号", "姓名", "手机", "邮箱"],
             sql: "SELECT id, name, phone, COALESCE(email,'') FROM users ORDER BY name",
             decode_card_col: None,
-            time_cols: &[],
-            id_time_cols: &[],
-            wire_cols: &[0],
-            cpu_cols: &[],
-            guid_cols: &[],
-        },
-        "id_cards" => IdentityTable {
-            label: "身份证（独立表，按 user_id 关联，不进用户快照）",
-            headers: &["工号", "姓名", "身份证"],
-            sql: "SELECT c.user_id, COALESCE(u.name,''), c.id_card_i64 \
-                  FROM id_cards c LEFT JOIN users u ON u.id = c.user_id ORDER BY u.name",
-            decode_card_col: Some(2),
             time_cols: &[],
             id_time_cols: &[],
             wire_cols: &[0],
@@ -557,7 +544,6 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
 /// 期望结构：服务端开库时校验的就是这些表/列，页面把校验结果直接展示出来。
 const EXPECTED_IDENTITY_SCHEMA: &[(&str, &[&str])] = &[
     ("users", &["id", "password", "name", "phone", "email"]),
-    ("id_cards", &["user_id", "id_card_i64"]),
     ("departments", &["id", "name", "parent_id"]),
     ("department_members", &["user_id", "dept_id"]),
     (
@@ -622,8 +608,8 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
             stmt.query_map([], |r| r.get::<_, String>(1))?
                 .collect::<std::result::Result<Vec<_>, _>>()?
         };
-        // 废弃列清单只针对 users：id_card_i64 在 users 是旧列，
-        // 在 id_cards 表本身却是正经列，不能一视同仁判红。
+        // 废弃列清单只针对 users：id_card_i64 是旧版 users 的残留列，
+        // 当前结构已无 id_cards 表，不再单独核对。
         let legacy: Vec<String> = if *table == "users" {
             actual
                 .iter()
@@ -900,13 +886,13 @@ mod tests {
             assert!(!spec.headers.is_empty(), "{name} 缺少表头");
         }
         // 白名单外一律拒绝（含系统表与变体拼写）。
-        for bad in ["sqlite_master", "users_password", "", "id_cards;DROP TABLE users"] {
+        for bad in ["sqlite_master", "users_password", "", "id_cards", "id_cards;DROP TABLE users"] {
             assert!(identity_table_spec(bad).is_none(), "{bad} 不应可读");
         }
-        // 只有 id_cards 需要解压身份证列。
+        // 身份证已归人事库，可读表不再需要解压身份证列。
         for name in READABLE_TABLE_NAMES {
             let spec = identity_table_spec(name).unwrap();
-            assert_eq!(spec.decode_card_col.is_some(), *name == "id_cards");
+            assert!(spec.decode_card_col.is_none(), "{name} 不应读取身份证");
         }
     }
 

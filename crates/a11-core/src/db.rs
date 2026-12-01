@@ -19,7 +19,7 @@ use crate::model::{BeijingTimeId, DEPARTMENT_ROOT_ID};
 use crate::util::{hash_password, to_wire};
 
 /// 身份库默认路径；可用环境变量 A11_DB 覆盖（便于独立测试实例）。
-/// 身份库只含 users/departments/department_members/id_cards/terminals，必须由盘古工具创建。
+/// 身份库只含 users/departments/department_members/terminals，必须由盘古工具创建。
 pub const DB_PATH: &str = "a11_identity.db";
 /// 会话库固定为身份库同目录 `a11_message.db`，含 groups/relations/messages/offline_queue。
 /// 会话数据与身份数据分文件：身份库不再承载任何聊天/群成员关系。
@@ -51,11 +51,6 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              user_id INTEGER NOT NULL,
              dept_id INTEGER NOT NULL,
              PRIMARY KEY (user_id, dept_id)
-         );
-         -- 身份证独立表：敏感字段不与 users 同资源，经专用接口查阅。
-         CREATE TABLE IF NOT EXISTS id_cards (
-             user_id INTEGER PRIMARY KEY,
-             id_card_i64 INTEGER NOT NULL DEFAULT 0
          );
          CREATE TABLE IF NOT EXISTS terminals (
              -- 认定锚点（id 为第一锚点，其余验证 id 匹配性；机器产生、无人工干预）
@@ -165,7 +160,6 @@ const MESSAGE_SCHEMA: &str = "
 
 /// 唯一性索引（盘古建库时创建；服务端不建索引）。
 const INDEX_SCHEMA: &str = "
-         CREATE UNIQUE INDEX IF NOT EXISTS idx_id_cards_card ON id_cards(id_card_i64) WHERE id_card_i64<>0;
          CREATE INDEX IF NOT EXISTS idx_users_name ON users(name);
          CREATE INDEX IF NOT EXISTS idx_departments_parent ON departments(parent_id);
          CREATE INDEX IF NOT EXISTS idx_dept_members_dept ON department_members(dept_id);";
@@ -304,7 +298,7 @@ where
 fn verify_identity(conn: &Connection) -> Result<()> {
     // app_log 也在身份库（v3.7 从资源库归位），与其余身份表一同校验。
     for table in [
-        "users", "id_cards", "terminals", "departments", "department_members", APP_LOG_TABLE,
+        "users", "terminals", "departments", "department_members", APP_LOG_TABLE,
         "monitors", "terminal_macs", "terminal_disks",
     ] {
         if count_table(conn, "main", table)? == 0 {
