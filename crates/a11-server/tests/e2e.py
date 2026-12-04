@@ -24,7 +24,8 @@ import time
 import urllib.error
 import urllib.request
 
-BASE = "http://127.0.0.1:42024"
+import os
+BASE = os.environ.get("A11_E2E_BASE", "http://127.0.0.1:42024")
 # 用户名加随机后缀，测试可在已有数据的数据库上重复执行
 SUF = secrets.token_hex(3)
 

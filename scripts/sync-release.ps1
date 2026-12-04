@@ -15,11 +15,25 @@ if (-not (Test-Path -LiteralPath $dlSrc)) {
     New-Item -ItemType Directory -Path $dlSrc -Force | Out-Null
 }
 
+$assetsSrc = Join-Path $project 'crates\pangu\assets'
+
 Push-Location $project
 try {
-    cargo build --release --bin server --bin pangu --bin asset --bin nvwa
+    # 两阶段构建：先编运行时三件套（server/asset/nvwa），再填进盘古资源目录，
+    # 最后编 pangu——这样开天释放出的 exe 与本次发布同源，安装包自洽。
+    cargo build --release --bin server --bin asset --bin nvwa
     if ($LASTEXITCODE -ne 0) {
-        throw "cargo build failed with exit code $LASTEXITCODE"
+        throw "cargo build (runtime) failed with exit code $LASTEXITCODE"
+    }
+    New-Item -ItemType Directory -Path $assetsSrc -Force | Out-Null
+    foreach ($name in @('server.exe', 'asset.exe', 'nvwa.exe')) {
+        Copy-Item -LiteralPath (Join-Path $project "target\release\$name") `
+                  -Destination (Join-Path $assetsSrc $name) -Force
+    }
+    # 资源变更会触发 build.rs 重跑，pangu 重新嵌入最新 exe。
+    cargo build --release --bin pangu
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build (pangu) failed with exit code $LASTEXITCODE"
     }
 }
 finally {

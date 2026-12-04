@@ -117,6 +117,12 @@
       <path d="M8 11h8M8 15h8M8 19h5"/>
     </g>
   </symbol>
+  <symbol id="ico-doc" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/>
+      <path d="M14 3v6h6M8 13h8M8 17h6"/>
+    </g>
+  </symbol>
 </svg>
 
 <!-- ========== 启动舞台（常驻背景，中心承载登录/主界面，刷新不闪） ========== -->
@@ -141,7 +147,7 @@
         <span>女娲桌面</span><small>离线可用</small>
         <svg class="tool-dl" viewBox="0 0 24 24"><use href="#ico-download"/></svg>
       </a>
-      <a class="tool-chip" href="dl/asset.exe" download="asset.exe" title="固定资产：独立资产盘点工具，生成设备信息登记表.xlsx / 指纹 JSON">
+      <a class="tool-chip" href="dl/asset.exe" download="asset.exe" title="固定资产：egui 工具，设备信息提取/采集样本查看/身份库台账只读，导出设备信息登记表.xlsx / 指纹 JSON">
         <svg viewBox="0 0 24 24"><use href="#ico-clipboard"/></svg>
         <span>固定资产</span><small>资产盘点</small>
         <svg class="tool-dl" viewBox="0 0 24 24"><use href="#ico-download"/></svg>
@@ -255,6 +261,14 @@
           <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-plan"/></svg>
           <span class="rail-txt">计划</span>
         </button>
+        <button class="rail-btn" data-tool="hr" title="人事" aria-label="人事">
+          <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-contacts"/></svg>
+          <span class="rail-txt">人事</span>
+        </button>
+        <button class="rail-btn" data-tool="doc" title="文档" aria-label="文档">
+          <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-doc"/></svg>
+          <span class="rail-txt">文档</span>
+        </button>
       </nav>
       <div class="rail-foot">
         <div class="rail-me">
@@ -311,6 +325,40 @@
           <p class="ph-note">计划列表预留位<br>待接入任务 / 日程业务后填充</p>
         </div>
       </section>
+
+      <section class="panel-view" id="panel-hr" style="display:none">
+        <div class="panel-head">
+          <span class="panel-title">人事编辑</span>
+          <span class="hr-pending" id="hr-pending">—</span>
+        </div>
+        <div class="hr-form">
+          <label>资源 id（十进制）</label>
+          <input id="hr-resource" placeholder="如 3096224743817316" spellcheck="false">
+          <label>操作</label>
+          <select id="hr-op">
+            <option value="2">改 Update</option>
+            <option value="1">增 Insert</option>
+            <option value="3">删 Delete</option>
+            <option value="4">标记 Mark</option>
+          </select>
+          <label>整行快照 JSON（增/改必填；删/标记可留空）</label>
+          <textarea id="hr-fields" rows="6" placeholder='{"user_id":3096224743817316,"position":"高级工程师"}' spellcheck="false"></textarea>
+          <div class="hr-actions">
+            <button class="btn btn-ghost btn-sm" id="hr-stage" type="button">暂存动作</button>
+            <button class="btn btn-primary btn-sm" id="hr-save" type="button">保存并上传</button>
+          </div>
+          <p class="hr-hint">每次编辑暂存一条增量记录；点「保存并上传」才把这段时间的所有动作压缩成一个块上传。</p>
+        </div>
+      </section>
+
+      <section class="panel-view" id="panel-doc" style="display:none">
+        <div class="panel-head">
+          <span class="panel-title">服务器文档</span>
+          <button class="btn-link" id="md-refresh" type="button">刷新</button>
+          <button class="btn-link" id="md-new" type="button">+ 新建</button>
+        </div>
+        <div class="list" id="md-file-list"></div>
+      </section>
     </div>
 
     <!-- ③ 对话列：聊天 / 通讯录 / 流程 / 计划 公用 -->
@@ -354,6 +402,42 @@
           <h2>计划</h2>
           <p>计划、任务与日程将在此列呈现，与聊天共用同一块对话区。<br>当前为模块预留位，待服务端业务就绪后接入。</p>
           <div class="ce-tags"><span>我的任务</span><span>日程安排</span><span>进度跟踪</span></div>
+        </div>
+      </section>
+
+      <section class="content-view" id="view-hr" style="display:none">
+        <div class="content-empty hr-content">
+          <div class="ce-ico"><svg viewBox="0 0 24 24"><use href="#ico-contacts"/></svg></div>
+          <h2>人事增量同步</h2>
+          <p>每个编辑动作形成一条增量记录，暂存于本机；点「保存并上传」时，
+             这段时间内的动作按资源 id 压缩成一个块上传服务器。服务器以链表保存、不合并。</p>
+          <div class="ce-tags"><span>动作级增量</span><span>点保存上传</span><span>上传前压缩</span><span>链表留存</span></div>
+          <div class="hr-log" id="hr-log"></div>
+        </div>
+      </section>
+
+      <section class="content-view" id="view-doc" style="display:none">
+        <div class="md-doc-layout">
+          <div class="md-doc-head">
+            <span class="md-doc-title" id="md-title">选择一个文档</span>
+            <span class="md-dirty" id="md-dirty"></span>
+            <div class="md-modes" id="md-modes">
+              <button type="button" data-mode="edit">编辑</button>
+              <button type="button" data-mode="both">分栏</button>
+              <button type="button" data-mode="preview" class="active">预览</button>
+            </div>
+            <button class="btn btn-primary btn-sm" id="md-save" type="button">保存</button>
+            <button class="btn btn-ghost btn-sm" id="md-delete" type="button">删除</button>
+          </div>
+          <div class="md-doc-body">
+            <div class="md-pane" id="md-edit-pane">
+              <textarea id="md-editor" spellcheck="false" placeholder="选择一个文档，或点「新建」开始编辑…"></textarea>
+            </div>
+            <div class="md-pane" id="md-preview-pane">
+              <div id="md-preview" class="md-preview"></div>
+            </div>
+          </div>
+          <div class="md-doc-status" id="md-status">未保存</div>
         </div>
       </section>
     </div>
@@ -420,6 +504,8 @@
 <script src="js/chat.js?v=25"></script>
 <script src="js/enroll.js?v=25"></script>
 <script src="js/workbench.js?v=25"></script>
+<script src="js/hr.js?v=25"></script>
+<script src="js/webmd.js?v=26"></script>
 <script src="js/app.js?v=25"></script>
 </body>
 </html>

@@ -11,6 +11,7 @@ path = "src/server/main.rs"
 
 [dependencies]
 a11-core.workspace = true
+const-time.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -20,7 +21,7 @@ tokio = { version = "1", features = ["full"] }
 axum = "0.8"
 axum-server = { version = "0.7", features = ["tls-rustls"] }
 rcgen = "0.13"
-time = "0.3"
+time = "0.3"  # 仅用于 rcgen 证书有效期边界转换；业务时间走 const-time
 rustls = { version = "0.23", features = ["ring"] }
 rustls-pemfile = "2"
 tokio-rustls = "0.26"

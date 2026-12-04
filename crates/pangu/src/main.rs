@@ -3,6 +3,8 @@
 //! **身份库只能由本工具创建**：服务端只打开既有库，不建库、不迁移、不注入
 //! 创世账号——避免任何服务端自动建身份的逻辑形成后门（2026-11-29 定调）。
 //! 花名册 Excel 解析/批量写入也只在本工具内（服务端无 Excel 导入入口）。
+//! 设备信息的独立提取与样本查看已移交固定资产工具 `asset`（同为 egui）；
+//! 本工具只在「开天」时把当前设备补录进身份库并绑 owner=PANGU，不再提供设备查看界面。
 //!
 //! GUI 流程（宁少勿错）：
 //! 1. 选择花名册 xlsx → [`a11::roster::parse_roster`] 解析 + 严格校验，
@@ -28,12 +30,75 @@ use eframe::egui;
 use rfd::FileDialog;
 
 use a11::model::BeijingTimeId;
-use a11::util::{datetime_i64_from_text, datetime_text};
 use a11::roster::{parse_roster, write_users, ImportSkipped, RosterUser};
-use a11_terminal::{list_terminals, seed_local_terminal, LocalTerminal, TerminalBrief};
 
 mod db_preview;
 use db_preview::DbPreview;
+
+// build.rs 生成：开天时释放到安装目录的运行时程序（server/nvwa/asset）。
+// 发布包里这几个 exe 由 scripts/sync-release.ps1 填进 crates/pangu/assets/，
+// 编进 pangu.exe；开发构建缺资源时为空切片，释放逻辑相应跳过。
+mod embedded_runtime {
+    include!(concat!(env!("OUT_DIR"), "/embedded_runtime.rs"));
+}
+
+/// 默认服务端配置：让开天目录拷到服务端后可直接启动（阈值/端口走内置默认）。
+const DEFAULT_SERVER_JSON: &str = "{\n  \"addr\": \"0.0.0.0:42024\",\n  \"manage_port\": 42025\n}\n";
+
+/// 安装目录 = 身份库所在目录。相对路径（如 a11_identity.db）取当前工作目录。
+fn install_dir_of(db_path: &str) -> std::path::PathBuf {
+    let p = std::path::Path::new(db_path);
+    match p.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+    }
+}
+
+/// 把编进盘古的运行时程序释放到安装目录，使其成为可整体拷贝的安装程序。
+/// 返回释放说明列表（供 GUI 日志 / CLI 输出）。空资源（开发构建）会被跳过。
+fn release_runtime(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
+    use std::fs;
+    fs::create_dir_all(dir)
+        .with_context(|| format!("创建安装目录失败：{}", dir.display()))?;
+    let mut notes = Vec::new();
+    for (name, bytes) in [
+        ("server.exe", embedded_runtime::SERVER_EXE),
+        ("asset.exe", embedded_runtime::ASSET_EXE),
+        ("nvwa.exe", embedded_runtime::NVWA_EXE),
+    ] {
+        if bytes.is_empty() {
+            notes.push(format!("[安装] {name} 未打包（开发构建），跳过"));
+            continue;
+        }
+        let target = dir.join(name);
+        fs::write(&target, bytes)
+            .with_context(|| format!("释放 {name} 失败：{}", target.display()))?;
+        notes.push(format!("[安装] 已释放 {name} → {}", target.display()));
+    }
+    // server.json 不覆盖用户已有配置（拷到服务端后可能已按现场改过）。
+    let cfg = dir.join("server.json");
+    if !cfg.exists() {
+        fs::write(&cfg, DEFAULT_SERVER_JSON)
+            .with_context(|| format!("写入默认 server.json 失败：{}", cfg.display()))?;
+        notes.push(format!("[安装] 已写入默认 server.json → {}", cfg.display()));
+    } else {
+        notes.push("[安装] server.json 已存在，保留现场配置".to_string());
+    }
+    Ok(notes)
+}
+
+/// 启动安装目录里的女娲（工作目录设为安装目录，它据此找身份库与设置）。
+fn launch_nvwa(dir: &std::path::Path) -> anyhow::Result<()> {
+    let exe = dir.join("nvwa.exe");
+    if !exe.is_file() {
+        anyhow::bail!("安装目录缺少 nvwa.exe：{}（发布包未打包该资源？）", exe.display());
+    }
+    std::process::Command::new(&exe)
+        .current_dir(dir)
+        .spawn()
+        .with_context(|| format!("启动 nvwa.exe 失败：{}", exe.display()))?;
+    Ok(())
+}
 
 fn main() -> eframe::Result {
     // 无界面建库模式：pangu.exe --init <身份库路径> [--roster <花名册.xlsx>]
@@ -45,14 +110,10 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    if args.first().map(String::as_str) == Some("--device") {
-        if let Err(e) = cli_device(&args[1..]) {
-            eprintln!("[pangu] 设备补录/查看失败：{e:#}");
-            std::process::exit(1);
-        }
-        return Ok(());
+    if let Some(first) = args.first() {
+        eprintln!("[pangu] 未知参数：{first}（设备提取/查看已移交 asset.exe；建库用 --init）");
+        std::process::exit(1);
     }
-
     // 窗口图标用 a11 紫点，覆盖 eframe 默认的 "e" 图标（exe 文件图标由 build.rs 嵌入）。
     const ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
     let icon = eframe::icon_data::from_png_bytes(ICON_PNG)
@@ -101,6 +162,15 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         let (users, skipped) = parse_roster(&bytes).context("花名册解析失败")?;
         let (created, _skipped) = write_users(&conn, &mut ids, &users)?;
         println!("[pangu] 花名册写入 {created} 人，落选 {} 行", skipped.len());
+        // 人事表导入（导入归盘古）：8 工作表 → hr_* 表 + 离职归档
+        match a11::hr_xlsx::import_hr(&conn, &mut ids, &bytes) {
+            Ok(rep) => println!(
+                "[pangu] 人事表导入：hr_staff {} / 变动 {} / 履历 {} / 合同 {} / 证书 {} / 离职归档 {} / 籍贯待确认 {}",
+                rep.staff, rep.change, rep.position, rep.contract, rep.certificate,
+                rep.retire_archived, rep.native_unresolved
+            ),
+            Err(e) => eprintln!("[pangu] 人事表导入失败（不影响账号建库）：{e:#}"),
+        }
         if created > 0 {
             match export_number_csv(&conn, db_path) {
                 Ok(p) => println!("[pangu] 姓名-号码对照表：{p}"),
@@ -108,39 +178,13 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
             }
         }
     }
-    Ok(())
-}
-
-/// 无界面设备补录/查看：`pangu.exe --device <身份库路径>`。
-/// 对已有库也生效（刷新核对字段、锚点变化标记待核实），并打印设备台账。
-fn cli_device(args: &[String]) -> anyhow::Result<()> {
-    let db_path = args
-        .first()
-        .ok_or_else(|| anyhow::anyhow!("用法：pangu.exe --device <身份库路径>"))?;
-    anyhow::ensure!(
-        std::path::Path::new(db_path).exists(),
-        "身份库不存在：{db_path}"
-    );
-    let mut ids = BeijingTimeId::new(0);
-    let conn = a11::rusqlite::Connection::open(db_path).context("打开身份库失败")?;
-    // 定稿 v2：新库全部为 i64 时间 / i64 cpu / BLOB guid，无旧库迁移；结构不符请用盘古重建。
-    match seed_local_terminal(&conn, &mut ids, "pangu-cli-device")? {
-        Some(msg) => println!("[pangu] {msg}"),
-        None => println!("[pangu] 本机设备未补录（MachineGuid 缺失）"),
+    drop(conn);
+    // 释放运行时三件套到身份库同目录：整目录拷到服务端即为安装包。
+    match release_runtime(&install_dir_of(db_path)) {
+        Ok(notes) => for n in notes { println!("[pangu] {n}"); },
+        Err(e) => eprintln!("[pangu] 释放运行时程序失败（不影响建库）：{e:#}"),
     }
-    let rows = list_terminals(&conn)?;
-    println!("[pangu] 设备台账共 {} 条：", rows.len());
-    for t in rows {
-        println!(
-            "  {} | {} | {} | state={:#x} | abnormal={} | created={}",
-            t.id,
-            t.machine_guid,
-            t.brand_model,
-            t.state,
-            t.is_abnormal(),
-            datetime_text(t.created_at())
-        );
-    }
+    println!("[pangu] 安装目录已就绪，整目录拷贝即可部署服务端/启动女娲。");
     Ok(())
 }
 
@@ -223,10 +267,13 @@ fn load_cjk_fonts(ctx: &egui::Context) {
     eprintln!("[警告] 未找到系统中文字体，界面中文可能显示为方框");
 }
 
-/// 后台导入任务的进度消息。Done 携带（写入数, 落选数, 号码对照表路径）。
+/// 开天结果：(写入数, 落选数, 号码对照表路径, 安装目录)。
+type CreateResult = (usize, usize, Option<String>, String);
+
+/// 后台导入任务的进度消息。Done 携带开天结果。
 enum Progress {
     Log(String),
-    Done(Result<(usize, usize, Option<String>), String>),
+    Done(Result<CreateResult, String>),
 }
 
 #[derive(Default)]
@@ -247,14 +294,10 @@ struct PanguApp {
     busy: bool,
     rx: Option<Receiver<Progress>>,
     logs: Vec<String>,
-    /// 导入结果 (写入数, 落选数, 对照表路径)
-    done: Option<(usize, usize, Option<String>)>,
-    /// 本机采集到的设备指纹（启动即取，界面可查）
-    local: LocalTerminal,
-    /// 目标库里的设备台账（只读展示）
-    devices: Vec<TerminalBrief>,
-    /// 设备补录/刷新提示
-    device_msg: Option<String>,
+    /// 开天结果 (写入数, 落选数, 对照表路径, 安装目录)
+    done: Option<CreateResult>,
+    /// 启动女娲失败提示
+    launch_error: Option<String>,
     /// 身份库结构与表内容只读预览
     preview: DbPreview,
 }
@@ -263,48 +306,10 @@ impl PanguApp {
     fn new() -> Self {
         let mut app = Self {
             db_path: "a11_identity.db".to_string(),
-            local: a11_terminal::collect(),
             ..Default::default()
         };
         app.preview.refresh(&app.db_path.clone());
         app
-    }
-
-    /// 读取目标库设备台账；`do_seed=true` 时先把本机补录/刷新进去。
-    fn refresh_devices(&mut self, do_seed: bool) {
-        let path = self.db_path.trim().to_string();
-        if path.is_empty() || !std::path::Path::new(&path).exists() {
-            self.devices.clear();
-            self.device_msg = Some("数据库不存在：先开天或选择已有库".to_string());
-            return;
-        }
-        let conn = match a11::rusqlite::Connection::open(&path) {
-            Ok(c) => c,
-            Err(e) => {
-                self.devices.clear();
-                self.device_msg = Some(format!("打开库失败：{e}"));
-                return;
-            }
-        };
-        // 定稿 v2：无旧库迁移，新库全为 i64/BLOB；结构不符请用盘古重建。
-        if do_seed {
-            let mut ids = BeijingTimeId::new(0);
-            match seed_local_terminal(&conn, &mut ids, "pangu-gui") {
-                Ok(Some(msg)) => self.log(format!("[设备] {msg}")),
-                Ok(None) => self.log("[设备] 本机设备未补录（MachineGuid 缺失）"),
-                Err(e) => self.log(format!("[设备] 补录/刷新失败：{e:#}")),
-            }
-        }
-        match list_terminals(&conn) {
-            Ok(rows) => {
-                self.device_msg = Some(format!("台账 {} 条（刷新时间以库内为准）", rows.len()));
-                self.devices = rows;
-            }
-            Err(e) => {
-                self.devices.clear();
-                self.device_msg = Some(format!("读取设备台账失败：{e}"));
-            }
-        }
     }
 
     fn log(&mut self, line: impl Into<String>) {
@@ -354,7 +359,6 @@ impl PanguApp {
         {
             self.db_path = path.display().to_string();
             self.confirm_overwrite = false;
-            self.refresh_devices(false);
             self.preview.refresh(&self.db_path.clone());
         }
     }
@@ -363,6 +367,7 @@ impl PanguApp {
     fn start_creation(&mut self) {
         let db_path = self.db_path.clone();
         let users = self.users.clone();
+        let roster_path = self.roster_path.clone();
         let (tx, rx) = channel();
         self.rx = Some(rx);
         self.busy = true;
@@ -381,7 +386,7 @@ impl PanguApp {
             let send = |m: Progress| {
                 let _ = tx.send(m);
             };
-            let run = || -> anyhow::Result<(usize, usize, Option<String>)> {
+            let run = || -> anyhow::Result<CreateResult> {
                 if std::path::Path::new(&db_path).exists() {
                     send(Progress::Log(format!("[警告] 目标库已存在，将被打开复用（不删除已有数据）：{db_path}")));
                 }
@@ -399,6 +404,20 @@ impl PanguApp {
                     "[写入] 成功 {created} 人，落选 {} 行（原因见预览表）",
                     skipped.len()
                 )));
+                // 人事表导入（导入归盘古）：8 工作表 → hr_* 表 + 离职归档
+                if !roster_path.is_empty() {
+                    match std::fs::read(&roster_path)
+                        .context("重读花名册失败（人事表导入需要原始 xlsx）")
+                        .and_then(|bytes| a11::hr_xlsx::import_hr(&conn, &mut ids, &bytes))
+                    {
+                        Ok(rep) => send(Progress::Log(format!(
+                            "[人事] hr_staff {} / 变动 {} / 履历 {} / 合同 {} / 证书 {} / 离职归档 {} / 籍贯待确认 {}",
+                            rep.staff, rep.change, rep.position, rep.contract, rep.certificate,
+                            rep.retire_archived, rep.native_unresolved
+                        ))),
+                        Err(e) => send(Progress::Log(format!("[人事] 导入失败（不影响账号建库）：{e:#}"))),
+                    }
+                }
                 // 导出「姓名-号码」对照 CSV（供打印 / 工牌，登录改号码直登后的配套）
                 let csv = if created > 0 {
                     match export_number_csv(&conn, &db_path) {
@@ -414,7 +433,17 @@ impl PanguApp {
                 } else {
                     None
                 };
-                Ok((created, skipped.len(), csv))
+                drop(conn);
+                // 释放运行时三件套到身份库同目录：整目录拷到服务端即为安装包。
+                let dir = install_dir_of(&db_path);
+                match release_runtime(&dir) {
+                    Ok(notes) => for n in notes { send(Progress::Log(n)); },
+                    Err(e) => send(Progress::Log(format!(
+                        "[安装] 释放运行时程序失败（不影响建库）：{e:#}"
+                    ))),
+                }
+                send(Progress::Log("[安装] 安装目录已就绪：整目录拷贝即可部署服务端或直接启动女娲".to_string()));
+                Ok((created, skipped.len(), csv, dir.to_string_lossy().into_owned()))
             };
             match run() {
                 Ok(r) => send(Progress::Done(Ok(r))),
@@ -433,9 +462,9 @@ impl PanguApp {
                 Progress::Done(res) => {
                     finished = true;
                     match res {
-                        Ok((created, skipped, csv)) => {
-                            self.done = Some((created, skipped, csv));
+                        Ok((created, skipped, csv, install_dir)) => {
                             self.log(format!("[完成] 共写入 {created} 个用户，落选 {skipped} 行"));
+                            self.done = Some((created, skipped, csv, install_dir));
                         }
                         Err(e) => self.log(format!("[失败] {e}")),
                     }
@@ -444,7 +473,6 @@ impl PanguApp {
         }
         if finished {
             self.busy = false;
-            self.refresh_devices(false);
             self.preview.refresh(&self.db_path.clone());
         } else {
             self.rx = Some(rx);
@@ -467,7 +495,7 @@ impl eframe::App for PanguApp {
             ui.horizontal(|ui| {
                 ui.heading("pangu · a11 数据库初始化");
                 ui.separator();
-                ui.label("选花名册 → 预览 → 选库位置 → 开天 → 本机设备刷新");
+                ui.label("选花名册 → 预览 → 选库位置 → 开天（设备/人事随开天落地）");
             });
             ui.add_space(6.0);
         });
@@ -524,47 +552,6 @@ impl eframe::App for PanguApp {
                     }
                 });
             }
-            ui.add_space(10.0);
-            ui.separator();
-            ui.collapsing("本机设备采集（与服务端共用规则）", |ui| {
-                egui::Grid::new("local_dev_grid").striped(true).show(ui, |ui| {
-                    let d = &self.local;
-                    ui.label("machine_guid"); ui.label(&d.machine_guid); ui.end_row();
-                    ui.label("system_uuid"); ui.label(&d.system_uuid); ui.end_row();
-                    ui.label("cpu"); ui.label(&d.cpu); ui.end_row();
-                    ui.label("cpu_model"); ui.label(&d.cpu_model); ui.end_row();
-                    ui.label("mac_set"); ui.label(&d.mac_set); ui.end_row();
-                    ui.label("disk_serial_set"); ui.label(&d.disk_serial_set); ui.end_row();
-                    ui.label("brand_model"); ui.label(&d.brand_model); ui.end_row();
-                    ui.label("terminal_kind"); ui.label(format!("{} ({})", d.terminal_kind, a11::terminal::terminal_kind_text(d.terminal_kind))); ui.end_row();
-                    ui.label("memory"); ui.label(&d.memory); ui.end_row();
-                    ui.label("gpu"); ui.label(&d.gpu); ui.end_row();
-                    ui.label("disk_capacities"); ui.label(&d.disk_capacity); ui.end_row();
-                    ui.label("os_version"); ui.label(&d.os_version); ui.end_row();
-                    ui.label("os_install_time");
-                    ui.label(datetime_text(datetime_i64_from_text(&d.os_install_time))); ui.end_row();
-                    ui.label("monitors"); ui.label(&d.monitors); ui.end_row();
-                });
-            });
-            ui.collapsing(format!("库内设备台账（{} 条）", self.devices.len()), |ui| {
-                if self.devices.is_empty() {
-                    ui.label(egui::RichText::new("库内暂无设备记录").weak());
-                } else {
-                    egui::Grid::new("devices_grid").striped(true).show(ui, |ui| {
-                        ui.strong("id"); ui.strong("machine_guid"); ui.strong("brand_model");
-                        ui.strong("state"); ui.strong("状态"); ui.strong("建档时间"); ui.end_row();
-                        for t in &self.devices {
-                            ui.label(t.id.to_string());
-                            ui.label(&t.machine_guid);
-                            ui.label(&t.brand_model);
-                            ui.label(format!("{:#x}", t.state));
-                            ui.label(t.status_text());
-                            ui.label(datetime_text(t.created_at()));
-                            ui.end_row();
-                        }
-                    });
-                }
-            });
         });
 
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -622,31 +609,11 @@ impl eframe::App for PanguApp {
                     );
                 }
             });
-            ui.add_space(10.0);
-            // 第 4 步：设备（独立于开天，已有库也能补录 / 刷新）
-            ui.group(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label("④ 本机设备：");
-                    if ui.add_enabled(!self.busy, egui::Button::new("刷新/更新本机设备")).clicked() {
-                        self.refresh_devices(true);
-                    }
-                    if let Some(msg) = &self.device_msg {
-                        ui.label(msg);
-                    }
-                });
-                ui.label(format!(
-                    "machine_guid：{}",
-                    if self.local.machine_guid.is_empty() { "未采集到" } else { &self.local.machine_guid }
-                ));
-                ui.label(
-                    "同 GUID 刷新核对字段；锚点变化只标待核实、不覆盖旧值；MachineGuid 变了按同机沿用记录；新机器才建档。",
-                );
-            });
-            if let Some((created, skipped, csv)) = self.done.clone() {
+            if let Some((created, skipped, csv, install_dir)) = self.done.clone() {
                 ui.add_space(8.0);
                 ui.colored_label(
                     egui::Color32::LIGHT_GREEN,
-                    format!("✔ 完成：写入 {created} 人，落选 {skipped} 行"),
+                    format!("✔ 开天完成：写入 {created} 人，落选 {skipped} 行"),
                 );
                 if let Some(p) = &csv {
                     ui.colored_label(
@@ -654,9 +621,25 @@ impl eframe::App for PanguApp {
                         format!("📄 号码对照表：{p}"),
                     );
                 }
+                ui.label(format!("📦 安装目录：{install_dir}（含身份库 + server/nvwa/asset.exe + server.json）"));
                 ui.label(
-                    "把生成的库文件放到 server.exe 同目录（命名 a11_server.db）或设 A11_DB 指向它，即可启动服务端。",
+                    "整目录拷到服务端预定位置即可部署；本机可直接启动女娲做人事录入。",
                 );
+                ui.horizontal(|ui| {
+                    if ui.button("🚀 启动女娲并退出盘古").clicked() {
+                        match launch_nvwa(std::path::Path::new(&install_dir)) {
+                            Ok(()) => std::process::exit(0),
+                            Err(e) => self.launch_error = Some(format!("{e:#}")),
+                        }
+                    }
+                    if ui.button("📂 打开安装目录").clicked() {
+                        let _ = std::process::Command::new("explorer.exe")
+                            .arg(&install_dir).spawn();
+                    }
+                });
+                if let Some(e) = &self.launch_error {
+                    ui.colored_label(egui::Color32::RED, format!("启动失败：{e}"));
+                }
             }
             ui.add_space(10.0);
             let preview_path = self.db_path.clone();

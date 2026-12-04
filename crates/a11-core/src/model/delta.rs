@@ -22,6 +22,15 @@ pub struct UserView {
     pub online: bool,
 }
 
+/// 服务器 md 文件条目（文档工具列表用）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MdFileView {
+    pub name: String,
+    pub size: u64,
+    /// 修改时间（Unix 毫秒）
+    pub modified: i64,
+}
+
 /// 线上部门视图：id 与 parent_id 都是领域 id 的十进制串，走 Department kind(0x0004)。
 /// 根节点 parent_id = 0x0004<<48（高位 Department、低位 time=0），不是裸 "0"。
 /// members 为成员工号列表（十进制字符串），来自 department_members 表。
@@ -122,6 +131,30 @@ pub enum ClientMsg {
         #[serde(default)]
         id_card: String,
     },
+    /// 人事增量上传（拥有者 HR 用女娲，内部页面）：上传一个压缩块。
+    /// `start=0` 是全量包（服务端清当前链转历史、以此为新起点）；
+    /// 日常增量只传变化行，服务端以链表逐块保存、不合并（§0A）。
+    /// `device_id` 为写权凭据（写权绑唯一设备 id），服务端校验其为拥有者设备。
+    PushHrBlock {
+        device_id: String,
+        block: WireBlock,
+    },
+    /// 拉取人事增量链（读者逐项拉取 + 客户端拼接）。`since` 为空从链头开始。
+    PullHrBlocks {
+        since: String,
+        limit: usize,
+    },
+    /// ===== 服务器文档（md）：网页版查看/编辑，PC 以女娲本地编辑器为主 =====
+    /// 列出服务器 md 文件（登录可用）。
+    MdList {},
+    /// 读取一个 md 文件：path 为文件名（仅根目录，防穿越）。
+    MdRead { path: String },
+    /// 即时预览：把当前编辑内容交服务端渲染，不落盘。
+    MdRender { text: String },
+    /// 保存 md 文件：path 为空表示新建；返回最终文件名。
+    MdWrite { path: String, content: String },
+    /// 删除 md 文件（登录可用）。
+    MdDelete { path: String },
     /// 设备握手（nvwa Rust 直连，设备线①）：上报资产指纹，服务端跑认定状态机。
     /// 免登录、免 Cookie；machine_guid 为空或 nil 时回落兜底设备 Terminal:0。
     /// 锚点：machine_guid / system_uuid / cpu / macs / disk_serials；设备 SN 已取消。
@@ -198,6 +231,19 @@ pub enum ServerMsg {
         blocks: Vec<WireBlock>,
         has_more: bool,
     },
+    /// 人事增量链批次（读者逐项拉取）
+    HrBlocks {
+        blocks: Vec<WireBlock>,
+        has_more: bool,
+    },
+    /// 人事增量块上传回执：服务端已追加到链、未合并。
+    HrBlockPushed {
+        start: String,
+        end: String,
+        count: usize,
+        /// start=0 的全量包已把旧链转入历史
+        archived: bool,
+    },
     /// 单人录入完成：回传新建用户（含工号 id）与初始密码，供录入人线下转交。
     /// 身份证不进此结构（独立敏感资源，经 id_card_query 查阅）。
     UserCreated {
@@ -214,6 +260,18 @@ pub enum ServerMsg {
     IdCards {
         items: Vec<IdCardRecord>,
     },
+    /// 服务器 md 文件列表
+    MdFiles {
+        files: Vec<MdFileView>,
+    },
+    /// 一个 md 文件的内容：content 原文，html 为服务端渲染并清洗后的预览。
+    MdDoc {
+        path: String,
+        content: String,
+        html: String,
+    },
+    /// 即时预览的渲染结果（不落盘）
+    MdHtml { html: String },
     /// 设备握手确认（设备线①）：terminal_id 为设备记录 id（兜底 = Terminal:0）。
     /// status：builtin / pending（新设备，兜底权限）/ confirmed（已认定，可离线）；
     /// review = true 表示同机待核实（MachineGuid 变了但硬件锚点吻合，重装系统），

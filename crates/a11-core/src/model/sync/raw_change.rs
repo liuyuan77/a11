@@ -1,71 +1,82 @@
 //! 原始变更
 //!
-//! 块内的净变化项。操作类型由资源 ID 的符号编码：
+//! 块内的净变化项。操作类型由独立 `op` 字段给出（见 [`ChangeOp`]）：
 //!
-//! - 正数：正常资源（新增 / 修改，由 `Block::id` 进一步判定）
-//! - 负数：删除标记（`-ID`，绝对值为资源 ID）
+//! - `resource` 恒为正、只作资源标识；
+//! - `op` 给出增 / 改 / 删 / 修改标记；
+//! - `payload` 为整行快照（增删改）或标记数据（Mark），删除时为空。
+//!
+//! 取代旧「id 正负编码删除 + 与块起点比较判增删」规则。
 
 use serde::{Deserialize, Serialize};
 
 use crate::principal::ResourceId;
+
+use super::ChangeOp;
 
 // ============================================================
 // RawChange
 // ============================================================
 
 /// 原始变更（块内的净变化项）
-///
-/// - `resource`：
-///   - 正数：正常资源（新增或修改，由与 `block.id` 比较决定）
-///   - 负数：删除标记（`-ID`，绝对值为资源 ID）
-/// - `payload`：资源的序列化形式，格式由资源类型的 `K::encode` 决定。
-///   删除时为空。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawChange {
-    /// 资源标识（正数 = 正常，负数 = 删除）
+    /// 操作类型（1 增 / 2 改 / 3 删 / 4 修改标记）
+    pub op: ChangeOp,
+    /// 资源标识（恒为正，不再承载操作语义）
     pub resource: ResourceId,
-    /// 数据（删除时为空）
+    /// 数据（增/改 = 整行快照；Mark = 标记数据；删 = 空）
     pub payload: Vec<u8>,
 }
 
 impl RawChange {
-    /// 新增或修改（`resource` 为正）
-    ///
-    /// # Panics (debug)
-    ///
-    /// `resource` 为负数时 panic。
+    /// 增：新资源，首次出现。
+    pub fn insert(resource: ResourceId, payload: Vec<u8>) -> Self {
+        Self { op: ChangeOp::Insert, resource, payload }
+    }
+
+    /// 改：已存在资源，按 id 覆盖。
+    pub fn update(resource: ResourceId, payload: Vec<u8>) -> Self {
+        Self { op: ChangeOp::Update, resource, payload }
+    }
+
+    /// 删：标记资源删除，payload 为空。
+    pub fn delete(resource: ResourceId) -> Self {
+        Self { op: ChangeOp::Delete, resource, payload: Vec::new() }
+    }
+
+    /// 修改标记：只改状态/确认位，不动档案主体。
+    pub fn mark(resource: ResourceId, payload: Vec<u8>) -> Self {
+        Self { op: ChangeOp::Mark, resource, payload }
+    }
+
+    /// 兼容旧调用：消息同步场景里每条消息都是新资源，等价于 `insert`。
     pub fn alive(resource: ResourceId, payload: Vec<u8>) -> Self {
         debug_assert!(
-            !resource.time_id.is_delete(),
+            !resource.is_delete(),
             "RawChange::alive: resource must be positive"
         );
-        Self { resource, payload }
+        Self::insert(resource, payload)
     }
 
-    /// 删除（`resource` 取负）
-    ///
-    /// # Panics (debug)
-    ///
-    /// `resource` 为负数时 panic。
+    /// 兼容旧调用：等价于 `delete`（新 API 见 [`RawChange::delete`]）。
     pub fn deleted(resource: ResourceId) -> Self {
-        debug_assert!(
-            !resource.time_id.is_delete(),
-            "RawChange::deleted: resource must be positive"
-        );
-        Self {
-            resource: ResourceId::new(resource.time_id.to_delete()),
-            payload: Vec::new(),
-        }
+        Self::delete(resource)
     }
 
-    /// 是否删除标记
+    /// 是否删除标记。
     pub const fn is_delete(&self) -> bool {
-        self.resource.time_id.is_delete()
+        self.op.is_delete()
     }
 
-    /// 资源的绝对 ID（无论正负）
+    /// 是否修改标记。
+    pub const fn is_mark(&self) -> bool {
+        self.op.is_mark()
+    }
+
+    /// 资源 id（恒为正）。
     pub const fn abs_id(&self) -> i64 {
-        self.resource.time_id.abs()
+        self.resource.abs()
     }
 }
 
@@ -85,26 +96,65 @@ mod tests {
     }
 
     #[test]
-    fn test_alive() {
-        let c = RawChange::alive(rid(100), vec![1, 2, 3]);
+    fn test_insert() {
+        let c = RawChange::insert(rid(100), vec![1, 2, 3]);
+        assert_eq!(c.op, ChangeOp::Insert);
         assert!(!c.is_delete());
         assert_eq!(c.abs_id(), 100);
-        assert_eq!(c.resource.time_id.as_i64(), 100);
+        assert_eq!(c.resource.as_i64(), 100);
         assert_eq!(c.payload, vec![1, 2, 3]);
     }
 
     #[test]
-    fn test_deleted() {
-        let c = RawChange::deleted(rid(100));
+    fn test_update() {
+        let c = RawChange::update(rid(100), vec![9]);
+        assert_eq!(c.op, ChangeOp::Update);
+        assert!(!c.is_delete());
+        assert_eq!(c.abs_id(), 100);
+    }
+
+    #[test]
+    fn test_delete() {
+        let c = RawChange::delete(rid(100));
+        assert_eq!(c.op, ChangeOp::Delete);
         assert!(c.is_delete());
         assert_eq!(c.abs_id(), 100);
-        assert_eq!(c.resource.time_id.as_i64(), -100);
+        // id 恒为正，不再靠负数表示删除
+        assert_eq!(c.resource.as_i64(), 100);
         assert!(c.payload.is_empty());
     }
 
     #[test]
-    fn test_abs_id_negative() {
-        let c = RawChange::deleted(rid(42));
-        assert_eq!(c.abs_id(), 42);
+    fn test_mark() {
+        let c = RawChange::mark(rid(100), vec![7]);
+        assert_eq!(c.op, ChangeOp::Mark);
+        assert!(c.is_mark());
+        assert!(!c.is_delete());
+        assert_eq!(c.payload, vec![7]);
+    }
+
+    #[test]
+    fn test_compat_aliases() {
+        let a = RawChange::alive(rid(100), vec![1]);
+        assert_eq!(a.op, ChangeOp::Insert);
+        let d = RawChange::deleted(rid(100));
+        assert_eq!(d.op, ChangeOp::Delete);
+        assert_eq!(d.abs_id(), 100);
+    }
+
+    #[test]
+    fn test_serde_roundtrip() {
+        for c in [
+            RawChange::insert(rid(100), vec![1]),
+            RawChange::update(rid(101), vec![2]),
+            RawChange::delete(rid(102)),
+            RawChange::mark(rid(103), vec![4]),
+        ] {
+            let j = serde_json::to_string(&c).unwrap();
+            let back: RawChange = serde_json::from_str(&j).unwrap();
+            assert_eq!(back.op, c.op);
+            assert_eq!(back.abs_id(), c.abs_id());
+            assert_eq!(back.payload, c.payload);
+        }
     }
 }

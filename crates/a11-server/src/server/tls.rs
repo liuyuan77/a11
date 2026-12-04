@@ -19,7 +19,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use time::{Duration, OffsetDateTime};
+use const_time::{Duration, UtcDateTime};
+use time::OffsetDateTime;
 use tokio_rustls::rustls::version::{TLS12, TLS13};
 use tokio_rustls::rustls;
 
@@ -80,9 +81,14 @@ pub(crate) fn ensure_cert(cert_path: &str, key_path: &str) -> Result<()> {
         params.subject_alt_names.push(rcgen::SanType::IpAddress(*ip));
     }
     // 有效期设为 [现在-1天, 现在+1年]：rcgen 默认的 1975-4096 会被部分浏览器判为异常。
-    let now = OffsetDateTime::now_utc();
-    params.not_before = now - Duration::days(1);
-    params.not_after = now + Duration::days(365);
+    // 时间由自有库 const-time 计算；只在 rcgen 要求的边界转换成 time::OffsetDateTime。
+    let now = UtcDateTime::now();
+    let to_rcgen_time = |dt: UtcDateTime| -> Result<OffsetDateTime> {
+        let secs = dt.to_unix_duration().as_millis() / 1000;
+        OffsetDateTime::from_unix_timestamp(secs).context("证书有效期时间转换失败")
+    };
+    params.not_before = to_rcgen_time(now - Duration::from_days(1))?;
+    params.not_after = to_rcgen_time(now + Duration::from_days(365))?;
 
     let key = rcgen::KeyPair::generate().context("生成 TLS 密钥失败")?;
     let cert = params.self_signed(&key).context("签发自签证书失败")?;

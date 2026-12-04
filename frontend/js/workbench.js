@@ -14,8 +14,8 @@ const Workbench = {
   collapsed: new Set(),  // 折叠的部门 id；空集合 = 部门树默认全部展开
   hidden: false,         // 通讯录整体隐藏；false = 默认显示
 
-  PANELS: { chat: 'panel-chat', contacts: 'panel-contacts', flow: 'panel-flow', plan: 'panel-plan' },
-  VIEWS:  { chat: 'view-chat',  contacts: 'view-contacts',  flow: 'view-flow',  plan: 'view-plan' },
+  PANELS: { chat: 'panel-chat', contacts: 'panel-contacts', flow: 'panel-flow', plan: 'panel-plan', hr: 'panel-hr', doc: 'panel-doc' },
+  VIEWS:  { chat: 'view-chat',  contacts: 'view-contacts',  flow: 'view-flow',  plan: 'view-plan',  hr: 'view-hr',  doc: 'view-doc' },
   UNGROUPED: '__ungrouped__',
 
   init() {
@@ -86,6 +86,12 @@ const Workbench = {
     if (tool === 'contacts') {
       this.updateContactsCount();
       this.renderContacts();
+    }
+    if (tool === 'hr' && typeof HrPanel !== 'undefined') {
+      HrPanel.onShow();
+    }
+    if (tool === 'doc' && typeof WebMd !== 'undefined') {
+      WebMd.list();
     }
     this.updateBadge();
   },

@@ -2,29 +2,34 @@
 //!
 //! 模块入口：声明子模块，re-export 核心类型，定义公共错误类型。
 //!
-//! # 变更语义（无 `ChangeOp`）
+//! # 变更语义（显式 `ChangeOp`）
 //!
-//! 操作类型由资源 ID 的符号和大小编码：
+//! `resource`（id）恒为正、只作资源标识；操作由 [`ChangeOp`] 字段给出：
 //!
-//! - **正数 + `ID >= block.id`** → 新增（资源在块起点之后创建）
-//! - **正数 + `ID <  block.id`** → 修改（资源在块起点之前已存在）
-//! - **负数**（`-ID`）→ 删除
+//! - **Insert(1)** → 增，payload = 整行快照
+//! - **Update(2)** → 改，payload = 整行快照
+//! - **Delete(3)** → 删，payload 为空
+//! - **Mark(4)** → 修改标记，payload = 标记数据
 //!
-//! 前提：资源 ID 是服务器生成的 `TimeId`，天然编码了“出生时间”。
+//! 取代旧「id 正负编码删除 + 与块起点比较判增删」规则：操作与标识解耦、判定稳定，
+//! 完整上传归零时不再翻转增删判定，并补上原来没有的「修改标记」一类。
 //!
 //! 移交（改归属）不属于内容变化，走独立接口（改 `grants`），不进 `RawChange`。
 //!
 //! # 文件结构
 //!
+//! - `change_op`：`ChangeOp` 操作枚举
 //! - `raw_change`：`RawChange`
 //! - `changes`：`Changes`
 //! - `block`：`Block`
 
 mod block;
+mod change_op;
 mod changes;
 mod raw_change;
 
 pub use block::{BeijingBlock, Block};
+pub use change_op::ChangeOp;
 pub use changes::Changes;
 pub use raw_change::RawChange;
 

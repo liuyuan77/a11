@@ -16,6 +16,11 @@
 //! 0x0008  Monitor       显示器（独立资产，monitors 表）
 //! 0x0009  Mac           MAC 地址（terminal_macs 表，辅助指纹）
 //! 0x000A  Disk          硬盘序列号（terminal_disks 表，辅助指纹）
+//! 0x000B  Staff         员工档案（hr_staff；以 user_id 为锚，不另发 id）
+//! 0x000C  Contract      合同/协议记录（hr_contract）
+//! 0x000D  Position      职务履历（hr_position）
+//! 0x000E  Change        人员变动（hr_change）
+//! 0x000F  Certificate   职称/注册证书（hr_certificate）
 //! 0x3FFF  Group         组（会话 / 项目；不再承载部门）
 //! ```
 //!
@@ -211,6 +216,21 @@ pub enum IdKind {
     /// `disk_type` 0=机械（默认）/1=固态；id 先后即固态优先、容量降序的录入顺序。
     Disk = 0x000A,
 
+    /// 员工档案（人事库 `hr_staff`；主表以 user_id 为锚，通常不另发 Staff id，本 kind reserved）
+    Staff = 0x000B,
+
+    /// 合同/协议记录（`hr_contract.id`）
+    Contract = 0x000C,
+
+    /// 职务履历（`hr_position.id`）
+    Position = 0x000D,
+
+    /// 人员变动（`hr_change.id`）
+    Change = 0x000E,
+
+    /// 职称/注册证书（`hr_certificate.id`）
+    Certificate = 0x000F,
+
     /// 组
     ///
     /// 事实拥有者通过 `groups.owner_id`，层级通过 `org_edges`，
@@ -237,6 +257,11 @@ impl IdKind {
             0x0008 => Some(Self::Monitor),
             0x0009 => Some(Self::Mac),
             0x000A => Some(Self::Disk),
+            0x000B => Some(Self::Staff),
+            0x000C => Some(Self::Contract),
+            0x000D => Some(Self::Position),
+            0x000E => Some(Self::Change),
+            0x000F => Some(Self::Certificate),
             0x3FFF => Some(Self::Group),
             _ => None,
         }
@@ -320,6 +345,11 @@ mod tests {
             IdKind::Monitor,
             IdKind::Mac,
             IdKind::Disk,
+            IdKind::Staff,
+            IdKind::Contract,
+            IdKind::Position,
+            IdKind::Change,
+            IdKind::Certificate,
             IdKind::Group,
         ] {
             assert_eq!(IdKind::from_u16(k.to_u16()), Some(k));
@@ -339,12 +369,17 @@ mod tests {
         assert_eq!(IdKind::Monitor as u16, 0x0008);
         assert_eq!(IdKind::Mac as u16, 0x0009);
         assert_eq!(IdKind::Disk as u16, 0x000A);
+        assert_eq!(IdKind::Staff as u16, 0x000B);
+        assert_eq!(IdKind::Contract as u16, 0x000C);
+        assert_eq!(IdKind::Position as u16, 0x000D);
+        assert_eq!(IdKind::Change as u16, 0x000E);
+        assert_eq!(IdKind::Certificate as u16, 0x000F);
         assert_eq!(IdKind::Group as u16, 0x3FFF);
     }
 
     #[test]
     fn test_unknown() {
-        assert_eq!(IdKind::from_u16(0x000B), None);
+        assert_eq!(IdKind::from_u16(0x0010), None);
         assert_eq!(IdKind::from_u16(0x1000), None);
         assert_eq!(IdKind::from_u16(0x3FFE), None);
         assert_eq!(IdKind::from_u16(0xFFFF), None);
@@ -364,6 +399,11 @@ mod tests {
             IdKind::Monitor,
             IdKind::Mac,
             IdKind::Disk,
+            IdKind::Staff,
+            IdKind::Contract,
+            IdKind::Position,
+            IdKind::Change,
+            IdKind::Certificate,
             IdKind::Group,
         ] {
             assert!(k.to_u16() <= 0x3FFF, "kind {:?} exceeds 14 bits", k);

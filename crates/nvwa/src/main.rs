@@ -1,30 +1,52 @@
 //! nvwa：a11 的本地桌面套壳。
 //!
-//! # 定位
+//! # 定位（2026-12-02 用户定调：设备验证是否决权，不是准入证）
 //!
-//! 只做壳，不做业务：读本地设置里的服务器地址 → 用系统 WebView2 打开
-//! 服务器吐出的完整网页前端（登录、改密、主界面 100% 复用，零打包零改动）
-//! → 提供改地址的设置入口。服务器网址保存在 exe 同目录的
-//! `nvwa_settings.json`，绿色便携，拷目录即迁移。
+//! 两态由「离线约定时间」决定，方向是反过来的：
 //!
-//! # 复用方案
+//! - **约定时间内**（本地有未过期凭据）：**直接起 APP 端**（内部页面，离线模式），
+//!   不等服务器验证；凭据来自上一次在线认证，落盘 `nvwa_grant.json`。
+//! - **超过约定时间 / 无凭据**：退回网页版（外链壳——`WebviewUrl::External`
+//!   直连服务器，浏览器管 cookie，登录与主界面复用服务器网页）。
+//! - **心跳保此**：APP 端后台定时探测服务器；在线即重新获取认证、续期凭据；失联
+//!   不算否决，约定时间内继续用 APP 端；服务器明确否决设备或凭据超时则切断，
+//!   退回网页版。
 //!
-//! - 主窗口直接 `WebviewUrl::External` 指向服务器地址，Cookie（HttpOnly +
-//!   Secure）由 WebView2 管理，语义与普通浏览器一致；
-//! - 自签证书（内网 HTTPS）可在设置中开启「信任自签证书」，
-//!   通过 WebView2 启动参数 `--ignore-certificate-errors` 放行；
-//! - 设置窗口是 nvwa 唯一的本地页面（dist/），其余全部来自服务器。
+//! 设备验证的分水岭语义保留，但用途改为「否决」：confirmed 才有资格签发/续期
+//! 离线凭据，pending / builtin 一律不签发。内部页面加载本地打包的前端
+//! （`dist/internal/`），此后 `invoke` / `takeEvents` 走 Tauri command → Rust 桥
+//! 直连服务器，cookie 由 Rust cookie jar 维护。
+//!
+//! 设置窗口始终是本地页面，服务器网址保存在 exe 同目录的 `nvwa_settings.json`。
+//!
+//! # 两种通讯通道
+//!
+//! - 外链壳：前端 fetch → 服务器（浏览器 cookie）；
+//! - 内部页面：前端 `window.__A11_INTERNAL__` → Tauri `bridge_cmd` / `bridge_events`
+//!   → Rust reqwest + cookie jar → 服务器。前端一份代码两用，按标记分流。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bridge;
+mod contacts_db;
+mod hr_actions;
+mod md;
+mod offline;
+
+use bridge::{AppRuntime, Bridge, DeviceVerdict};
+use offline::{days_to_ms, decide_beat, decide_start, BeatAction, OfflineGrant, Probe, StartMode, DEFAULT_VALID_DAYS};
 use a11_terminal::LocalTerminal;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 /// 本机指纹只采集一次（PowerShell 有成本），壳与后续握手共用同一份结果。
 static LOCAL_TERMINAL: OnceLock<LocalTerminal> = OnceLock::new();
+
+/// 心跳只允许一条：start / recheck 都可能触发进 APP 端，避免重复探测。
+static HEARTBEAT_RUNNING: AtomicBool = AtomicBool::new(false);
 fn local_terminal() -> &'static LocalTerminal {
     LOCAL_TERMINAL.get_or_init(a11_terminal::collect)
 }
@@ -34,16 +56,28 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
-/// 本地设置：服务器网址 + 自签证书信任开关。
+/// 本地设置：服务器网址 + 自签证书信任开关 + 离线约定时间（天）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Settings {
     server_url: String,
     trust_self_signed: bool,
+    /// 离线凭据约定有效期（天）：这段时间内可直接起 APP 端。
+    /// 旧配置文件没有该字段，反序列化时用默认值兜底。
+    #[serde(default = "default_valid_days")]
+    offline_valid_days: i64,
+}
+
+fn default_valid_days() -> i64 {
+    DEFAULT_VALID_DAYS
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { server_url: String::new(), trust_self_signed: true }
+        Settings {
+            server_url: String::new(),
+            trust_self_signed: true,
+            offline_valid_days: DEFAULT_VALID_DAYS,
+        }
     }
 }
 
@@ -97,14 +131,18 @@ fn normalize_url(input: &str) -> Result<String, String> {
     Ok(url)
 }
 
-/// 打开（或聚焦）主窗口：WebView 直连服务器，前端完全复用。
+/// 打开（或聚焦）主窗口：WebView 直连服务器，前端完全复用（用当前设置）。
 fn open_main(app: &AppHandle) -> Result<(), String> {
+    open_main_url(app, &Settings::load())
+}
+
+/// 打开（或聚焦）外链网页壳，明确使用传入的设置（心跳回退时避免重读磁盘）。
+fn open_main_url(app: &AppHandle, s: &Settings) -> Result<(), String> {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.set_focus();
         return Ok(());
     }
-    let s = Settings::load();
     if s.server_url.is_empty() {
         open_settings_window(app);
         return Ok(());
@@ -125,7 +163,173 @@ fn open_main(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// 打开（或聚焦）设置窗口：nvwa 唯一的本地页面。
+/// 进入内部页面模式（越过设备验证后的"另一个时间"）：
+/// 先建/显示内部窗，再关外链壳。顺序很重要——先建内部窗，
+/// 关外链 main 时 `internal_exists == true`，关闭事件才不会误判为退出。
+fn enter_internal_mode(app: &AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("internal") {
+        let _ = w.show();
+        let _ = w.set_focus();
+    } else {
+        let s = Settings::load();
+        let mut builder = WebviewWindowBuilder::new(
+            app,
+            "internal",
+            WebviewUrl::App("internal/index.html".into()),
+        )
+        .title("nvwa · A11 综合通讯平台")
+        .inner_size(1180.0, 780.0)
+        .min_inner_size(900.0, 600.0)
+        // 注入标记：前端 core.js 据此把 invoke/takeEvents 切到代码端通道。
+        .initialization_script("window.__A11_INTERNAL__ = true;");
+        if s.trust_self_signed {
+            builder = builder.additional_browser_args(
+                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --ignore-certificate-errors",
+            );
+        }
+        builder.build().map_err(|e| e.to_string())?;
+    }
+    // 内部窗已就位，关掉外链网页壳。
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.close();
+    }
+    Ok(())
+}
+
+/// 后台握手：异步采指纹 → 发 `terminal_hello` → 在线认可才签发离线凭据。
+/// 用于网页版首次取得离线资格（约定时间从零开始）。失败静默留在网页壳。
+/// 指纹采集有成本（PowerShell/WMI），放在本后台线程里做；OnceLock 保证只采一次。
+fn spawn_device_check(app: AppHandle, s: Settings) {
+    std::thread::spawn(move || {
+        let fp = local_terminal();
+        eprintln!(
+            "[nvwa] 本机设备指纹：{}",
+            if fp.machine_guid.is_empty() {
+                "无 MachineGuid，握手将回落 Terminal:0"
+            } else {
+                "MachineGuid 已就绪"
+            }
+        );
+        let bridge = match Bridge::new(&s.server_url, s.trust_self_signed) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("[nvwa] 建桥失败（留在网页版）：{e}");
+                return;
+            }
+        };
+        let verdict = match bridge.verify_device(&fp.client_msg()) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[nvwa] 设备验证失败（留在网页版）：{e}");
+                return;
+            }
+        };
+        eprintln!(
+            "[nvwa] 设备验证：status={} approved={} terminal={}",
+            verdict.status, verdict.approved, verdict.terminal_id
+        );
+        if !verdict.approved {
+            // 设备被否 / pending / 兜底：不签发离线凭据，继续网页版。
+            return;
+        }
+        // 在线认可 → 签发离线凭据（约定时间起算），供下次直接起 APP 端。
+        let now = a11::util::datetime_i64();
+        let grant = OfflineGrant::issue(&verdict, &s.server_url, days_to_ms(s.offline_valid_days), now);
+        if let Err(e) = grant.save() {
+            eprintln!("[nvwa] 保存离线凭据失败：{e}");
+            return;
+        }
+        grant_ready(&app, bridge, verdict, s);
+    });
+}
+
+/// 凭据就位：把桥/结论装进运行时，切到 APP 端并启动心跳。
+fn grant_ready(app: &AppHandle, bridge: Bridge, verdict: DeviceVerdict, s: Settings) {
+    let runtime = app.state::<AppRuntime>();
+    runtime.set_bridge(bridge);
+    runtime.set_verdict(verdict);
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Err(e) = enter_internal_mode(&app2) {
+            eprintln!("[nvwa] 切换 APP 端失败：{e}");
+            return;
+        }
+        spawn_heartbeat(app2, s);
+    });
+}
+
+/// APP 端心跳（后台线程，全程不阻塞 UI）：定时探测服务器维持离线资格。
+/// - 在线认可 → 重新获取认证、续期凭据（Reset 约定时间）；
+/// - 服务器明确否决 → 清凭据、切回网页版；
+/// - 失联 → 不算否决，约定时间内保持 APP 端，超时才切断。
+/// 探测间隔取 60s；首次探测立即执行，之后休眠。
+fn spawn_heartbeat(app: AppHandle, s: Settings) {
+    if HEARTBEAT_RUNNING.swap(true, Ordering::SeqCst) {
+        return; // 已有一条心跳在跑
+    }
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+
+        let now = a11::util::datetime_i64();
+        let grant = OfflineGrant::load();
+        // 一次握手拿到三态：失联(Err) / 被否(Ok 但 !approved) / 认可(Ok 且 approved)。
+        // 认可时把结论带出来供续期复用，避免第二次握手。
+        let probe_result = Bridge::new(&s.server_url, s.trust_self_signed)
+            .and_then(|b| b.verify_device(&local_terminal().client_msg()));
+        let approved: Option<DeviceVerdict> = match &probe_result {
+            Ok(v) if v.approved => Some(v.clone()),
+            Ok(v) => {
+                eprintln!("[nvwa] 心跳：设备未认可（status={}）", v.status);
+                None
+            }
+            Err(e) => {
+                eprintln!("[nvwa] 心跳失联（不切断）：{e}");
+                None
+            }
+        };
+        let probe = match (&probe_result, &approved) {
+            (_, Some(_)) => Probe::Approved,
+            (Ok(_), None) => Probe::Denied,
+            (Err(_), None) => Probe::Offline,
+        };
+        let action = decide_beat(grant.as_ref(), probe, &s.server_url, now);
+        match action {
+            BeatAction::Keep => {}
+            BeatAction::Renew => {
+                // 在线重新获取认证：用刚拿到的结论续期，重置约定时间。
+                if let Some(v) = approved {
+                    let g = OfflineGrant::issue(&v, &s.server_url, days_to_ms(s.offline_valid_days), now);
+                    if let Err(e) = g.save() {
+                        eprintln!("[nvwa] 心跳续期失败：{e}");
+                    }
+                    app.state::<AppRuntime>().set_verdict(v);
+                }
+            }
+            BeatAction::Cut => {
+                eprintln!("[nvwa] 心跳切断：设备被否或凭据超时，退回网页版");
+                OfflineGrant::clear();
+                app.state::<AppRuntime>().clear_verdict();
+                let app2 = app.clone();
+                let s2 = s.clone();
+                let _ = app.run_on_main_thread(move || enter_web_mode(&app2, &s2));
+                HEARTBEAT_RUNNING.store(false, Ordering::SeqCst);
+                return;
+            }
+        }
+    });
+}
+
+/// 退回网页版：先关内部页，再开外链壳（顺序避免把两个主窗都关掉误判退出）。
+fn enter_web_mode(app: &AppHandle, s: &Settings) {
+    if let Some(w) = app.get_webview_window("internal") {
+        let _ = w.close();
+    }
+    if let Err(e) = open_main_url(app, s) {
+        eprintln!("[nvwa] 退回网页版失败：{e}");
+    }
+}
+
+/// 打开（或聚焦）设置窗口：本地页面。
 fn open_settings_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("settings") {
         let _ = w.show();
@@ -137,6 +341,54 @@ fn open_settings_window(app: &AppHandle) {
         .inner_size(440.0, 320.0)
         .resizable(false)
         .build();
+}
+
+/// 打开（或聚焦）Markdown 编辑器窗口：本地页面 dist/md/index.html。
+/// 与设置窗一样是独立工具窗，不属于两态主窗，关闭它不影响退出判定。
+fn open_md_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("md") {
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    let _ = WebviewWindowBuilder::new(app, "md", WebviewUrl::App("md/index.html".into()))
+        .title("nvwa · Markdown 编辑器")
+        .inner_size(1024.0, 720.0)
+        .min_inner_size(720.0, 480.0)
+        .build();
+}
+
+#[tauri::command]
+fn open_markdown(app: AppHandle) -> Result<(), String> {
+    open_md_window(&app);
+    Ok(())
+}
+
+// ---- Markdown 编辑器命令：全部委托 md 模块，Rust 原生渲染与文件读写 ----
+
+#[tauri::command]
+fn md_render(src: String) -> md::Rendered {
+    md::render_markdown(&src)
+}
+
+#[tauri::command]
+fn md_open() -> Result<Option<md::OpenedDoc>, String> {
+    md::open_dialog()
+}
+
+#[tauri::command]
+fn md_save(path: String, content: String) -> Result<(), String> {
+    md::save_to(&path, &content)
+}
+
+#[tauri::command]
+fn md_save_as(content: String, default_name: String) -> Result<Option<String>, String> {
+    md::save_as_dialog(&content, &default_name)
+}
+
+#[tauri::command]
+fn md_file_name(path: String) -> String {
+    md::file_name_of(&path)
 }
 
 /// 托盘图标：蓝圆 + 小写 a，与 pangu/asset/server 的 a11 图标统一。
@@ -181,17 +433,31 @@ fn load_settings() -> Settings {
     Settings::load()
 }
 
-/// 保存设置并立即连接：打开主窗口、关闭设置窗口。
+/// 保存设置并立即连接：旧凭据作废（地址/约定时间可能变了），回网页版重新握手取资格。
 #[tauri::command]
 fn save_settings(
     app: AppHandle,
     server_url: String,
     trust_self_signed: bool,
+    offline_valid_days: Option<i64>,
 ) -> Result<(), String> {
     let url = normalize_url(&server_url)?;
-    let settings = Settings { server_url: url, trust_self_signed };
+    let settings = Settings {
+        server_url: url,
+        trust_self_signed,
+        offline_valid_days: offline_valid_days
+            .unwrap_or(DEFAULT_VALID_DAYS)
+            .max(1),
+    };
     settings.save()?;
+    // 配置变了：旧凭据与新地址/约定时间不再匹配，清掉并回网页版重新取认证。
+    OfflineGrant::clear();
+    app.state::<AppRuntime>().clear_verdict();
+    if let Some(w) = app.get_webview_window("internal") {
+        let _ = w.close();
+    }
     open_main(&app)?;
+    spawn_device_check(app.clone(), settings);
     if let Some(w) = app.get_webview_window("settings") {
         let _ = w.close();
     }
@@ -210,9 +476,141 @@ fn terminal_fingerprint() -> LocalTerminal {
     local_terminal().clone()
 }
 
-/// 退出登录：让主窗口页面自己调后端 logout，再刷新回登录页。
-/// 主窗口是外部 URL（服务器网页），Tauri 命令用不了，所以注入 JS 走 /api/cmd。
+/// 查询当前设备验证结论（前端内部页面启动时确认自己是否越过分水岭）。
+#[tauri::command]
+fn device_verdict(app: AppHandle) -> Option<DeviceVerdict> {
+    app.state::<AppRuntime>().verdict()
+}
+
+/// 手动重新获取认证（IT 处置后重试）：认可则签发/续期凭据并进 APP 端，被否则切断。
+#[tauri::command]
+fn recheck_device(app: AppHandle) -> Result<Option<DeviceVerdict>, String> {
+    let s = Settings::load();
+    if s.server_url.is_empty() {
+        return Err("尚未设置服务器地址".to_string());
+    }
+    let bridge = Bridge::new(&s.server_url, s.trust_self_signed)?;
+    let verdict = bridge.verify_device(&local_terminal().client_msg())?;
+    if !verdict.approved {
+        // 明确被否：切断离线模式。
+        OfflineGrant::clear();
+        app.state::<AppRuntime>().clear_verdict();
+        let app2 = app.clone();
+        let s2 = s.clone();
+        let _ = app.run_on_main_thread(move || enter_web_mode(&app2, &s2));
+        return Ok(Some(verdict));
+    }
+    // 认可：续期凭据，装桥/结论，进 APP 端。
+    let now = a11::util::datetime_i64();
+    let g = OfflineGrant::issue(&verdict, &s.server_url, days_to_ms(s.offline_valid_days), now);
+    g.save()?;
+    grant_ready(&app, bridge, verdict.clone(), s);
+    Ok(Some(verdict))
+}
+
+// ---- 代码端通讯（内部页面经此转发，外链壳不走这里） ----
+
+/// 前端 invoke 的代码端通道：body 为 ClientMsg JSON 字符串，原样转发。
+/// 响应若含 `ready`（login/resume 成功），顺手把通讯录快照落到本地副本库，
+/// 供断网时离线查看。缓存失败只记日志，绝不影响在线响应。
+#[tauri::command]
+fn bridge_cmd(body: String, app: AppHandle) -> Result<String, String> {
+    let raw = app.state::<AppRuntime>().with_bridge(|b| b.cmd(&body))?;
+    let s = Settings::load();
+    if let Err(e) = cache_ready_if_any(&raw, &s.server_url) {
+        eprintln!("[nvwa] 通讯录本地缓存失败（不影响在线）：{e}");
+    }
+    Ok(raw)
+}
+
+/// 从响应串嗅探 ready 并落本地副本；无 ready 是 no-op。
+fn cache_ready_if_any(raw: &str, server_url: &str) -> Result<(), String> {
+    if contacts_db::cache_response(raw, server_url)? {
+        eprintln!("[nvwa] 通讯录已同步到本地副本库");
+    }
+    Ok(())
+}
+
+/// 断网时前端回退：读本地通讯录副本，还原成 ready 响应串。
+/// 无副本 / 换过服务器 / 库损坏都返回 Err，前端据此留在登录页。
+#[tauri::command]
+fn offline_ready() -> Result<String, String> {
+    let s = Settings::load();
+    if s.server_url.is_empty() {
+        return Err("尚未设置服务器地址".to_string());
+    }
+    let path = contacts_db::path()?;
+    if !path.exists() {
+        return Err("本地无通讯录副本（需在线登录一次）".to_string());
+    }
+    let conn = a11::rusqlite::Connection::open(&path).map_err(|e| e.to_string())?;
+    match contacts_db::load(&conn, &s.server_url).map_err(|e| e.to_string())? {
+        Some(snap) => Ok(contacts_db::to_ready_json(&snap)),
+        None => Err("本地副本与当前服务器不匹配，请在线重新登录".to_string()),
+    }
+}
+
+/// 前端 takeEvents 的代码端通道：返回 /api/events 的 JSON 字符串。
+#[tauri::command]
+fn bridge_events(app: AppHandle) -> Result<String, String> {
+    app.state::<AppRuntime>().with_bridge(|b| b.events())
+}
+
+// ---- 人事增量：编辑动作暂存 → 点保存压缩上传 ----
+
+/// 暂存一条人事编辑动作（编辑时调用，不联网）。
+/// op: 1 增 / 2 改 / 3 删 / 4 标记；resource 为资源 id 十进制串；fields 为整行 JSON 对象串。
+#[tauri::command]
+fn hr_stage_action(op: u8, resource: String, fields: String) -> Result<(), String> {
+    hr_actions::stage(op, &resource, &fields)
+}
+
+/// 待上传动作数（前端显示"N 条未保存"）。
+#[tauri::command]
+fn hr_pending_count() -> Result<usize, String> {
+    hr_actions::pending_count()
+}
+
+/// 点保存：把这段时间的所有编辑动作压缩成一个块，经桥上传；成功后清空队列。
+/// device_id 为空时回落本机 machine_guid（写权绑唯一设备 id）。
+#[tauri::command]
+fn hr_save(app: AppHandle, device_id: Option<String>) -> Result<usize, String> {
+    let (block, count) = hr_actions::compress_pending()?;
+    let did = device_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| local_terminal().machine_guid.clone());
+    let body = serde_json::json!({
+        "cmd": "push_hr_block",
+        "device_id": did,
+        "block": block,
+    })
+    .to_string();
+    let raw = app.state::<AppRuntime>().with_bridge(|b| b.cmd(&body))?;
+    let resp: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("上传响应格式错误：{e}"))?;
+    if resp.get("ok") == Some(&serde_json::Value::Bool(false)) {
+        let err = resp.get("error").and_then(|v| v.as_str()).unwrap_or("上传失败");
+        return Err(err.to_string());
+    }
+    hr_actions::clear()?;
+    Ok(count)
+}
+
+/// 退出登录：内部页面走桥、外链壳注入 JS。
 fn logout_via_main(app: &AppHandle) {
+    // 内部页面：直接经桥发 logout，再让前端刷新回登录页。
+    if app.get_webview_window("internal").is_some() {
+        let ok = app.state::<AppRuntime>().with_bridge(|b| {
+            b.cmd(r#"{"cmd":"logout"}"#).map(|_| ())
+        });
+        if ok.is_ok() {
+            if let Some(w) = app.get_webview_window("internal") {
+                let _ = w.eval("location.reload()");
+            }
+        }
+        return;
+    }
+    // 外链壳：Tauri 命令用不了，注入 JS 走服务器网页的 /api/cmd。
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.eval(concat!(
             "fetch('/api/cmd',{method:'POST',headers:{'Content-Type':'application/json'},",
@@ -223,58 +621,95 @@ fn logout_via_main(app: &AppHandle) {
 
 /// 关闭某个窗口时是否应真正退出进程（可单测的纯判定）。
 ///
-/// - `main`：主窗口关闭一律退出，避免登录后只隐藏成「幽灵进程」；
-/// - `settings`：仅当没有主窗口（首次配置 / 未连接）时退出；
-///   否则只是保存设置后关闭设置窗，放行；
+/// - `main`（外链壳）/ `internal`（内部页）：只要还有任一主窗就不退出——
+///   两态切换时会短暂共存，关掉其一不能误杀进程；两个都关了才退出；
+/// - `settings`：仅当两个主窗都不存在（首次配置 / 未连接）时退出；
 /// - 其它窗口：放行。
-fn should_exit_on_close(label: &str, main_exists: bool) -> bool {
+fn should_exit_on_close(label: &str, main_exists: bool, internal_exists: bool) -> bool {
     match label {
-        "main" => true,
-        "settings" => !main_exists,
+        // 关掉的窗口本身此刻仍算 exists，故判据是「另一个主窗是否还在」。
+        "main" => !internal_exists,
+        "internal" => !main_exists,
+        "settings" => !main_exists && !internal_exists,
         _ => false,
     }
 }
 
 fn main() {
     tauri::Builder::default()
+        .manage(AppRuntime::new())
         .invoke_handler(tauri::generate_handler![
             load_settings,
             save_settings,
             open_settings,
-            terminal_fingerprint
+            terminal_fingerprint,
+            device_verdict,
+            recheck_device,
+            bridge_cmd,
+            bridge_events,
+            offline_ready,
+            hr_stage_action,
+            hr_pending_count,
+            hr_save,
+            open_markdown,
+            md_render,
+            md_open,
+            md_save,
+            md_save_as,
+            md_file_name
         ])
         // 关闭窗口 = 真正退出，不留在托盘里当“幽灵进程”。
-        // - 主窗口（登录后的网页）：点 X 直接退出 nvwa；
-        // - 设置窗口：仅当主窗口不存在（首次配置、未连接）时退出，
-        //   否则是「保存设置后关闭设置窗口」，正常放行。
+        // 外链壳 / 内部页两态切换时会短暂共存，关掉其一不误杀进程。
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle();
                 let main_exists = app.get_webview_window("main").is_some();
-                if should_exit_on_close(window.label(), main_exists) {
+                let internal_exists = app.get_webview_window("internal").is_some();
+                if should_exit_on_close(window.label(), main_exists, internal_exists) {
                     api.prevent_close();
                     app.exit(0);
                 }
             }
         })
         .setup(|app| {
-            // 启动即采集本机指纹（核心在 a11-terminal），后续 terminal_hello 直接复用。
-            let fp = local_terminal();
-            eprintln!(
-                "[nvwa] 本机设备指纹：{}",
-                if fp.machine_guid.is_empty() {
-                    "无 MachineGuid，握手将回落 Terminal:0"
-                } else {
-                    "MachineGuid 已就绪"
-                }
-            );
-            // 启动即按设置开窗：有地址连服务器，没地址先进设置
+            // 启动决策（用户定调，方向反过来）：
+            // 有服务器地址时先看本地离线凭据——约定时间内直接起 APP 端（不等验证），
+            // 超时 / 无凭据才开外链网页版，并后台握手争取离线资格。
+            // 没地址进设置窗。指纹采集与握手都在后台线程，绝不占 setup/UI 路径。
             let settings = Settings::load();
             if settings.server_url.is_empty() {
                 open_settings_window(app.handle());
-            } else if let Err(e) = open_main(app.handle()) {
-                eprintln!("[nvwa] 打开主窗口失败：{e}");
-                open_settings_window(app.handle());
+            } else {
+                let now = a11::util::datetime_i64();
+                let grant = OfflineGrant::load();
+                match decide_start(grant.as_ref(), &settings.server_url, now) {
+                    StartMode::App => {
+                        // 约定时间内：直接用凭据起 APP 端，不碰服务器。
+                        let g = grant.expect("App 模式必有有效凭据");
+                        let runtime = app.state::<AppRuntime>();
+                        if let Ok(bridge) = Bridge::new(&settings.server_url, settings.trust_self_signed) {
+                            runtime.set_bridge(bridge);
+                        }
+                        runtime.set_verdict(g.to_verdict());
+                        if let Err(e) = enter_internal_mode(app.handle()) {
+                            eprintln!("[nvwa] 起 APP 端失败，回落网页版：{e}");
+                            if let Err(e2) = open_main(app.handle()) {
+                                eprintln!("[nvwa] 回落网页版也失败：{e2}");
+                            }
+                        } else {
+                            spawn_heartbeat(app.handle().clone(), settings);
+                        }
+                    }
+                    StartMode::Web => {
+                        if let Err(e) = open_main(app.handle()) {
+                            eprintln!("[nvwa] 打开网页版失败：{e}");
+                            open_settings_window(app.handle());
+                        } else {
+                            // 过期 / 无凭据：后台握手取得在线认可后签发新凭据。
+                            spawn_device_check(app.handle().clone(), settings);
+                        }
+                    }
+                }
             }
 
             // 托盘：随时改服务器地址 / 重新打开 / 退出登录 / 退出程序
@@ -282,13 +717,15 @@ fn main() {
                 MenuItem::with_id(app, "open-main", "打开 nvwa", true, None::<&str>)?;
             let settings_item =
                 MenuItem::with_id(app, "open-settings", "服务器设置…", true, None::<&str>)?;
+            let md_item =
+                MenuItem::with_id(app, "open-md", "Markdown 编辑器…", true, None::<&str>)?;
             let logout_item =
                 MenuItem::with_id(app, "logout", "退出登录", true, None::<&str>)?;
             let quit_item =
                 MenuItem::with_id(app, "quit", "退出 nvwa", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
-                &[&open_item, &settings_item, &logout_item, &quit_item],
+                &[&open_item, &settings_item, &md_item, &logout_item, &quit_item],
             )?;
             TrayIconBuilder::with_id("nvwa-tray")
                 .icon(solid_icon())
@@ -302,6 +739,7 @@ fn main() {
                         }
                     }
                     "open-settings" => open_settings_window(app),
+                    "open-md" => open_md_window(app),
                     "logout" => logout_via_main(app),
                     "quit" => app.exit(0),
                     _ => {}
@@ -318,29 +756,47 @@ fn main() {
 mod tests {
     use super::should_exit_on_close;
 
-    /// 退出案例 1：主窗口点 X 必须退出（无论主窗口对象是否仍在枚举里）。
+    /// 外链壳是唯一主窗 → 点 X 退出。
     #[test]
-    fn close_main_always_exits() {
-        assert!(should_exit_on_close("main", true));
-        assert!(should_exit_on_close("main", false));
+    fn close_main_alone_exits() {
+        assert!(should_exit_on_close("main", true, false));
     }
 
-    /// 退出案例 2：设置窗 + 主窗口存在 → 放行（保存设置后关设置窗是正常操作，不能误杀）。
+    /// 切内部页时两窗短暂共存，关外链壳不误杀。
+    #[test]
+    fn close_main_with_internal_keeps_running() {
+        assert!(!should_exit_on_close("main", true, true));
+    }
+
+    /// 内部页是唯一主窗 → 点 X 退出。
+    #[test]
+    fn close_internal_alone_exits() {
+        assert!(should_exit_on_close("internal", false, true));
+    }
+
+    /// 切换中共存时关内部页也不误杀。
+    #[test]
+    fn close_internal_with_main_keeps_running() {
+        assert!(!should_exit_on_close("internal", true, true));
+    }
+
+    /// 设置窗 + 有主窗 → 放行（保存设置后关设置窗是正常操作）。
     #[test]
     fn close_settings_with_main_keeps_running() {
-        assert!(!should_exit_on_close("settings", true));
+        assert!(!should_exit_on_close("settings", true, false));
+        assert!(!should_exit_on_close("settings", false, true));
     }
 
-    /// 退出案例 3：设置窗 + 无主窗口（首次配置 / 未连接）→ 退出。
+    /// 设置窗 + 无任何主窗（首次配置 / 未连接）→ 退出。
     #[test]
     fn close_settings_without_main_exits() {
-        assert!(should_exit_on_close("settings", false));
+        assert!(should_exit_on_close("settings", false, false));
     }
 
-    /// 退出案例 4：未知窗口放行，不误伤。
+    /// 未知窗口放行，不误伤。
     #[test]
     fn close_unknown_label_keeps_running() {
-        assert!(!should_exit_on_close("other", true));
-        assert!(!should_exit_on_close("other", false));
+        assert!(!should_exit_on_close("other", true, false));
+        assert!(!should_exit_on_close("other", false, false));
     }
 }

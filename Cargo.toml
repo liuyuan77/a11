@@ -18,12 +18,20 @@ anyhow = "1"
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.39", features = ["bundled"] }
+rusqlite = { version = "0.39", features = ["bundled", "functions"] }
 argon2 = "0.5"
 rand = "0.8"
 calamine = "0.38"
 rust_xlsxwriter = "0.68"
 chrono = { version = "0.4", features = ["clock"] }
+# 代码端通讯（女娲内部页面 → Rust 转发服务器 API）：rustls-tls 支持自签 HTTPS，
+# cookies 特性维护会话 cookie jar（a11_sid），json 简化请求/响应。
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "cookies", "json", "blocking"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+# Markdown 编辑器（女娲）：Rust 原生解析 + HTML 清洗，聊天植入时复用同一套渲染。
+# 0.12 的表格/删除线/任务列表由解析 Options 控制，无需 Cargo feature；html 走默认 feature。
+pulldown-cmark = "0.12"
+ammonia = "4.2"
 rfd = "0.15"
 
 # 独立零依赖时间库（全 const / 时区泛型 / i64 毫秒），从 crates.io 引用（源码在 E:\source\const-time）

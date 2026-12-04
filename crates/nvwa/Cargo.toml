@@ -10,5 +10,12 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
 a11-terminal.workspace = true
+a11-core.workspace = true
+anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+
+# Markdown 编辑器窗口（渲染走 a11::md 共享内核，这里只需文件对话框）
+rfd.workspace = true

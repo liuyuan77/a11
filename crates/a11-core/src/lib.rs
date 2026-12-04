@@ -10,6 +10,14 @@ pub mod db;
 pub mod terminal;
 pub mod enroll;
 pub mod util;
+pub mod md;
+pub mod area_code;
+pub mod hr_views;
+pub mod hr_import;
+pub mod hr_sync;
+// 花名册 → 人事表导入（依赖 calamine，仅盘古 roster feature）
+#[cfg(feature = "roster")]
+pub mod hr_xlsx;
 
 // 花名册 xlsx 解析（仅初始化工具启用，server 不带 calamine）。
 // 严格校验与账号推导已下沉到始终编译的 `enroll`，pangu 与 server 共用。

@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>A11 Â· ç»¼åéè®¯å¹³å°</title>
+<!-- ä¸æ¬¡æ§è¿ç§»ï¼æ¸çåå²æ®ççèªå®ä¹æå¡å¨å°åï¼é¿åæåå·²å³é­çä¸´æ¶å®ä¾ã
+     åèå¨ HTML ä¸­ï¼ä¸å js æä»¶ç¼å­å½±åï¼å·æ°é¡µé¢å³çæï¼åªæ§è¡ä¸æ¬¡ã -->
+<script>
+(function () {
+  try {
+    var K = 'a11_base_migrated_v3';
+    if (!localStorage.getItem(K)) {
+      localStorage.removeItem('a11_server_base');
+      localStorage.setItem(K, '1');
+    }
+  } catch (e) {}
+})();
+</script>
+
+<!-- æ ·å¼ï¼ä¸»é¢ä»¤çä¸éç¨ç»ä»¶ â å¯å¨é¡µ â åè§å¾æ¨¡å -->
+<link rel="stylesheet" href="css/theme.css">
+<link rel="stylesheet" href="css/stage.css">
+<link rel="stylesheet" href="css/auth.css">
+<link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/enroll.css">
+</head>
+<body>
+
+<!-- å¯å¨é®ç½©ï¼çä½åå§åè¿ç¨ï¼ç± app.js ç resumeSession å¨å¤å®ç»å½æåç§»é¤ -->
+<div id="boot"><div class="boot-spinner"></div><div>æ­£å¨æ¢å¤ä¼è¯â¦</div></div>
+
+<!-- ========== ååµ SVGï¼åçå¾æ  + å·¥å·å¾æ ï¼ä¸æ¬¡å®ä¹ãå¤å¤ <use> å¤ç¨ï¼ ==========
+     åçå¾æ æãA11ãç´æ¥ç»è¿ 40x40 æ¸åæ¹åéï¼å¾æ ä¸æå­åä¸ºä¸ä½ï¼
+     å·¥å·å¾æ ç»ä¸ 24x24ãstroke=currentColorï¼é¢è²ç± .rail-btn ç CSS æ§å¶ã -->
+<svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="a11-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4a7bf7"/>
+      <stop offset="1" stop-color="#2d56cc"/>
+    </linearGradient>
+  </defs>
+
+  <symbol id="brand-a11" viewBox="0 0 40 40">
+    <rect width="40" height="40" rx="11" fill="url(#a11-grad)"/>
+    <text x="20" y="25.3" text-anchor="middle"
+          font-family="Arial, 'Segoe UI', 'Microsoft YaHei', sans-serif"
+          font-size="15" font-weight="700" letter-spacing="-0.8"
+          fill="#ffffff">A11</text>
+  </symbol>
+
+  <symbol id="ico-chat" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 6.5a2.5 2.5 0 0 1 2.5-2.5h11a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5H9l-5 3.5z"/>
+      <path d="M8.5 9h7M8.5 12.2h4.5"/>
+    </g>
+  </symbol>
+  <symbol id="ico-contacts" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="9.5" cy="8.5" r="3.2"/>
+      <path d="M3.5 19c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/>
+      <path d="M17.5 8.5h3M17.5 12.5h3M17.5 16.5h3"/>
+    </g>
+  </symbol>
+  <symbol id="ico-flow" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2.8" y="3.5" width="6.4" height="5" rx="1.2"/>
+      <rect x="14.8" y="3.5" width="6.4" height="5" rx="1.2"/>
+      <rect x="8.8" y="15.5" width="6.4" height="5" rx="1.2"/>
+      <path d="M6 8.5v3.2h12V8.5M12 11.7v3.8"/>
+    </g>
+  </symbol>
+  <symbol id="ico-plan" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3.5" y="5" width="17" height="15.5" rx="2"/>
+      <path d="M3.5 9.8h17M8 3v4M16 3v4"/>
+      <path d="M7.5 13.8h3M7.5 17.2h6"/>
+    </g>
+  </symbol>
+  <symbol id="ico-key" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="8.5" cy="10" r="4"/>
+      <path d="M11.5 13l7 7M15.5 17l2-2M17.5 19l2-2"/>
+    </g>
+  </symbol>
+
+  <symbol id="ico-logout" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10 4.5H6.5A2.5 2.5 0 0 0 4 7v10a2.5 2.5 0 0 0 2.5 2.5H10"/>
+      <path d="M14 8l4 4-4 4M18 12H9.5"/>
+    </g>
+  </symbol>
+
+  <symbol id="ico-download" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3v11M8 10.5l4 4 4-4"/>
+      <path d="M4.5 17.5v1.5a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-1.5"/>
+    </g>
+  </symbol>
+  <symbol id="ico-hammer" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M14.5 3.5l6 6-2.5 2.5-6-6z"/>
+      <path d="M12 6l-8 8 3.5 3.5 8-8"/>
+      <path d="M3 20l3-3"/>
+    </g>
+  </symbol>
+  <symbol id="ico-desktop" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="4.5" width="18" height="12" rx="2"/>
+      <path d="M9 20h6M12 16.5V20"/>
+    </g>
+  </symbol>
+  <symbol id="ico-clipboard" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-4"/>
+      <rect x="9" y="2.5" width="6" height="4" rx="1"/>
+      <path d="M8 11h8M8 15h8M8 19h5"/>
+    </g>
+  </symbol>
+  <symbol id="ico-doc" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/>
+      <path d="M14 3v6h6M8 13h8M8 17h6"/>
+    </g>
+  </symbol>
+</svg>
+
+<!-- ========== å¯å¨èå°ï¼å¸¸é©»èæ¯ï¼ä¸­å¿æ¿è½½ç»å½/ä¸»çé¢ï¼å·æ°ä¸éªï¼ ========== -->
+<div id="stage">
+  <div class="stage-top">
+    <div class="stage-brand">
+      <svg class="logo-mark" viewBox="0 0 40 40" role="img" aria-label="A11"><use href="#brand-a11"/></svg>
+      <div>
+        <div class="stage-title">A11 ç»¼åéè®¯å¹³å°</div>
+        <div class="stage-tagline">åç½åå Â· å®å¨å¯ä¿¡</div>
+      </div>
+    </div>
+    <div class="stage-tools">
+      <span class="stage-tools-label">éå¥å·¥å·</span>
+      <a class="tool-chip" href="dl/pangu.exe" download="pangu.exe" title="çå¤ï¼è±ååå»ºåºåå§åå·¥å·">
+        <svg viewBox="0 0 24 24"><use href="#ico-hammer"/></svg>
+        <span>çå¤å·¥å·</span><small>å»ºåºåå§å</small>
+        <svg class="tool-dl" viewBox="0 0 24 24"><use href="#ico-download"/></svg>
+      </a>
+      <a class="tool-chip" href="dl/nvwa.exe" download="nvwa.exe" title="å¥³å¨²ï¼Windows æ¡é¢å®¢æ·ç«¯ï¼WebView2 å¥å£³ï¼">
+        <svg viewBox="0 0 24 24"><use href="#ico-desktop"/></svg>
+        <span>å¥³å¨²æ¡é¢</span><small>ç¦»çº¿å¯ç¨</small>
+        <svg class="tool-dl" viewBox="0 0 24 24"><use href="#ico-download"/></svg>
+      </a>
+      <a class="tool-chip" href="dl/asset.exe" download="asset.exe" title="åºå®èµäº§ï¼egui å·¥å·ï¼è®¾å¤ä¿¡æ¯æå/ééæ ·æ¬æ¥ç/èº«ä»½åºå°è´¦åªè¯»ï¼å¯¼åºè®¾å¤ä¿¡æ¯ç»è®°è¡¨.xlsx / æçº¹ JSON">
+        <svg viewBox="0 0 24 24"><use href="#ico-clipboard"/></svg>
+        <span>åºå®èµäº§</span><small>èµäº§çç¹</small>
+        <svg class="tool-dl" viewBox="0 0 24 24"><use href="#ico-download"/></svg>
+      </a>
+    </div>
+  </div>
+  <div class="stage-center" id="stage-center">
+
+<!-- ========== ç»å½è§å¾ ========== -->
+<div id="auth">
+  <div class="auth-card">
+    <div class="auth-brand">
+      <div class="logo"><svg class="logo-mark" viewBox="0 0 40 40" role="img" aria-label="A11"><use href="#brand-a11"/></svg></div>
+      <div class="auth-sub">ç»¼åéè®¯å¹³å° Â· ç»å½</div>
+    </div>
+    <div class="field"><label>å·¥å·</label><input id="user" placeholder="è¯·è¾å¥å·¥å·ï¼4 ä½ä¸ç»èªå¨åéï¼" autocomplete="username" spellcheck="false"></div>
+    <div class="field"><label>å¯ç </label><input id="pass" type="password" placeholder="è¯·è¾å¥å¯ç " autocomplete="current-password"></div>
+    <div class="btn-row">
+      <button class="btn btn-primary" id="btn-login">ç»å½</button>
+    </div>
+    <div class="forgot-row">
+      <button class="btn-link" id="btn-forgot">å¿è®°å¯ç </button>
+    </div>
+
+    <!-- æå¡å¨å°åï¼å¯æå çé«çº§è®¾ç½®ï¼è½åä¿çãé»è®¤æ¶èµ·ï¼ä¸å ç»å½ä¸»æµç¨ -->
+    <details class="server-fold" id="server-fold">
+      <summary><span class="fold-caret">â¸</span>æå¡å¨è®¾ç½®<span class="fold-note" id="fold-note">Â· ç´è¿å½åæå¡å¨</span></summary>
+      <div class="server-fold-body">
+        <div class="field">
+          <label>æå¡å¨å°å</label>
+          <input id="server" placeholder="çç©º = å½åæå¡å¨ï¼åæºï¼" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="server-status" id="server-status" style="display:none"></div>
+        <div class="server-actions">
+          <button class="btn-link" id="btn-reset-server" type="button">æ¢å¤ç´è¿å½åæå¡å¨</button>
+        </div>
+        <div class="server-hint">å¡«åå¦ http://127.0.0.1:42024 å¯è¿æ¥æå®å®ä¾ï¼çç©ºåç´è¿å½åé¡µé¢æå¨çæå¡å¨ãè®¾ç½®ä¿å­å¨æ¬æºæµè§å¨ï¼è¥è¯¥å°åå·²å¤±æï¼é¡µé¢å è½½æ¶ä¼èªå¨æ¢å¤ç´è¿ã</div>
+      </div>
+    </details>
+
+    <div class="hint">é¦æ¬¡å¯å¨æå¡ç«¯ä¼èªå¨åå»ºåä¸è´¦å· PANGUï¼id=0ï¼<br>æ®éç¨æ·å¯ç§èï¼åä¸æ PANGU å¯åå»ºç¾¤èãç®¡çè§è²</div>
+
+  </div>
+</div>
+
+<!-- ========== ç¨æ·ä¿¡æ¯å½å¥è§å¾ï¼æ é Excelï¼ä¸äººä¸äººæ°å»ºï¼æ£æ¥ä¸¥å¯ï¼ ==========
+     ç½é¡µç«¯æ²¡æ Excel å¯¼å¥çé¢ï¼è±ååæ¹éå¯¼å¥åªå±äº pangu æ¬å°åå§åå·¥å·ã
+     PANGU é¦æ¬¡ç»å½ï¼åºä¸­ä»èªå·±ï¼æ¶è¿å¥æ¬è§å¾ï¼ç®¡çåä¹å¯å¨éè®¯å½ç¹ãå½å¥äººåãè¿å¥ã -->
+<div id="enroll-view">
+  <div class="enroll-card">
+    <div class="enroll-head">
+      <div class="logo"><svg class="logo-mark" viewBox="0 0 40 40" role="img" aria-label="A11"><use href="#brand-a11"/></svg></div>
+      <div class="enroll-title">ç¨æ·ä¿¡æ¯å½å¥</div>
+      <div class="enroll-sub">ä¸äººä¸äººæ°å»ºï¼æ£æ¥ä¸¥å¯ãè±ååæ¹éåå§åè¯·ç¨ pangu å·¥å·ï¼ä¿å­å°åºå®è·¯å¾ï¼ï¼ç½é¡µç«¯æ²¡æ Excel å¯¼å¥ã</div>
+    </div>
+
+    <div class="enroll-note">
+      <b>å®å°å¿é</b>ï¼å§åé¡»å«æ±å­/å­æ¯ãææºå· 11 ä½æ°å­ï¼ä¼ä¸é®ç®±å¯éï¼å¯çç©ºæå¡« /ï¼å¡«äºé¡»ä¸ºå°åå®æ´å°åï¼ä¸æ¥éï¼ï¼èº«ä»½è¯å¡«äºé¡»è¿æ ¡éªç ä¸ä¸åºä¸­å·²æç¨æ·ä¸éå¤ãå½å¥æååè¯·æ<b>å·¥å·</b>ä¸<b>åå§å¯ç </b>çº¿ä¸è½¬äº¤æ¬äººã
+    </div>
+
+    <div class="enroll-form">
+      <div class="field"><label>å§å</label><input id="enroll-name" placeholder="è¯·è¾å¥çå®å§å" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label>ææºå·</label><input id="enroll-phone" placeholder="11 ä½æ°å­" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label>ä¼ä¸é®ç®±</label><input id="enroll-email" placeholder="å¯éï¼å¡«äºé¡»å°åå®æ´å°åï¼å¦ zhangsan@edri.cn" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label>èº«ä»½è¯</label><input id="enroll-idcard" placeholder="å¯éï¼å¡«äºé¡»éè¿æ ¡éªç ï¼ä»äººäºå¯æ¥ï¼" autocomplete="off" spellcheck="false"></div>
+      <div class="enroll-error" id="enroll-error" style="display:none"></div>
+      <button class="btn btn-primary" id="enroll-submit">å½å¥æ­¤äºº</button>
+    </div>
+
+    <div class="enroll-result" id="enroll-result" style="display:none">
+      <div class="er-title">â å½å¥æå</div>
+      <div class="er-row"><span>å§å</span><b id="er-name"></b></div>
+      <div class="er-row er-important"><span>å·¥å·</span><b id="er-id"></b><button class="btn-link" id="er-copy-id" type="button">å¤å¶</button></div>
+      <div class="er-row er-important"><span>åå§å¯ç </span><b id="er-pwd"></b><button class="btn-link" id="er-copy-pwd" type="button">å¤å¶</button></div>
+      <div class="er-warn" id="er-warn" style="display:none"></div>
+      <p class="er-hint">è¯·å°å·¥å·ä¸åå§å¯ç çº¿ä¸è½¬äº¤æ¬äººï¼èº«ä»½è¯ç­ææä¿¡æ¯ä»äººäºè§è²å¯æ¥éã</p>
+    </div>
+
+    <div class="enroll-actions">
+      <button class="btn btn-ghost" id="enroll-logout">éåºç»å½</button>
+      <button class="btn btn-primary" id="enroll-done">è¿å¥å·¥ä½å°</button>
+    </div>
+  </div>
+</div>
+
+<!-- ========== ä¸»çé¢ï¼ç±»å¾®ä¿¡ä¸åï¼å·¥å·å / é¢æ¿å / å¯¹è¯åï¼ ==========
+     èå¤©ãéè®¯å½ãæµç¨ãè®¡åå±ç¨å³ä¾§å¯¹è¯åï¼ç¹å·¥å·åæ¢ï¼æè¢«æ°æ¶æ¯æå¼åèå¤©ã -->
+<div id="app">
+  <div class="layout">
+
+    <!-- â  å·¥å·å -->
+    <div class="rail">
+      <div class="rail-brand" title="A11 ç»¼åéè®¯å¹³å°">
+        <svg class="logo-mark" viewBox="0 0 40 40" role="img" aria-label="A11"><use href="#brand-a11"/></svg>
+      </div>
+      <nav class="rail-tools">
+        <button class="rail-btn active" data-tool="chat" title="èå¤©" aria-label="èå¤©">
+          <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-chat"/></svg>
+          <span class="rail-txt">èå¤©</span>
+          <span class="rail-badge" id="rail-unread" style="display:none"></span>
+        </button>
+        <button class="rail-btn" data-tool="contacts" title="éè®¯å½" aria-label="éè®¯å½">
+          <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-contacts"/></svg>
+          <span class="rail-txt">éè®¯å½</span>
+        </button>
+        <button class="rail-btn" data-tool="flow" title="æµç¨" aria-label="æµç¨">
+          <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-flow"/></svg>
+          <span class="rail-txt">æµç¨</span>
+        </button>
+        <button class="rail-btn" data-tool="plan" title="è®¡å" aria-label="è®¡å">
+          <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-plan"/></svg>
+          <span class="rail-txt">è®¡å</span>
+        </button>
+        <button class="rail-btn" data-tool="hr" title="äººäº" aria-label="äººäº">
+          <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-contacts"/></svg>
+          <span class="rail-txt">äººäº</span>
+        </button>
+        <button class="rail-btn" data-tool="doc" title="ææ¡£" aria-label="ææ¡£">
+          <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-doc"/></svg>
+          <span class="rail-txt">ææ¡£</span>
+        </button>
+      </nav>
+      <div class="rail-foot">
+        <div class="rail-me">
+          <span class="me-name" id="me-name"></span>
+        </div>
+        <button class="rail-btn" id="btn-change-pwd" title="ä¿®æ¹å¯ç " aria-label="ä¿®æ¹å¯ç ">
+          <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-key"/></svg>
+          <span class="rail-txt">æ¹å¯</span>
+        </button>
+        <button class="rail-btn rail-logout" id="btn-logout" title="éåºç»å½" aria-label="éåºç»å½">
+          <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-logout"/></svg>
+          <span class="rail-txt">éåº</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- â¡ é¢æ¿åï¼éå·¥å·åæ¢ -->
+    <div class="panel">
+      <section class="panel-view" id="panel-chat">
+        <div class="panel-head">
+          <span class="panel-title">ä¼è¯</span>
+          <button class="btn-sm btn-add" id="btn-new">+ æ°å»º</button>
+        </div>
+        <div class="list" id="conv-list"></div>
+      </section>
+
+      <section class="panel-view" id="panel-contacts" style="display:none">
+        <div class="panel-head">
+          <span class="panel-title">éè®¯å½</span>
+          <span class="panel-count" id="contacts-count"></span>
+          <button class="btn-link" id="btn-enroll" type="button" style="display:none">å½å¥äººå</button>
+          <button class="btn-link" id="btn-idcards" type="button" style="display:none">èº«ä»½è¯</button>
+          <button class="btn-link btn-toggle-contacts" id="btn-toggle-contacts" type="button">éèéè®¯å½</button>
+        </div>
+        <div class="list" id="user-list"></div>
+      </section>
+
+      <section class="panel-view" id="panel-flow" style="display:none">
+        <div class="panel-head"><span class="panel-title">æµç¨</span></div>
+        <div class="panel-placeholder">
+          <div class="ph-item"><div class="ph-avatar"></div><div class="ph-lines"><div class="ph-line"></div><div class="ph-line short"></div></div></div>
+          <div class="ph-item"><div class="ph-avatar"></div><div class="ph-lines"><div class="ph-line"></div><div class="ph-line short"></div></div></div>
+          <div class="ph-item"><div class="ph-avatar"></div><div class="ph-lines"><div class="ph-line"></div><div class="ph-line short"></div></div></div>
+          <p class="ph-note">æµç¨åè¡¨é¢çä½<br>å¾æ¥å¥å®¡æ¹ / æµè½¬ä¸å¡åå¡«å</p>
+        </div>
+      </section>
+
+      <section class="panel-view" id="panel-plan" style="display:none">
+        <div class="panel-head"><span class="panel-title">è®¡å</span></div>
+        <div class="panel-placeholder">
+          <div class="ph-item"><div class="ph-avatar"></div><div class="ph-lines"><div class="ph-line"></div><div class="ph-line short"></div></div></div>
+          <div class="ph-item"><div class="ph-avatar"></div><div class="ph-lines"><div class="ph-line"></div><div class="ph-line short"></div></div></div>
+          <div class="ph-item"><div class="ph-avatar"></div><div class="ph-lines"><div class="ph-line"></div><div class="ph-line short"></div></div></div>
+          <p class="ph-note">è®¡ååè¡¨é¢çä½<br>å¾æ¥å¥ä»»å¡ / æ¥ç¨ä¸å¡åå¡«å</p>
+        </div>
+      </section>
+
+      <section class="panel-view" id="panel-hr" style="display:none">
+        <div class="panel-head">
+          <span class="panel-title">äººäºç¼è¾</span>
+          <span class="hr-pending" id="hr-pending">â</span>
+        </div>
+        <div class="hr-form">
+          <label>èµæº idï¼åè¿å¶ï¼</label>
+          <input id="hr-resource" placeholder="å¦ 3096224743817316" spellcheck="false">
+          <label>æä½</label>
+          <select id="hr-op">
+            <option value="2">æ¹ Update</option>
+            <option value="1">å¢ Insert</option>
+            <option value="3">å  Delete</option>
+            <option value="4">æ è®° Mark</option>
+          </select>
+          <label>æ´è¡å¿«ç§ JSONï¼å¢/æ¹å¿å¡«ï¼å /æ è®°å¯çç©ºï¼</label>
+          <textarea id="hr-fields" rows="6" placeholder='{"user_id":3096224743817316,"position":"é«çº§å·¥ç¨å¸"}' spellcheck="false"></textarea>
+          <div class="hr-actions">
+            <button class="btn btn-ghost btn-sm" id="hr-stage" type="button">æå­å¨ä½</button>
+            <button class="btn btn-primary btn-sm" id="hr-save" type="button">ä¿å­å¹¶ä¸ä¼ </button>
+          </div>
+          <p class="hr-hint">æ¯æ¬¡ç¼è¾æå­ä¸æ¡å¢éè®°å½ï¼ç¹ãä¿å­å¹¶ä¸ä¼ ãææè¿æ®µæ¶é´çææå¨ä½åç¼©æä¸ä¸ªåä¸ä¼ ã</p>
+        </div>
+      </section>
+
+      <section class="panel-view" id="panel-doc" style="display:none">
+        <div class="panel-head">
+          <span class="panel-title">æå¡å¨ææ¡£</span>
+          <button class="btn-link" id="md-refresh" type="button">å·æ°</button>
+          <button class="btn-link" id="md-new" type="button">+ æ°å»º</button>
+        </div>
+        <div class="list" id="md-file-list"></div>
+      </section>
+    </div>
+
+    <!-- â¢ å¯¹è¯åï¼èå¤© / éè®¯å½ / æµç¨ / è®¡å å¬ç¨ -->
+    <div class="content">
+      <section class="content-view" id="view-chat">
+        <div class="chat-head">
+          <div class="avatar" id="chat-avatar">#</div>
+          <div><div class="chat-title" id="chat-title">éæ©ä¸ä¸ªä¼è¯</div>
+               <div class="chat-meta" id="chat-meta"></div></div>
+        </div>
+        <button class="btn-load-more" id="btn-load-more" style="display:none">â å è½½æ´æ©æ¶æ¯</button>
+        <div class="messages" id="messages">
+          <div class="empty"><div><div class="big">â</div>éæ©å·¦ä¾§ä¼è¯å¼å§èå¤©</div></div>
+        </div>
+        <div class="composer">
+          <textarea id="input" placeholder="è¾å¥æ¶æ¯ï¼Enter åéï¼Shift+Enter æ¢è¡"></textarea>
+          <button class="btn btn-primary" id="btn-send" disabled>åé</button>
+        </div>
+      </section>
+
+      <section class="content-view" id="view-contacts" style="display:none">
+        <div class="content-empty">
+          <div class="ce-ico"><svg viewBox="0 0 24 24"><use href="#ico-contacts"/></svg></div>
+          <h2>éè®¯å½</h2>
+          <p>ä»å·¦ä¾§é¨é¨æ éæ©æåæ¥çèµæï¼å¹¶å¯ç´æ¥åèµ·ä¼è¯ã<br>ç¹é¨é¨åå¯æå  / å±å¼ï¼é¢æ¿é¡¶é¨å¯éèæåæ¶éèéè®¯å½ã</p>
+        </div>
+      </section>
+
+      <section class="content-view" id="view-flow" style="display:none">
+        <div class="content-empty">
+          <div class="ce-ico"><svg viewBox="0 0 24 24"><use href="#ico-flow"/></svg></div>
+          <h2>æµç¨</h2>
+          <p>æµç¨ä¸å®¡æ¹å°å¨æ­¤ååç°ï¼ä¸èå¤©å±ç¨åä¸åå¯¹è¯åºã<br>å½åä¸ºæ¨¡åé¢çä½ï¼å¾æå¡ç«¯ä¸å¡å°±ç»ªåæ¥å¥ã</p>
+          <div class="ce-tags"><span>åèµ·ç³è¯·</span><span>å®¡æ¹åç</span><span>æµè½¬è®°å½</span></div>
+        </div>
+      </section>
+
+      <section class="content-view" id="view-plan" style="display:none">
+        <div class="content-empty">
+          <div class="ce-ico"><svg viewBox="0 0 24 24"><use href="#ico-plan"/></svg></div>
+          <h2>è®¡å</h2>
+          <p>è®¡åãä»»å¡ä¸æ¥ç¨å°å¨æ­¤ååç°ï¼ä¸èå¤©å±ç¨åä¸åå¯¹è¯åºã<br>å½åä¸ºæ¨¡åé¢çä½ï¼å¾æå¡ç«¯ä¸å¡å°±ç»ªåæ¥å¥ã</p>
+          <div class="ce-tags"><span>æçä»»å¡</span><span>æ¥ç¨å®æ</span><span>è¿åº¦è·è¸ª</span></div>
+        </div>
+      </section>
+
+      <section class="content-view" id="view-hr" style="display:none">
+        <div class="content-empty hr-content">
+          <div class="ce-ico"><svg viewBox="0 0 24 24"><use href="#ico-contacts"/></svg></div>
+          <h2>äººäºå¢éåæ­¥</h2>
+          <p>æ¯ä¸ªç¼è¾å¨ä½å½¢æä¸æ¡å¢éè®°å½ï¼æå­äºæ¬æºï¼ç¹ãä¿å­å¹¶ä¸ä¼ ãæ¶ï¼
+             è¿æ®µæ¶é´åçå¨ä½æèµæº id åç¼©æä¸ä¸ªåä¸ä¼ æå¡å¨ãæå¡å¨ä»¥é¾è¡¨ä¿å­ãä¸åå¹¶ã</p>
+          <div class="ce-tags"><span>å¨ä½çº§å¢é</span><span>ç¹ä¿å­ä¸ä¼ </span><span>ä¸ä¼ ååç¼©</span><span>é¾è¡¨çå­</span></div>
+          <div class="hr-log" id="hr-log"></div>
+        </div>
+      </section>
+
+      <section class="content-view" id="view-doc" style="display:none">
+        <div class="md-doc-layout">
+          <div class="md-doc-head">
+            <span class="md-doc-title" id="md-title">éæ©ä¸ä¸ªææ¡£</span>
+            <span class="md-dirty" id="md-dirty"></span>
+            <div class="md-modes" id="md-modes">
+              <button type="button" data-mode="edit">ç¼è¾</button>
+              <button type="button" data-mode="both">åæ </button>
+              <button type="button" data-mode="preview" class="active">é¢è§</button>
+            </div>
+            <button class="btn btn-primary btn-sm" id="md-save" type="button">ä¿å­</button>
+            <button class="btn btn-ghost btn-sm" id="md-delete" type="button">å é¤</button>
+          </div>
+          <div class="md-doc-body">
+            <div class="md-pane" id="md-edit-pane">
+              <textarea id="md-editor" spellcheck="false" placeholder="éæ©ä¸ä¸ªææ¡£ï¼æç¹ãæ°å»ºãå¼å§ç¼è¾â¦"></textarea>
+            </div>
+            <div class="md-pane" id="md-preview-pane">
+              <div id="md-preview" class="md-preview"></div>
+            </div>
+          </div>
+          <div class="md-doc-status" id="md-status">æªä¿å­</div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+  </div><!-- /stage-center -->
+
+  <div class="stage-foot">
+    <span>A11 Â· åç½ç»¼åéè®¯å¹³å°</span>
+    <span class="stage-foot-sep">Â·</span>
+    <span>é¦æ¬¡ä½¿ç¨è¯·åä¸è½½ãçå¤å·¥å·ãå»ºåºï¼åç¨ãå¥³å¨²æ¡é¢ãææµè§å¨ç»å½</span>
+  </div>
+</div><!-- /stage -->
+
+<!-- ========== å¼¹å± ========== -->
+<div class="mask" id="new-mask">
+  <div class="modal">
+    <h3>æ°å»ºä¼è¯</h3>
+    <div class="desc">å¾éæåãä»é 1 äºº = ç§èï¼èªå¨å¤ç¨ï¼ï¼é 2 äººåä»¥ä¸ = ç¾¤èï¼ä»ç®¡çåï¼ã</div>
+    <div class="field"><label>ç¾¤åç§°ï¼ç¾¤èæ¶å¯å¡«ï¼</label><input id="new-name" placeholder="ä¾å¦ï¼é¡¹ç®ç»"></div>
+    <div class="picker" id="picker"></div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost btn-sm" id="new-cancel">åæ¶</button>
+      <button class="btn btn-primary" id="new-ok" style="width:auto;padding:0 20px">åå»º</button>
+    </div>
+  </div>
+</div>
+
+<div class="mask" id="forgot-mask">
+  <div class="modal" style="width:360px">
+    <h3>å¿è®°å¯ç </h3>
+    <p class="desc" style="line-height:1.7;margin-bottom:18px">
+      ä¸ºä¿éè´¦å·å®å¨ï¼å¯ç æ æ³èªè¡æ¾åã<br>è¯·èç³»ç³»ç»ç®¡çåä¸ºæ¨éç½®å¯ç ã
+    </p>
+    <div class="modal-actions">
+      <button class="btn btn-primary" id="forgot-ok">ç¥éäº</button>
+    </div>
+  </div>
+</div>
+
+<!-- ç¨æ·ä¸»å¨ä¿®æ¹å¯ç ï¼ç±å·¥å·åãæ¹å¯ãæå¼ï¼éæ¶å¯åæ¶ï¼ä¸é»æ­ä½¿ç¨ -->
+<div class="mask" id="pwd-mask">
+  <div class="modal" style="width:380px">
+    <h3>ä¿®æ¹å¯ç </h3>
+    <p class="desc" style="line-height:1.7;margin-bottom:14px">
+      è¯·è¾å¥å½åå¯ç ä¸æ°å¯ç ï¼ä¿®æ¹åç«å³çæï¼ä¸æ¬¡ç»å½è¯·ä½¿ç¨æ°å¯ç ã
+    </p>
+    <div class="field"><label>å½åå¯ç </label><input type="password" id="pwd-old" placeholder="è¯·è¾å¥å½åå¯ç " autocomplete="current-password"></div>
+    <div class="field"><label>æ°å¯ç </label><input type="password" id="pwd-new" placeholder="è³å° 6 ä½" autocomplete="new-password"></div>
+    <div class="field"><label>ç¡®è®¤æ°å¯ç </label><input type="password" id="pwd-new2" placeholder="åæ¬¡è¾å¥æ°å¯ç " autocomplete="new-password"></div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" id="pwd-cancel" type="button">åæ¶</button>
+      <button class="btn btn-primary" id="pwd-ok">ç¡®è®¤ä¿®æ¹</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<!-- èæ¬ï¼æ ¸å¿å± â ä¸å¡æ¨¡å â å·¥ä½å° â å¥å£ï¼é¡ºåºä¸å¯é¢ åï¼ -->
+<script src="js/core.js"></script>
+<script src="js/auth.js"></script>
+<script src="js/chat.js"></script>
+<script src="js/enroll.js"></script>
+<script src="js/workbench.js"></script>
+<script src="js/hr.js"></script>
+<script src="js/webmd.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

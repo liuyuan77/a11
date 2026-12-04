@@ -42,7 +42,8 @@ pub use resource::{Resource, ResourceId, ResourceKind};
 pub use sync::{AdvanceError, BeijingBlock, Block, Changes, MergeError, RawChange};
 
 pub use delta::{
-    ClientMsg, DepartmentView, IdCardRecord, ImportSkipped, ImportUser, ServerMsg, UserView,
+    ClientMsg, DepartmentView, IdCardRecord, ImportSkipped, ImportUser, MdFileView, ServerMsg,
+    UserView,
 };
 // 身份内核：身份证 i64 压缩 + 企业邮箱完整地址规范化
 pub use identity::{normalize_enterprise_email, valid_card, IdCard, HUMAN_THRESHOLD};

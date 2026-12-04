@@ -1,9 +1,11 @@
 //! a11 设备采集共享库（设备线核心）。
 //!
 //! 采集核心只此一份，调用方三种：
-//! - **pangu**：建库时把当前运行的一台补录进 `terminals`（confirmed）；
+//! - **pangu**：开天时把当前运行的一台补录进 `terminals`（confirmed）并绑 owner=PANGU；
+//!   设备信息的独立提取/查看已移交 asset，盘古不再提供设备面板或 `--device`；
 //! - **nvwa**：桌面壳采集本机指纹，供 `terminal_hello` 暗线上报；
-//! - **asset**：独立资产盘点工具（原 `pc_ledger`），导出设备信息登记表.xlsx / JSON / 握手报文。
+//! - **asset**：固定资产工具（egui GUI，原 `pc_ledger`），查看采集样本、只读台账，
+//!   导出设备信息登记表.xlsx / JSON / 握手报文。
 //!
 //! 认定规则（主锚点 / 核对字段 / 显示器辅助项）与规范化都在 `a11::terminal`，
 //! 本库只负责「本机取值」和「写库 / 组报文」，不再把采集逻辑埋在某个工具里。
@@ -312,7 +314,7 @@ impl LocalTerminal {
     }
 }
 
-/// 台账里的设备摘要（盘古界面展示用；不做管理，认定改动仍由 IT 手工处置）。
+/// 台账里的设备摘要（固定资产工具 asset 只读展示用；不做管理，认定改动仍由 IT 手工处置）。
 /// 状态由 `state` 位图派生，不再有 status/review/first_seen 独立列。
 #[derive(Debug, Clone)]
 pub struct TerminalBrief {
@@ -562,8 +564,8 @@ pub fn seed_local_terminal_with(
         "INSERT INTO terminals \
          (id, machine_guid, system_uuid, cpu, cpu_model, brand_model, terminal_kind, \
           memory, gpu, os_version, os_install_time, \
-          state, edit_mask, last_hello, audit) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0,?13,?14)",
+          state, edit_mask, last_hello, audit, owner) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0,?13,?14,?15)",
         params![
             id,
             a11::util::guid_text_to_blob(&a.machine_guid),
@@ -575,6 +577,9 @@ pub fn seed_local_terminal_with(
             0i64,    // state（?12）：新设备无异常位
             at_i64,  // last_hello（?13）
             audit,   // ?14
+            // 开天期拥有者显式绑定 PANGU（id=0）：设备是女娲离线认可的信任根，
+            // owner 决定写权归属，不能只靠 DEFAULT 隐式落 0。
+            a11::db::PANGU_ID as i64, // ?15
         ],
     )?;
     // 独立指纹表：新设备写入 mac/disk。
@@ -761,6 +766,9 @@ mod tests {
         assert!(seed_local_terminal_with(&c, &mut ids, "test", &d)
             .unwrap()
             .is_some());
+        // 开天期设备拥有者显式绑定 PANGU（id=0），为女娲离线写权铺路。
+        let owner: i64 = c.query_row("SELECT owner FROM terminals", [], |r| r.get(0)).unwrap();
+        assert_eq!(owner, a11::db::PANGU_ID, "本机设备 owner 必须绑定 PANGU");
         let mut d2 = d.clone();
         d2.memory = "32GB".into();
         let msg = seed_local_terminal_with(&c, &mut ids, "test", &d2)

@@ -7,6 +7,7 @@
 function handleEvent(e) {
   switch (e.evt) {
     case 'ready':
+      S.offline = false;
       S.me = e.me;
       S.users = e.users;
       S.departments = e.departments || [];
@@ -58,7 +59,8 @@ function handleEvent(e) {
     case 'blocks': {
       for (const b of e.blocks) {
         for (const ch of b.changes) {
-          if (ch.resource.startsWith('-')) continue; // 删除标记：消息场景暂不出现
+          // op：1 增 / 2 改 / 3 删 / 4 修改标记；消息场景只有增（1），删与标记暂不出现
+          if (ch.op !== undefined && ch.op !== 1) continue;
           let m;
           try { m = decodePayload(ch.payload); } catch (_) { continue; }
           const key = m.conv_id;
@@ -70,6 +72,12 @@ function handleEvent(e) {
       if (S.active) renderMsgs();
       break;
     }
+    case 'md_files':
+      if (window.WebMd) WebMd.onFiles(e);
+      break;
+    case 'md_doc':
+      if (window.WebMd) WebMd.onDoc(e);
+      break;
     case 'offline_delivered':
       if (e.count > 0) toast(`已接收 ${e.count} 条离线消息`, 'ok');
       break;
@@ -88,35 +96,54 @@ function enterWorkbench() {
   renderConvs();
   renderUsers();
   if (window.Workbench) Workbench.reset();
+  if (typeof HrPanel !== 'undefined') HrPanel.init();
+  if (typeof WebMd !== 'undefined') WebMd.init();
+  if (S.offline) {
+    toast('离线模式：正在查看本地通讯录，联网后将自动同步', 'err');
+    return;
+  }
   toast('登录成功，欢迎 ' + displayName(S.me), 'ok');
   // 通过领域 Block 增量通道补齐可见消息（与离线推送按 id 去重）
   invoke('pull_blocks', { since: S.blockCursor, limit: 200 }).catch(() => {});
 }
 
 let netLost = false;
+let pollingBusy = false;
 
 async function poll() {
-  // 网络请求与事件处理分开捕获：只有请求失败才可能是「无法连接服务器」；
-  // 界面渲染抛出的 JS 异常要显示真实原因，否则会掩盖真正的 bug（曾把
-  // 渲染异常误报成网络故障，排查方向被带偏）。
-  let events;
+  // 重入保护：setInterval 是固定节拍，若单次请求慢于 150ms（尤其内部页面
+  // 走 Tauri 同步桥时），上一轮还没回来就又发一轮，请求会不断堆积、界面假死。
+  // 上一轮未结束就跳过本轮，保证同一时刻只有一个事件轮询在途。
+  if (pollingBusy) return;
+  // 离线查看态：不轮询服务器事件（断网只会超时刷错误提示），
+  // 在线 ready 到达时会清掉 S.offline，轮询自动恢复。
+  if (S.offline) return;
+  pollingBusy = true;
   try {
-    events = await takeEvents();
-    netLost = false;
-  } catch (e) {
-    if (!netLost) {
-      netLost = true;
-      toast(typeof e === 'string' ? e : '无法连接服务器', 'err');
-    }
-    return;
-  }
-  for (const e of events) {
+    // 网络请求与事件处理分开捕获：只有请求失败才可能是「无法连接服务器」；
+    // 界面渲染抛出的 JS 异常要显示真实原因，否则会掩盖真正的 bug（曾把
+    // 渲染异常误报成网络故障，排查方向被带偏）。
+    let events;
     try {
-      handleEvent(e);
-    } catch (err) {
-      console.error('事件处理失败', e, err);
-      toast('界面更新出错：' + (err && err.message ? err.message : String(err)), 'err');
+      events = await takeEvents();
+      netLost = false;
+    } catch (e) {
+      if (!netLost) {
+        netLost = true;
+        toast(typeof e === 'string' ? e : '无法连接服务器', 'err');
+      }
+      return;
     }
+    for (const e of events) {
+      try {
+        handleEvent(e);
+      } catch (err) {
+        console.error('事件处理失败', e, err);
+        toast('界面更新出错：' + (err && err.message ? err.message : String(err)), 'err');
+      }
+    }
+  } finally {
+    pollingBusy = false;
   }
 }
 setInterval(poll, 150);
@@ -143,7 +170,22 @@ function hideBoot() {
     await invoke('resume');
     // 成功：ready 事件已在 handleEvent 里 hideBoot + 进入工作台。
   } catch (_) {
-    // 未登录 / 会话已过期：显示登录页（CSS 默认隐藏，需显式打开）。
+    // 内部页面 resume 失败（多为断网）：回退读本地通讯录副本，
+    // 让约定时间内的 APP 端断网也能查看上次同步过的通讯录（只读）。
+    const offlineEvents = await takeOfflineReady();
+    const localReady = offlineEvents.find(e => e.evt === 'ready');
+    if (localReady) {
+      // 不走 handleEvent 的在线 ready 分支（那会清掉离线标记、触发在线专属动作），
+      // 只填通讯录状态，交给 enterWorkbench 按离线态渲染。
+      S.offline = true;
+      S.me = localReady.me;
+      S.users = localReady.users;
+      S.departments = localReady.departments || [];
+      S.convs = localReady.conversations || [];
+      enterWorkbench();
+      return;
+    }
+    // 未登录 / 会话已过期 / 无本地副本：显示登录页（CSS 默认隐藏，需显式打开）。
     const auth = $('auth');
     if (auth && !S.me) auth.style.display = 'flex';
   } finally {

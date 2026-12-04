@@ -4,6 +4,13 @@
    请先于其他 js 加载。
    ============================================================ */
 
+/* ---------- 女娲内部页面：代码端通讯通道 ----------
+   设备验证越过分水岭后，女娲加载本地打包的页面并注入 window.__A11_INTERNAL__=true。
+   此时 invoke / takeEvents 不再走浏览器 fetch（本地页面 origin 与服务器不同、
+   拿不到 HttpOnly 会话 cookie），而是经 Tauri command → Rust 桥 → 服务器，
+   cookie 由 Rust cookie jar 维护。外链网页壳该标记为 false，行为完全不变。 */
+const INTERNAL = typeof window !== 'undefined' && window.__A11_INTERNAL__ === true;
+
 /* ---------- 服务器地址（登录页可折叠的高级设置） ----------
    留空 = 与登录页同源（浏览器直连的默认方式）；
    填写完整地址（如 http://127.0.0.1:42024）= 所有 API 请求改走该实例。
@@ -65,6 +72,7 @@ async function apiFetch(path, opts = {}) {
  * 真实请求会被 CORS 拦截，导致误判「可达」而不回退，登录仍报无法连接服务器。
  */
 async function probeServer(base) {
+  if (INTERNAL) return true; // 内部页面连通性由 Rust 桥保证，无需浏览器探测
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 1500);
   try {
@@ -85,23 +93,11 @@ async function probeServer(base) {
  * 这里统一转为协议要求的 snake_case（user_id / conv_id / member_ids）。
  * 成功返回最后一条响应（可能为 null）；失败抛出错误消息字符串。
  */
-async function invoke(cmd, args = {}) {
-  const body = { cmd };
-  for (const [k, v] of Object.entries(args)) {
-    body[k.replace(/[A-Z]/g, c => '_' + c.toLowerCase())] = v;
-  }
-  const r = await apiFetch('/api/cmd', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify(body)
-  });
-  const data = await r.json();
+/** 把 /api/cmd 的响应统一分发：命令内事件（ready/messages/blocks/ok）不在
+ *  /api/events 轮询队列里，必须在这里交给 handleEvent，否则登录态、历史消息、
+ *  增量块都到不了界面。广播类事件由服务端 send_to 单独投递，不在 responses 里。 */
+function dispatchResponses(data) {
   if (!data.ok) throw data.error || '请求失败';
-  // 命令响应里的事件（ready / messages / blocks / ok 等）不进入 /api/events
-  // 轮询队列，必须在这里统一分发给 handleEvent，否则登录态、历史消息、
-  // 增量块都到不了界面。广播类事件（新消息 / 会话创建）由服务端 send_to
-  // 单独投递到轮询队列，不在 responses 里，因此不会重复处理。
   const list = Array.isArray(data.responses) ? data.responses : [];
   for (const e of list) {
     if (typeof handleEvent === 'function') handleEvent(e);
@@ -109,16 +105,74 @@ async function invoke(cmd, args = {}) {
   return list.length ? list[list.length - 1] : null;
 }
 
+async function invoke(cmd, args = {}) {
+  const body = { cmd };
+  for (const [k, v] of Object.entries(args)) {
+    body[k.replace(/[A-Z]/g, c => '_' + c.toLowerCase())] = v;
+  }
+  // 内部页面：Tauri command → Rust 桥转发，返回与 /api/cmd 相同的 JSON 串。
+  if (INTERNAL) {
+    const raw = await window.__TAURI__.core.invoke('bridge_cmd', { body: JSON.stringify(body) });
+    return dispatchResponses(typeof raw === 'string' ? JSON.parse(raw) : raw);
+  }
+  const r = await apiFetch('/api/cmd', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify(body)
+  });
+  return dispatchResponses(await r.json());
+}
+
 /** 语义别名：invoke() 现已统一分发响应事件，登录沿用这个入口即可。 */
 async function invokeEvents(cmd, args = {}) {
   return invoke(cmd, args);
 }
 
-/** 轮询服务端事件：GET /api/events，返回 ServerMsg 数组 */
+/** 轮询服务端事件：内部页面走桥，外链壳走 GET /api/events，返回 ServerMsg 数组 */
 async function takeEvents() {
+  if (INTERNAL) {
+    const raw = await window.__TAURI__.core.invoke('bridge_events');
+    const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return data.ok ? data.events : [];
+  }
   const r = await apiFetch('/api/events', { credentials: 'include' });
   const data = await r.json();
   return data.ok ? data.events : [];
+}
+
+/** 断网回退：仅内部页面可用。从本地通讯录副本库读回 ready 事件数组，
+ *  让断网时也能查看上次在线同步过的通讯录。无副本 / 换服务器 / 库损坏返回空数组。 */
+async function takeOfflineReady() {
+  if (!INTERNAL || !window.__TAURI__) return [];
+  try {
+    const raw = await window.__TAURI__.core.invoke('offline_ready');
+    const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return data.ok && Array.isArray(data.responses) ? data.responses : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+/* ---------- 人事增量：编辑动作暂存 / 点保存压缩上传（仅内部页面） ----------
+   每个编辑动作经 hrStageAction 落本地待上传队列；点保存时 hrSave 把这段时间
+   的动作压缩成一个块上传服务器，成功后清空队列。外链网页壳无写权，调用会被拒。 */
+async function hrStageAction(op, resource, fields) {
+  if (!INTERNAL || !window.__TAURI__) throw '人事编辑仅在女娲内部页面可用';
+  return window.__TAURI__.core.invoke('hr_stage_action', {
+    op: Number(op), resource: String(resource), fields: String(fields)
+  });
+}
+
+async function hrPendingCount() {
+  if (!INTERNAL || !window.__TAURI__) return 0;
+  try { return await window.__TAURI__.core.invoke('hr_pending_count'); }
+  catch (e) { return 0; }
+}
+
+async function hrSave() {
+  if (!INTERNAL || !window.__TAURI__) throw '人事保存仅在女娲内部页面可用';
+  return window.__TAURI__.core.invoke('hr_save');
 }
 
 /** 部门树根节点 id：Department kind(0x0004) 高位 + time 0，十进制串。 */
@@ -127,6 +181,8 @@ const DEPT_ROOT_ID = '1125899906842624';
 /** 全局状态：后续模块的状态可挂在这里，或各自维护 */
 const S = {
   me: null,
+  // true = 断网查看本地通讯录副本（只读态）；在线 ready 到达时清回 false。
+  offline: false,
   users: [],
   departments: [],
   convs: [],

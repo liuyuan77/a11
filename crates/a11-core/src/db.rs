@@ -126,6 +126,133 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
          CREATE INDEX IF NOT EXISTS idx_terminal_macs_tid ON terminal_macs(terminal_id);
          CREATE INDEX IF NOT EXISTS idx_terminal_disks_tid ON terminal_disks(terminal_id);";
 
+/// 人事库表结构（本地完整库 = 身份表 + 人事表同库，均由盘古建）。
+///
+/// - `hr_staff`：员工档案主表，一人一行，以 `user_id` 为锚（→ users.id），不另发领域 id。
+/// - `hr_leave`：往年离职归档，列与 `hr_staff` 完全一致（user_id 主键）；
+///   花名册主表只留当年离职者，跨年整行从 hr_staff 移到 hr_leave。
+/// - `hr_contract` / `hr_position` / `hr_change` / `hr_certificate`：人事子表，id 为领域 Id
+///   （kind = Contract/Position/Change/Certificate，0x000C～0x000F）。
+/// - 所有日期列均为内部 i64 毫秒（const-time 的 BeijingDateTime）；文本日期在导入时归一。
+/// - 性别、序号、离职名单、籍贯/户籍地、身份证原文均由派生视图现场生成，不落列。
+const HR_SCHEMA: &str = "
+         CREATE TABLE IF NOT EXISTS hr_staff (
+             user_id INTEGER PRIMARY KEY,             -- → users.id，员工与用户一一对应
+             dept_id INTEGER NOT NULL DEFAULT 0,      -- → departments.id（花名册 B/C/D 取末端）
+             id_card_i64 INTEGER NOT NULL DEFAULT 0,  -- 身份证 62 位压缩值；0=未填
+             ethnicity TEXT NOT NULL DEFAULT '',      -- 民族
+             native_code INTEGER NOT NULL DEFAULT 0,  -- 籍贯国标 6 位码；0=未填，选择式录入
+             political_status TEXT NOT NULL DEFAULT '',-- 政治面貌
+             position TEXT NOT NULL DEFAULT '',       -- 职务
+             major TEXT NOT NULL DEFAULT '',          -- 业务专业
+             education TEXT NOT NULL DEFAULT '',      -- 最终学历
+             degree TEXT NOT NULL DEFAULT '',         -- 学位
+             major_studied TEXT NOT NULL DEFAULT '',  -- 所学专业
+             school TEXT NOT NULL DEFAULT '',         -- 毕业学校
+             schooling_years INTEGER NOT NULL DEFAULT 0, -- 学制（年）
+             graduation_date INTEGER NOT NULL DEFAULT 0,  -- 毕业时间 i64 毫秒
+             work_start_date INTEGER NOT NULL DEFAULT 0,  -- 参加工作时间 i64 毫秒
+             hire_date INTEGER NOT NULL DEFAULT 0,        -- 进院时间 i64 毫秒
+             title TEXT NOT NULL DEFAULT '',          -- 职称
+             title_review_org TEXT NOT NULL DEFAULT '',-- 评审机构
+             title_major TEXT NOT NULL DEFAULT '',    -- 职称专业
+             title_appoint_date INTEGER NOT NULL DEFAULT 0, -- 聘任时间 i64 毫秒
+             title_review_date INTEGER NOT NULL DEFAULT 0,  -- 院评时间 i64 毫秒
+             title_doc TEXT NOT NULL DEFAULT '',      -- 职称聘任文件
+             professional_qual TEXT NOT NULL DEFAULT '', -- 职业资格
+             reg_major TEXT NOT NULL DEFAULT '',      -- 注册专业
+             reg_no TEXT NOT NULL DEFAULT '',         -- 注册编号
+             reg_date INTEGER NOT NULL DEFAULT 0,     -- 注册时间 i64 毫秒
+             cert_destination TEXT NOT NULL DEFAULT '',-- 证书去向
+             cert_use_expiry INTEGER NOT NULL DEFAULT 0, -- 使用有效期 i64 毫秒
+             cert_expiry INTEGER NOT NULL DEFAULT 0,  -- 证书有效期 i64 毫秒
+             job_cert TEXT NOT NULL DEFAULT '',       -- 岗位资格证书
+             cert_no TEXT NOT NULL DEFAULT '',        -- 证件号
+             cert_issue_date INTEGER NOT NULL DEFAULT 0, -- 发证日期 i64 毫秒
+             cert_expiry_date INTEGER NOT NULL DEFAULT 0,-- 证件到期日期 i64 毫秒
+             leave_time INTEGER NOT NULL DEFAULT 0,   -- 离职时间 i64 毫秒；0=在职，非0=离职
+             audit TEXT NOT NULL DEFAULT '[]'         -- 变更流水 JSON（append-only）
+         );
+         CREATE TABLE IF NOT EXISTS hr_leave (
+             user_id INTEGER PRIMARY KEY,             -- 同 hr_staff.user_id，归档不改 id
+             dept_id INTEGER NOT NULL DEFAULT 0,
+             id_card_i64 INTEGER NOT NULL DEFAULT 0,
+             ethnicity TEXT NOT NULL DEFAULT '',
+             native_code INTEGER NOT NULL DEFAULT 0,
+             political_status TEXT NOT NULL DEFAULT '',
+             position TEXT NOT NULL DEFAULT '',
+             major TEXT NOT NULL DEFAULT '',
+             education TEXT NOT NULL DEFAULT '',
+             degree TEXT NOT NULL DEFAULT '',
+             major_studied TEXT NOT NULL DEFAULT '',
+             school TEXT NOT NULL DEFAULT '',
+             schooling_years INTEGER NOT NULL DEFAULT 0,
+             graduation_date INTEGER NOT NULL DEFAULT 0,
+             work_start_date INTEGER NOT NULL DEFAULT 0,
+             hire_date INTEGER NOT NULL DEFAULT 0,
+             title TEXT NOT NULL DEFAULT '',
+             title_review_org TEXT NOT NULL DEFAULT '',
+             title_major TEXT NOT NULL DEFAULT '',
+             title_appoint_date INTEGER NOT NULL DEFAULT 0,
+             title_review_date INTEGER NOT NULL DEFAULT 0,
+             title_doc TEXT NOT NULL DEFAULT '',
+             professional_qual TEXT NOT NULL DEFAULT '',
+             reg_major TEXT NOT NULL DEFAULT '',
+             reg_no TEXT NOT NULL DEFAULT '',
+             reg_date INTEGER NOT NULL DEFAULT 0,
+             cert_destination TEXT NOT NULL DEFAULT '',
+             cert_use_expiry INTEGER NOT NULL DEFAULT 0,
+             cert_expiry INTEGER NOT NULL DEFAULT 0,
+             job_cert TEXT NOT NULL DEFAULT '',
+             cert_no TEXT NOT NULL DEFAULT '',
+             cert_issue_date INTEGER NOT NULL DEFAULT 0,
+             cert_expiry_date INTEGER NOT NULL DEFAULT 0,
+             leave_time INTEGER NOT NULL DEFAULT 0,
+             audit TEXT NOT NULL DEFAULT '[]'
+         );
+         CREATE TABLE IF NOT EXISTS hr_contract (
+             id INTEGER PRIMARY KEY,                  -- 领域 Id（kind=Contract）
+             user_id INTEGER NOT NULL,                -- → hr_staff.user_id
+             staff_type INTEGER NOT NULL DEFAULT 0,   -- 0=正式，1=协议
+             seq INTEGER NOT NULL DEFAULT 0,          -- 签订次序 1～6
+             sign_date INTEGER NOT NULL DEFAULT 0,    -- 签订日期 i64 毫秒
+             sign_date_raw TEXT NOT NULL DEFAULT '',  -- 非日期原文（无固定期限合同等）
+             term_years INTEGER NOT NULL DEFAULT 0,   -- 期限（年）
+             remark TEXT NOT NULL DEFAULT '',
+             project TEXT NOT NULL DEFAULT ''
+         );
+         CREATE TABLE IF NOT EXISTS hr_position (
+             id INTEGER PRIMARY KEY,                  -- 领域 Id（kind=Position）
+             user_id INTEGER NOT NULL,                -- → hr_staff.user_id
+             seq INTEGER NOT NULL DEFAULT 0,          -- 职位次序 1/2/3
+             position TEXT NOT NULL DEFAULT '',
+             start_date INTEGER NOT NULL DEFAULT 0,   -- 起任时间 i64 毫秒
+             pub_doc TEXT NOT NULL DEFAULT ''
+         );
+         CREATE TABLE IF NOT EXISTS hr_change (
+             id INTEGER PRIMARY KEY,                  -- 领域 Id（kind=Change）
+             user_id INTEGER NOT NULL,                -- → hr_staff.user_id
+             change_type INTEGER NOT NULL DEFAULT 0,  -- 0=入职，1=离职，2=转正
+             major TEXT NOT NULL DEFAULT '',
+             tech_title TEXT NOT NULL DEFAULT '',
+             in_date INTEGER NOT NULL DEFAULT 0,      -- 进院时间 i64 毫秒
+             change_date INTEGER NOT NULL DEFAULT 0,   -- 离院/转正时间 i64 毫秒
+             id_card TEXT NOT NULL DEFAULT '',        -- 身份证号（减少人员表含此列）
+             remark TEXT NOT NULL DEFAULT ''
+         );
+         CREATE TABLE IF NOT EXISTS hr_certificate (
+             id INTEGER PRIMARY KEY,                  -- 领域 Id（kind=Certificate）
+             user_id INTEGER NOT NULL,                -- → hr_staff.user_id
+             title TEXT NOT NULL DEFAULT '',
+             reg_cert TEXT NOT NULL DEFAULT ''        -- 注册证书，多个用 / 、 分隔存原文
+         );
+         CREATE INDEX IF NOT EXISTS idx_hr_staff_dept ON hr_staff(dept_id);
+         CREATE INDEX IF NOT EXISTS idx_hr_staff_leave ON hr_staff(leave_time) WHERE leave_time<>0;
+         CREATE INDEX IF NOT EXISTS idx_hr_contract_uid ON hr_contract(user_id);
+         CREATE INDEX IF NOT EXISTS idx_hr_position_uid ON hr_position(user_id);
+         CREATE INDEX IF NOT EXISTS idx_hr_change_uid ON hr_change(user_id);
+         CREATE INDEX IF NOT EXISTS idx_hr_certificate_uid ON hr_certificate(user_id);";
+
 /// 会话库表结构：groups/relations（会话与成员）+ messages/offline_queue（消息与离线补发）。
 /// 建在 ATTACH 的 `msg` 库；索引名带 `msg.` 限定，表名用未限定名由 SQLite 路由。
 const MESSAGE_SCHEMA: &str = "
@@ -164,7 +291,12 @@ const INDEX_SCHEMA: &str = "
 
 /// 把根节点常量展开到建库 SQL（避免 schema 里出现裸 0）。
 fn identity_schema() -> String {
-    IDENTITY_SCHEMA.replace("__DEPT_ROOT__", &DEPARTMENT_ROOT_ID.to_string())
+    // 本地完整库 = 身份表 + 人事表同库，均由盘古建；服务端只打开既有库，人事表存在但不使用。
+    format!(
+        "{}{}",
+        IDENTITY_SCHEMA.replace("__DEPT_ROOT__", &DEPARTMENT_ROOT_ID.to_string()),
+        HR_SCHEMA
+    )
 }
 
 /// 身份库实际路径：环境变量 `A11_DB` 优先，否则当前目录默认文件。
@@ -382,6 +514,8 @@ fn verify_identity(conn: &Connection) -> Result<()> {
     for table in [
         "users", "terminals", "departments", "department_members", APP_LOG_TABLE,
         "monitors", "terminal_macs", "terminal_disks",
+        // 人事库表（本地完整库同库）：盘古建库时一并建好；服务端只读不用，但结构必须齐全。
+        "hr_staff", "hr_leave", "hr_contract", "hr_position", "hr_change", "hr_certificate",
     ] {
         if count_table(conn, "main", table)? == 0 {
             bail!("身份库缺少必需表 {table}；请先用盘古工具建库");
@@ -544,6 +678,11 @@ pub fn create_db_at(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connectio
         "INSERT OR IGNORE INTO terminals (id, machine_guid) VALUES (?1, x'')",
         params![crate::terminal::TERMINAL_FALLBACK_ID],
     )?;
+
+    // 人事派生视图（序号/性别/身份证原文/籍贯/离职名单，均不落列）：
+    // 注册 SQLite 函数后建视图；视图随库落盘，服务端只读不用。
+    crate::hr_views::register_hr_functions(&conn)?;
+    crate::hr_views::create_hr_views(&conn)?;
 
     verify_identity(&conn)?;
     // 建库/更新库留审计：写进身份库 main.app_log（v3.7 归位），服务端日志随后接着写。
@@ -992,6 +1131,29 @@ mod tests {
                 .collect::<std::result::Result<_, _>>()
                 .unwrap();
             assert_eq!(cols, ["id", "level", "source", "event", "subject", "detail"]);
+            // 人事库表（本地完整库同库）由盘古一并建好。
+            for table in ["hr_staff", "hr_leave", "hr_contract", "hr_position", "hr_change", "hr_certificate"] {
+                assert_eq!(count_table(&conn, "main", table).unwrap(), 1, "缺少人事表 {table}");
+            }
+            // hr_staff 与 hr_leave 列必须完全一致（整行归档 + UNION 视图前提）。
+            let cols_of = |t: &str| -> Vec<String> {
+                conn.prepare(&format!("PRAGMA main.table_info({t})"))
+                    .unwrap()
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .unwrap()
+                    .collect::<std::result::Result<_, _>>()
+                    .unwrap()
+            };
+            assert_eq!(cols_of("hr_staff"), cols_of("hr_leave"), "hr_staff/hr_leave 列须一致");
+            // 关键列存在性
+            let sc = cols_of("hr_staff");
+            for col in ["user_id", "dept_id", "id_card_i64", "native_code", "leave_time", "audit"] {
+                assert!(sc.iter().any(|c| c == col), "hr_staff 缺少列 {col}");
+            }
+            // 已废弃列不得出现
+            for col in ["terminal_sn", "disk_capacity", "sex", "seq", "state"] {
+                assert!(!sc.iter().any(|c| c == col), "hr_staff 不应含列 {col}");
+            }
         }
 
         // 服务端只打开：文件已存在时可读；再开仍幂等。

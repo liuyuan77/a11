@@ -14,6 +14,8 @@ use crate::api_admin;
 use crate::api_terminal;
 use crate::api_auth;
 use crate::api_chat;
+use crate::api_sync;
+use crate::api_md;
 use crate::query::{conversations_snapshot, departments_snapshot, users_snapshot};
 use crate::state::{AppState, Session};
 
@@ -55,6 +57,21 @@ pub(crate) fn handle_msg(
         ClientMsg::PullBlocks { since, limit } => {
             api_chat::pull_blocks(state, session, &since, limit)
         }
+
+        // 人事增量链（拥有者上传 / 读者拉取；服务器只暂存、不合并）
+        ClientMsg::PushHrBlock { device_id, block } => {
+            api_sync::push_hr_block(state, session, &device_id, &block)
+        }
+        ClientMsg::PullHrBlocks { since, limit } => {
+            api_sync::pull_hr_blocks(state, session, &since, limit)
+        }
+
+        // 服务器文档（md）：网页版查看/编辑，需登录
+        ClientMsg::MdList {} => api_md::md_list(session),
+        ClientMsg::MdRead { path } => api_md::md_read(session, &path),
+        ClientMsg::MdRender { text } => api_md::md_render(session, &text),
+        ClientMsg::MdWrite { path, content } => api_md::md_write(session, &path, &content),
+        ClientMsg::MdDelete { path } => api_md::md_delete(session, &path),
 
         // 设备线：nvwa 直连握手（免登录，认定状态机）
         ClientMsg::TerminalHello { .. } => api_terminal::terminal_hello(state, &msg, peer_ip),

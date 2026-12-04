@@ -59,10 +59,12 @@ pub struct ServerConversation {
 
 /// 线上变更项：领域 `sync::RawChange` 的传输视图。
 ///
-/// - `resource`：带符号十进制字符串（完整资源 id，负数表示删除），避免 JS 精度丢失。
+/// - `op`：操作类型数字（1 增 / 2 改 / 3 删 / 4 修改标记），见 `sync::ChangeOp`。
+/// - `resource`：资源 id 十进制字符串（恒为正，不再靠负数表示删除），避免 JS 精度丢失。
 /// - `payload`：base64 编码的原始字节，内容由资源类型决定（消息场景为序列化的 Message JSON）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireChange {
+    pub op: u8,
     pub resource: String,
     pub payload: String,
 }
@@ -89,6 +91,7 @@ impl WireBlock {
                 .changes
                 .iter()
                 .map(|c| WireChange {
+                    op: c.op.as_u8(),
                     resource: c.resource.time_id.as_i64().to_string(),
                     payload: b64().encode(&c.payload),
                 })
@@ -130,11 +133,28 @@ mod tests {
     }
 
     #[test]
-    fn test_wire_change_deleted_is_negative() {
+    fn test_wire_change_delete_has_op_and_positive_id() {
         use crate::time::BEIJING_OFFSET_MS as U;
         let rid = ResourceId::new(TimeId::<U>::new(150));
-        let deleted = RawChange::deleted(rid);
-        assert_eq!(deleted.resource.time_id.as_i64(), -150);
-        assert!(deleted.payload.is_empty());
+        let change = RawChange::delete(rid);
+        assert_eq!(change.op, crate::sync::ChangeOp::Delete);
+        // id 恒为正，操作由 op 给出
+        assert_eq!(change.resource.time_id.as_i64(), 150);
+        assert!(change.payload.is_empty());
+    }
+
+    #[test]
+    fn test_wire_block_carries_op() {
+        use crate::time::BEIJING_OFFSET_MS as U;
+        let start = TimeId::<U>::new(100);
+        let end = TimeId::<U>::new(200);
+        let changes = Changes::from_vec(vec![
+            RawChange::insert(ResourceId::new(TimeId::<U>::new(150)), b"a".to_vec()),
+            RawChange::delete(ResourceId::new(TimeId::<U>::new(160))),
+        ]);
+        let wire = WireBlock::from_domain(&Block::new(start, end, changes));
+        assert_eq!(wire.changes[0].op, 1);
+        assert_eq!(wire.changes[1].op, 3);
+        assert_eq!(wire.changes[1].resource, "160");
     }
 }

@@ -10,11 +10,14 @@
 //!
 //! # 操作判定
 //!
-//! `RawChange` 不带 `op` 字段，操作类型由 `Block` 结合自身 `id` 判定：
+//! 操作类型由 `RawChange.op`（[`ChangeOp`]）直接给出，不再依赖块起点推断：
 //!
-//! - 正数 + `abs_id >= id` → 新增
-//! - 正数 + `abs_id <  id` → 修改
-//! - 负数 → 删除
+//! - `Insert` → 新增
+//! - `Update` → 修改
+//! - `Delete` → 删除
+//! - `Mark` → 修改标记
+//!
+//! 这样完整上传把块起点归零时，增删判定不会翻转。
 
 use serde::{Deserialize, Serialize};
 
@@ -100,22 +103,27 @@ impl<const OFFSET_MS: i64> Block<OFFSET_MS> {
     }
 
     // ============================================================
-    // 操作判定（无 ChangeOp）
+    // 操作判定（显式 ChangeOp）
     // ============================================================
 
-    /// 该 change 是否新增（正数且 `abs_id >= 块起点`）
+    /// 该 change 是否新增
     pub fn is_insert(&self, change: &RawChange) -> bool {
-        !change.is_delete() && change.abs_id() >= self.id.as_i64()
+        change.op == super::ChangeOp::Insert
     }
 
-    /// 该 change 是否修改（正数且 `abs_id < 块起点`）
+    /// 该 change 是否修改
     pub fn is_update(&self, change: &RawChange) -> bool {
-        !change.is_delete() && change.abs_id() < self.id.as_i64()
+        change.op == super::ChangeOp::Update
     }
 
-    /// 该 change 是否删除（负数）
+    /// 该 change 是否删除
     pub fn is_delete(&self, change: &RawChange) -> bool {
         change.is_delete()
+    }
+
+    /// 该 change 是否修改标记
+    pub fn is_mark(&self, change: &RawChange) -> bool {
+        change.is_mark()
     }
 
     // ============================================================
@@ -135,6 +143,11 @@ impl<const OFFSET_MS: i64> Block<OFFSET_MS> {
     /// 遍历所有删除
     pub fn deletes(&self) -> impl Iterator<Item = &RawChange> {
         self.changes.iter().filter(|c| self.is_delete(c))
+    }
+
+    /// 遍历所有修改标记
+    pub fn marks(&self) -> impl Iterator<Item = &RawChange> {
+        self.changes.iter().filter(|c| self.is_mark(c))
     }
 
     // ============================================================
@@ -299,29 +312,42 @@ mod tests {
     #[test]
     fn test_is_insert() {
         let b = empty_block(50, 100);
-        assert!(b.is_insert(&RawChange::alive(rid(50), vec![])));
-        assert!(b.is_insert(&RawChange::alive(rid(60), vec![])));
-        assert!(b.is_insert(&RawChange::alive(rid(99), vec![])));
-        assert!(!b.is_insert(&RawChange::alive(rid(49), vec![])));
-        assert!(!b.is_insert(&RawChange::deleted(rid(60))));
+        // 判定只看 op，与块起点无关
+        assert!(b.is_insert(&RawChange::insert(rid(49), vec![])));
+        assert!(b.is_insert(&RawChange::insert(rid(500), vec![])));
+        assert!(!b.is_insert(&RawChange::update(rid(60), vec![])));
+        assert!(!b.is_insert(&RawChange::delete(rid(60))));
+        assert!(!b.is_insert(&RawChange::mark(rid(60), vec![])));
     }
 
     #[test]
     fn test_is_update() {
         let b = empty_block(50, 100);
-        assert!(b.is_update(&RawChange::alive(rid(49), vec![])));
-        assert!(b.is_update(&RawChange::alive(rid(1), vec![])));
-        assert!(!b.is_update(&RawChange::alive(rid(50), vec![])));
-        assert!(!b.is_update(&RawChange::alive(rid(60), vec![])));
-        assert!(!b.is_update(&RawChange::deleted(rid(10))));
+        assert!(b.is_update(&RawChange::update(rid(1), vec![])));
+        assert!(b.is_update(&RawChange::update(rid(150), vec![])));
+        assert!(!b.is_update(&RawChange::insert(rid(49), vec![])));
+        assert!(!b.is_update(&RawChange::delete(rid(10))));
     }
 
     #[test]
     fn test_is_delete() {
         let b = empty_block(50, 100);
-        assert!(b.is_delete(&RawChange::deleted(rid(50))));
-        assert!(b.is_delete(&RawChange::deleted(rid(60))));
+        assert!(b.is_delete(&RawChange::delete(rid(50))));
+        assert!(b.is_delete(&RawChange::delete(rid(60))));
         assert!(!b.is_delete(&RawChange::alive(rid(60), vec![])));
+        assert!(!b.is_delete(&RawChange::mark(rid(60), vec![])));
+    }
+
+    #[test]
+    fn test_is_mark() {
+        let b = Block::<U>::new(
+            tid(50),
+            tid(100),
+            Changes::from_vec(vec![RawChange::mark(rid(60), vec![])]),
+        );
+        assert!(b.is_mark(&RawChange::mark(rid(60), vec![])));
+        assert!(!b.is_mark(&RawChange::alive(rid(60), vec![])));
+        assert_eq!(b.marks().count(), 1);
     }
 
     // ---------- 遍历过滤 ----------
@@ -332,10 +358,11 @@ mod tests {
             tid(50),
             tid(100),
             Changes::from_vec(vec![
-                RawChange::alive(rid(10), vec![1]),   // 修改（10 < 50）
-                RawChange::alive(rid(60), vec![2]),   // 新增（60 >= 50）
-                RawChange::deleted(rid(70)),          // 删除（负数）
-                RawChange::alive(rid(80), vec![3]),   // 新增（80 >= 50）
+                RawChange::update(rid(10), vec![1]),  // 改
+                RawChange::insert(rid(60), vec![2]),  // 增
+                RawChange::delete(rid(70)),           // 删
+                RawChange::insert(rid(80), vec![3]),  // 增
+                RawChange::mark(rid(90), vec![4]),    // 修改标记
             ]),
         );
 
@@ -351,6 +378,10 @@ mod tests {
         let deletes: Vec<_> = b.deletes().collect();
         assert_eq!(deletes.len(), 1);
         assert_eq!(deletes[0].abs_id(), 70);
+
+        let marks: Vec<_> = b.marks().collect();
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].abs_id(), 90);
     }
 
     // ---------- 合并 ----------
@@ -501,24 +532,21 @@ mod tests {
         let mut a = Block::<U>::new(
             tid(50),
             tid(100),
-            Changes::from_vec(vec![RawChange::alive(rid(60), vec![1])]),
+            Changes::from_vec(vec![RawChange::insert(rid(60), vec![1])]),
         );
         let b = Block::<U>::new(
             tid(100),
             tid(200),
-            Changes::from_vec(vec![RawChange::alive(rid(150), vec![2])]),
+            Changes::from_vec(vec![RawChange::update(rid(150), vec![2])]),
         );
         a.merge(b).unwrap();
 
-        // 合并后块起点仍是 50
+        // 合并后块起点仍是 50，但操作判定只看 op
         assert_eq!(a.id.as_i64(), 50);
-
-        // R60 是新增（60 >= 50）
-        assert!(a.is_insert(&RawChange::alive(rid(60), vec![])));
-        // R150 也是新增（150 >= 50）
-        assert!(a.is_insert(&RawChange::alive(rid(150), vec![])));
-        // R10 是修改（10 < 50）
-        assert!(a.is_update(&RawChange::alive(rid(10), vec![])));
+        assert!(a.is_insert(&RawChange::insert(rid(60), vec![])));
+        assert!(a.is_update(&RawChange::update(rid(150), vec![])));
+        assert_eq!(a.inserts().count(), 1);
+        assert_eq!(a.updates().count(), 1);
     }
 
     // ---------- 序列化 ----------

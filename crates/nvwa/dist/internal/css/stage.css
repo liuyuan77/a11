@@ -1,0 +1,125 @@
+/* ============================================================
+   启动舞台：常驻渐变背景 + 顶部品牌/工具下载 + 底部说明。
+   中心区域承载登录卡、录入视图或主界面窗口，刷新时背景不闪，
+   登录前后背景一致（用户定调「背景相似」）。
+   ============================================================ */
+
+/* 与 #stage 同款渐变，加载遮罩也用同一背景，刷新时视觉连续不白闪 */
+#boot {
+  background: linear-gradient(135deg, #eef2ff, #f7f9fc 55%, #eef7f3);
+}
+
+#stage {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background:
+    radial-gradient(1100px 520px at 12% -10%, rgba(74, 123, 247, .12), transparent 60%),
+    radial-gradient(900px 480px at 100% 110%, rgba(31, 157, 107, .10), transparent 60%),
+    linear-gradient(135deg, #eef2ff, #f7f9fc 55%, #eef7f3);
+}
+
+/* ---------- 顶部：品牌 + 配套工具下载 ---------- */
+.stage-top {
+  flex-shrink: 0;
+  min-height: 76px;
+  padding: 14px 26px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+.stage-brand { display: flex; align-items: center; gap: 12px; }
+.stage-brand .logo-mark { width: 40px; height: 40px; flex-shrink: 0; display: block; }
+.stage-title { font-size: 17px; font-weight: 700; letter-spacing: .3px; color: var(--ink); }
+.stage-tagline { font-size: 11px; color: var(--muted); margin-top: 2px; letter-spacing: 1px; }
+
+.stage-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.stage-tools-label { font-size: 11px; color: var(--muted); margin-right: 2px; }
+.tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 12px;
+  background: rgba(255, 255, 255, .86);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 4px 14px rgba(31, 36, 48, .05);
+  color: var(--ink);
+  text-decoration: none;
+  transition: .15s;
+  backdrop-filter: blur(6px);
+}
+.tool-chip:hover {
+  border-color: var(--brand);
+  box-shadow: 0 6px 18px rgba(59, 108, 240, .16);
+  transform: translateY(-1px);
+}
+.tool-chip > svg { width: 20px; height: 20px; color: var(--brand); flex-shrink: 0; }
+.tool-chip > span { font-size: 13px; font-weight: 600; }
+.tool-chip > small { font-size: 10px; color: var(--muted); }
+.tool-chip .tool-dl { width: 15px; height: 15px; color: var(--muted); margin-left: 2px; }
+.tool-chip:hover .tool-dl { color: var(--brand); }
+
+/* ---------- 中心：登录 / 录入 / 主界面 ----------
+   同一时刻 JS 只显示其中一个，因此三个视图都是 flex 子项，由这里统一居中。 */
+.stage-center {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 26px 10px;
+}
+
+/* 覆盖各视图自身的铺满/背景，让它们浮在舞台上、共用同一背景 */
+#stage #auth,
+#stage #enroll-view {
+  position: relative;
+  inset: auto;
+  height: 100%;
+  width: 100%;
+  background: transparent;
+  padding: 0;
+}
+#stage #auth { display: none; align-items: center; justify-content: center; }
+
+/* 主界面做成浮在舞台上的圆角窗口，四周露出背景，视觉友好且背景一致 */
+#stage #app {
+  position: relative;
+  display: none;
+  width: min(1440px, 100%);
+  height: 100%;
+  max-height: 100%;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-xl);
+  box-shadow: 0 22px 60px rgba(31, 36, 48, .14);
+  overflow: hidden;
+}
+#stage #app .layout { height: 100%; }
+
+/* ---------- 底部说明 ---------- */
+.stage-foot {
+  flex-shrink: 0;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+  letter-spacing: .2px;
+}
+.stage-foot-sep { opacity: .5; }
+
+@media (max-width: 720px) {
+  .stage-top { justify-content: center; text-align: center; }
+  .stage-tools-label { display: none; }
+  .stage-foot span:last-child { display: none; }
+  #stage #app { inset: 4px 8px 8px; }
+  .stage-center { padding: 0 12px 8px; }
+}

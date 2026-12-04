@@ -23,6 +23,12 @@
   input[type="text"]:focus { border-color: #7e57c2; }
   .chk { display: flex; align-items: center; gap: 8px; font-weight: 400; margin: 14px 0 4px; }
   .chk input { width: auto; }
+  .row { margin-top: 14px; }
+  input[type="number"] {
+    width: 90px; padding: 8px 10px; font-size: 14px;
+    border: 1px solid #ccc; border-radius: 8px; outline: none;
+  }
+  input[type="number"]:focus { border-color: #7e57c2; }
   .hint { color: #999; font-size: 12px; margin: 10px 0 0; }
   .msg { min-height: 18px; font-size: 12px; color: #c62828; margin: 8px 0; }
   #save {
@@ -44,6 +50,12 @@
   <input type="text" id="url" placeholder="https://10.17.1.169:42024" spellcheck="false">
 
   <label class="chk"><input type="checkbox" id="trust"> 信任自签证书（仅限内网自用）</label>
+
+  <div class="row">
+    <label for="grace">离线约定时间（天）</label>
+    <input type="number" id="grace" min="1" max="365" value="7">
+    <p class="hint">这段时间内可直接启动 APP 端（离线模式）；期间联网会自动续期，到期或设备被否自动退回网页版。</p>
+  </div>
 
   <p class="hint">填服务端 start.bat 黑窗口显示的地址。局域网设备填电脑 IP，本机可填 https://127.0.0.1:42024。</p>
   <p class="msg" id="msg"></p>

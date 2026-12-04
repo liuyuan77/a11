@@ -1,25 +1,26 @@
-//! asset：独立资产盘点工具（原 `pc_ledger` 的延续形态）。
+//! asset：独立固定资产工具（egui GUI + CLI），设备信息的提取与查看入口。
 //!
-//! 采集核心已剥离到 `a11-terminal`，本工具只负责输出，不写身份库——
-//! 建库补录仍由盘古负责，握手仍由 nvwa 负责，三方共用同一份采集代码。
+//! 采集核心只此一份，放在 `a11-terminal`：pangu / nvwa / asset 三方共用。
+//! 盘古只在开天时把当前设备补录进身份库并绑 owner=PANGU；设备信息的独立提取、
+//! 采集样本查看、库内设备台账只读查看，已完全从盘古移交到本工具（同为 egui）。
+//! 本工具不写身份库——建库补录仍由盘古负责，握手仍由 nvwa 负责。
 //! 资产表沿用原版「设备信息登记表.xlsx」的列结构与颜色标记：
 //! 主机一行，每个外接显示器再占一行；式样与原 `asset.rs` 对齐。
 //!
 //! 用法：
-//!   双击 / asset                 采集本机，在 exe 同目录生成「设备信息登记表-时间戳.xlsx」
-//!                                并弹窗告知路径、可直接打开（发布版双击走这条）
+//!   双击 / asset                 打开 egui 窗口：查看采集样本、导出资产表 / 指纹
 //!   asset --json                 打印本机资产指纹 JSON（命令行）
-//!   asset --hello               打印可直接 POST /api/cmd 的 `terminal_hello` 报文
-//!   asset --out <文件>          把指纹 JSON 写到文件（UTF-8）
-//!   asset --xlsx <文件>         生成「设备信息登记表.xlsx」到指定路径
+//!   asset --hello                打印可直接 POST /api/cmd 的 `terminal_hello` 报文
+//!   asset --out <文件>           把指纹 JSON 写到文件（UTF-8）
+//!   asset --xlsx <文件>          生成「设备信息登记表.xlsx」到指定路径
 
 // release 作为 Windows GUI 程序发布，双击运行不弹 cmd 窗口（debug 保留控制台便于调试）。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use a11::util::{datetime_i64_from_text, datetime_text};
-use a11_terminal::LocalTerminal;
+use a11_terminal::{LocalTerminal, TerminalBrief};
 use anyhow::{Context, Result};
-use rfd::MessageDialog;
+use eframe::egui;
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook, Worksheet};
 
 /// (列名, 列宽) —— 在原版基础上把 cpu 列改为可读型号短名，末列补 ProcessorId（i64 还原的 hex）。
@@ -197,9 +198,9 @@ fn save_xlsx(d: &LocalTerminal, path: &str) -> Result<()> {
 
 fn usage() {
     println!(
-        "asset —— 本机资产盘点（原 pc_ledger）\n\
+        "asset —— 本机资产盘点（原 pc_ledger），双击打开 egui 窗口查看采集样本并导出\n\
          用法：\n\
-           双击 / asset             采集本机，在 exe 同目录生成「设备信息登记表-时间戳.xlsx」并弹窗\n\
+           双击 / asset             打开 egui 窗口（采集样本 / 导出资产表 / 只读台账）\n\
            asset --json             打印本机资产指纹 JSON\n\
            asset --hello            打印 terminal_hello 报文（POST /api/cmd 的请求体）\n\
            asset --out <文件>       把指纹 JSON 写到文件\n\
@@ -221,46 +222,280 @@ fn exe_dir() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 
-/// 双击（无控制台）时的完整流程：采集 → 写 xlsx → 用默认程序打开 → 弹窗告知路径。
-/// 所有用户可见信息都走弹窗，因为 GUI 子系统下 stdout/stderr 都不可见。
-fn double_click_export() -> Result<()> {
-    let path = exe_dir().join(default_xlsx_name(chrono::Local::now()));
-    let data = a11_terminal::collect();
-    save_xlsx(&data, &path.to_string_lossy())?;
-
-    // explorer 会用系统默认程序打开 xlsx（Excel / WPS），让用户立刻看到表格。
-    let opened = std::process::Command::new("explorer")
-        .arg(&path)
-        .spawn()
-        .is_ok();
-
-    MessageDialog::new()
-        .set_title("固定资产盘点完成")
-        .set_description(format!(
-            "设备信息登记表已生成：\n{}\n\n{}",
-            path.display(),
-            if opened {
-                "已用默认程序打开，请稍候查看表格。"
-            } else {
-                "自动打开失败，请到以上路径手动打开。"
+/// egui 内置字体不含汉字，加载系统中文字体（找到第一个存在的就用）。
+fn load_cjk_fonts(ctx: &egui::Context) {
+    const CANDIDATES: &[&str] = &[
+        r"C:\Windows\Fonts\msyh.ttc",   // 微软雅黑
+        r"C:\Windows\Fonts\simhei.ttf", // 黑体
+        r"C:\Windows\Fonts\simsun.ttc", // 宋体
+        r"C:\Windows\Fonts\deng.ttf",   // 等线
+    ];
+    for path in CANDIDATES {
+        if let Ok(bytes) = std::fs::read(path) {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert(
+                "cjk".to_owned(),
+                egui::FontData::from_owned(bytes).into(),
+            );
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                fonts.families.entry(family).or_default().push("cjk".to_owned());
             }
-        ))
-        .show();
-    Ok(())
+            ctx.set_fonts(fonts);
+            return;
+        }
+    }
+    eprintln!("[警告] 未找到系统中文字体，界面中文可能显示为方框");
+}
+
+/// 界面按钮产生的动作（避开 egui 闭包内可变借用冲突）。
+#[derive(Clone, Copy)]
+enum Action {
+    Refresh,
+    ExportXlsx,
+    ExportJson,
+    ReadLedger,
+}
+
+#[derive(Default)]
+struct AssetApp {
+    /// 启动即采集的本机指纹样本（原盘古「本机设备采集」面板已移到这里）。
+    local: LocalTerminal,
+    /// 身份库路径（只读查看设备台账用）
+    db_path: String,
+    /// 身份库里的设备台账（只读）
+    devices: Vec<TerminalBrief>,
+    ledger_msg: Option<String>,
+    logs: Vec<String>,
+    last_xlsx: Option<String>,
+    last_json: Option<String>,
+}
+
+impl AssetApp {
+    fn new() -> Self {
+        Self {
+            db_path: "a11_identity.db".to_string(),
+            local: a11_terminal::collect(),
+            ..Default::default()
+        }
+    }
+
+    fn log(&mut self, line: impl Into<String>) {
+        self.logs.push(line.into());
+    }
+
+    fn apply(&mut self, action: Action) {
+        match action {
+            Action::Refresh => {
+                self.local = a11_terminal::collect();
+                self.log(format!(
+                    "[采集] 已重新采集：machine_guid={}",
+                    if self.local.machine_guid.is_empty() {
+                        "未采集到"
+                    } else {
+                        &self.local.machine_guid
+                    }
+                ));
+            }
+            Action::ExportXlsx => {
+                let path = exe_dir().join(default_xlsx_name(chrono::Local::now()));
+                match save_xlsx(&self.local, &path.to_string_lossy()) {
+                    Ok(()) => {
+                        let s = path.to_string_lossy().into_owned();
+                        self.log(format!("[导出] 设备信息登记表：{s}"));
+                        self.last_xlsx = Some(s);
+                        let _ = std::process::Command::new("explorer").arg(&path).spawn();
+                    }
+                    Err(e) => self.log(format!("[导出] 资产表失败：{e:#}")),
+                }
+            }
+            Action::ExportJson => {
+                let path = exe_dir().join(format!(
+                    "设备指纹-{}.json",
+                    chrono::Local::now().format("%Y%m%d-%H%M%S")
+                ));
+                match serde_json::to_string_pretty(&self.local) {
+                    Ok(json) => match std::fs::write(&path, format!("{json}\n")) {
+                        Ok(()) => {
+                            let s = path.to_string_lossy().into_owned();
+                            self.log(format!("[导出] 指纹 JSON：{s}"));
+                            self.last_json = Some(s);
+                        }
+                        Err(e) => self.log(format!("[导出] 写 JSON 失败：{e:#}")),
+                    },
+                    Err(e) => self.log(format!("[导出] JSON 序列化失败：{e:#}")),
+                }
+            }
+            Action::ReadLedger => {
+                let path = self.db_path.trim().to_string();
+                if !std::path::Path::new(&path).exists() {
+                    self.devices.clear();
+                    self.ledger_msg = Some(format!("身份库不存在：{path}"));
+                    return;
+                }
+                match a11::rusqlite::Connection::open(&path)
+                    .context("打开身份库失败")
+                    .and_then(|conn| a11_terminal::list_terminals(&conn))
+                {
+                    Ok(rows) => {
+                        self.ledger_msg = Some(format!("台账 {} 条（只读）", rows.len()));
+                        self.devices = rows;
+                    }
+                    Err(e) => {
+                        self.devices.clear();
+                        self.ledger_msg = Some(format!("读取台账失败：{e:#}"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl eframe::App for AssetApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 先克隆出展示数据，避免与下面各面板闭包里的 &mut self 借用冲突。
+        let local = self.local.clone();
+        let devices = self.devices.clone();
+        let logs = self.logs.clone();
+        let ledger_msg = self.ledger_msg.clone();
+        let last_xlsx = self.last_xlsx.clone();
+        let last_json = self.last_json.clone();
+        let mut db_path = self.db_path.clone();
+        let mut actions: Vec<Action> = Vec::new();
+
+        egui::TopBottomPanel::top("header").show(ctx, |ui| {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.heading("asset · 固定资产盘点");
+                ui.separator();
+                ui.label("设备信息提取 / 样本查看 / 台账只读（建库补录仍由盘古负责）");
+            });
+            ui.add_space(6.0);
+        });
+
+        egui::SidePanel::right("sample").show(ctx, |ui| {
+            ui.heading("本机设备采集样本");
+            ui.label("与服务端共用采集规则；品牌型号需人工确认，不参与指纹认定。");
+            if ui.button("重新采集").clicked() {
+                actions.push(Action::Refresh);
+            }
+            ui.separator();
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                egui::Grid::new("local_dev_grid").striped(true).show(ui, |ui| {
+                    ui.label("machine_guid"); ui.label(&local.machine_guid); ui.end_row();
+                    ui.label("system_uuid"); ui.label(&local.system_uuid); ui.end_row();
+                    ui.label("cpu"); ui.label(&local.cpu); ui.end_row();
+                    ui.label("cpu_model"); ui.label(&local.cpu_model); ui.end_row();
+                    ui.label("mac_set"); ui.label(&local.mac_set); ui.end_row();
+                    ui.label("disk_serial_set"); ui.label(&local.disk_serial_set); ui.end_row();
+                    ui.label("brand_model"); ui.label(&local.brand_model); ui.end_row();
+                    ui.label("terminal_kind"); ui.label(format!("{} ({})", local.terminal_kind, a11::terminal::terminal_kind_text(local.terminal_kind))); ui.end_row();
+                    ui.label("memory"); ui.label(&local.memory); ui.end_row();
+                    ui.label("gpu"); ui.label(&local.gpu); ui.end_row();
+                    ui.label("disk_capacities"); ui.label(&local.disk_capacity); ui.end_row();
+                    ui.label("os_version"); ui.label(&local.os_version); ui.end_row();
+                    ui.label("os_install_time"); ui.label(datetime_text(datetime_i64_from_text(&local.os_install_time))); ui.end_row();
+                    ui.label("monitors"); ui.label(&local.monitors); ui.end_row();
+                });
+            });
+        });
+
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().max_height(120.0).stick_to_bottom(true).show(ui, |ui| {
+                for line in &logs {
+                    ui.monospace(line);
+                }
+            });
+            ui.add_space(4.0);
+        });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add_space(8.0);
+                ui.group(|ui| {
+                    ui.heading("导出");
+                    ui.horizontal(|ui| {
+                        if ui.button("生成设备信息登记表.xlsx").clicked() {
+                            actions.push(Action::ExportXlsx);
+                        }
+                        if ui.button("导出指纹 JSON").clicked() {
+                            actions.push(Action::ExportJson);
+                        }
+                    });
+                    if let Some(p) = &last_xlsx {
+                        ui.colored_label(egui::Color32::LIGHT_BLUE, format!("📄 资产表：{p}"));
+                    }
+                    if let Some(p) = &last_json {
+                        ui.colored_label(egui::Color32::LIGHT_BLUE, format!("📄 指纹：{p}"));
+                    }
+                    ui.label("表落在 exe 同目录；命令行还可用 --xlsx / --json / --out / --hello。");
+                });
+
+                ui.add_space(10.0);
+                ui.group(|ui| {
+                    ui.heading("身份库设备台账（只读）");
+                    ui.horizontal(|ui| {
+                        ui.label("身份库：");
+                        ui.add_sized([ui.available_width() - 90.0, 20.0], egui::TextEdit::singleline(&mut db_path));
+                        if ui.button("读取台账").clicked() {
+                            actions.push(Action::ReadLedger);
+                        }
+                    });
+                    if let Some(msg) = &ledger_msg {
+                        ui.label(msg);
+                    }
+                    if devices.is_empty() {
+                        ui.label(egui::RichText::new("库内暂无设备记录（或尚未读取）").weak());
+                    } else {
+                        egui::Grid::new("devices_grid").striped(true).show(ui, |ui| {
+                            ui.strong("id"); ui.strong("machine_guid"); ui.strong("brand_model");
+                            ui.strong("state"); ui.strong("状态"); ui.strong("建档时间"); ui.end_row();
+                            for t in &devices {
+                                ui.label(t.id.to_string());
+                                ui.label(&t.machine_guid);
+                                ui.label(&t.brand_model);
+                                ui.label(format!("{:#x}", t.state));
+                                ui.label(t.status_text());
+                                ui.label(datetime_text(t.created_at()));
+                                ui.end_row();
+                            }
+                        });
+                    }
+                });
+            });
+        });
+
+        self.db_path = db_path;
+        for action in actions {
+            self.apply(action);
+        }
+    }
+}
+
+fn run_gui() -> eframe::Result {
+    const ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
+    let icon = eframe::icon_data::from_png_bytes(ICON_PNG).expect("内置 a11 图标损坏");
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1000.0, 720.0])
+            .with_title("asset · a11 固定资产盘点")
+            .with_icon(icon),
+        ..Default::default()
+    };
+    eframe::run_native("asset", options, Box::new(|cc| {
+        load_cjk_fonts(&cc.egui_ctx);
+        Ok(Box::new(AssetApp::new()))
+    }))
 }
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_default();
     match mode.as_str() {
-        // 双击 / 无参数：发布版是 GUI 子系统，直接产出表格并弹窗，不再往无人的 stdout 打印。
+        // 双击 / 无参数：打开 egui 窗口，查看采集样本并导出（发布版 GUI 子系统不弹 cmd）。
         "" => {
-            if let Err(e) = double_click_export() {
-                let _ = MessageDialog::new()
-                    .set_title("固定资产盘点失败")
-                    .set_description(format!("{e:#}"))
-                    .set_level(rfd::MessageLevel::Error)
-                    .show();
+            if let Err(e) = run_gui() {
+                eprintln!("[asset] 界面启动失败：{e:#}");
             }
         }
         "--json" => println!("{}", serde_json::to_string_pretty(&a11_terminal::collect())?),

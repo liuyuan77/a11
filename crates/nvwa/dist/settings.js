@@ -7,6 +7,7 @@ async function init() {
     const s = await invoke('load_settings');
     $('url').value = s.server_url || '';
     $('trust').checked = !!s.trust_self_signed;
+    $('grace').value = String(s.offline_valid_days || 7);
   } catch (e) {
     $('msg').textContent = '读取设置失败：' + e;
   }
@@ -18,7 +19,8 @@ $('save').onclick = async () => {
   try {
     await invoke('save_settings', {
       serverUrl: $('url').value.trim(),
-      trustSelfSigned: $('trust').checked
+      trustSelfSigned: $('trust').checked,
+      offlineValidDays: parseInt($('grace').value, 10) || 7
     });
     // save_settings 成功后由 Rust 侧打开主窗口并关闭本设置窗口
   } catch (e) {
