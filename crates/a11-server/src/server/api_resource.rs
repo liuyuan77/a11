@@ -121,14 +121,23 @@ pub(crate) fn ensure_tables(state: &AppState) -> Result<()> {
     for stmt in schema_statements() {
         db.execute_batch(&stmt)?;
     }
-    // 初始读者关系：三类资源 own 挂 0 号（PANGU，移交前）。
-    // 移交模块实现后，把对应 own 行从 0 号改到真实拥有人（见定稿 5.1）。
+    // 初始读者关系：三类资源 own 挂 0 号（PANGU，移交前）。**仅当该 scope 从无
+    // own 行时播种**——移交后（own 已改到真实拥有人）不得重置回 0 号；
+    // `INSERT OR IGNORE` 在主键含 principal_id 时挡不住 own=0 复活，必须先查后插。
     for scope in [SCOPE_HR, SCOPE_IT, SCOPE_IDENTITY] {
-        db.execute(
-            "INSERT OR IGNORE INTO res.block_readers\
-             (scope, resource_id, principal_id, role) VALUES (?1, 0, ?2, ?3)",
-            params![scope, PANGU_ID, ROLE_OWN],
+        let n: i64 = db.query_row(
+            "SELECT COUNT(*) FROM res.block_readers \
+             WHERE scope=?1 AND resource_id=0 AND role=?2",
+            params![scope, ROLE_OWN],
+            |r| r.get(0),
         )?;
+        if n == 0 {
+            db.execute(
+                "INSERT INTO res.block_readers \
+                 (scope, resource_id, principal_id, role) VALUES (?1, 0, ?2, ?3)",
+                params![scope, PANGU_ID, ROLE_OWN],
+            )?;
+        }
     }
     Ok(())
 }

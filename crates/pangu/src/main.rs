@@ -110,6 +110,24 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    // 瘦身建库（阶段二，须重建库、不做在线迁移；执行前须停服并确认）：
+    // pangu.exe --init-slim <身份库路径>
+    if args.first().map(String::as_str) == Some("--init-slim") {
+        if let Err(e) = cli_init_slim(&args[1..]) {
+            eprintln!("[pangu] 瘦身建库失败：{e:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    // 移交模块（阶段二，盘古传承万物；须停服后执行）：
+    // pangu.exe --transfer <身份库路径> --hr <HR拥有者工号> --it <IT管理员工号>
+    if args.first().map(String::as_str) == Some("--transfer") {
+        if let Err(e) = cli_transfer(&args[1..]) {
+            eprintln!("[pangu] 移交失败：{e:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if let Some(first) = args.first() {
         eprintln!("[pangu] 未知参数：{first}（设备提取/查看已移交 asset.exe；建库用 --init）");
         std::process::exit(1);
@@ -185,6 +203,76 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         Err(e) => eprintln!("[pangu] 释放运行时程序失败（不影响建库）：{e:#}"),
     }
     println!("[pangu] 安装目录已就绪，整目录拷贝即可部署服务端/启动女娲。");
+    Ok(())
+}
+
+/// 瘦身建库（阶段二）：terminals 11 列、monitors 外迁资源库（定稿 4.3）。
+/// **须重建库、不做在线迁移**；现行库仍用 `--init`。重建前须停服并确认。
+/// 数据迁移（用户/终端/资产搬库）是重建时的独立工作，本命令只建空库结构。
+fn cli_init_slim(args: &[String]) -> anyhow::Result<()> {
+    let db_path = args
+        .first()
+        .filter(|p| !p.starts_with("--"))
+        .ok_or_else(|| anyhow::anyhow!("用法：pangu.exe --init-slim <身份库路径>"))?;
+    if args.len() > 1 {
+        anyhow::bail!("未知参数：{}（--init-slim 只建空库结构，不带花名册）", args[1]);
+    }
+    let mut ids = BeijingTimeId::new(0);
+    let conn = a11::db::create_db_at_slim(db_path, &mut ids)
+        .with_context(|| format!("瘦身建库失败：{db_path}"))?;
+    // 移交前置：读者表就绪（三类 own 挂 0 号，幂等；见 a11::transfer）。
+    a11::transfer::ensure_block_readers(&conn)?;
+    println!("[pangu] 瘦身身份库就绪：{db_path}（terminals 11 列；monitors→res.monitors；读者表已初始化）");
+    Ok(())
+}
+
+/// 移交模块（阶段二，定稿 5.1）：0 号把三类资源传承给真实拥有人。
+/// 身份库→新生成的 Server:id；HR→HR 拥有者账号；IT→IT管理员账号（与人事类似）。
+/// **执行前须停服**；移交后写权校验对真实拥有者生效（移交前 own=0 仅 0 号可写）。
+fn cli_transfer(args: &[String]) -> anyhow::Result<()> {
+    let mut db_path: Option<String> = None;
+    let mut hr: Option<i64> = None;
+    let mut it: Option<i64> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--hr" => {
+                let v = args
+                    .get(i + 1)
+                    .ok_or_else(|| anyhow::anyhow!("--hr 缺少工号参数"))?;
+                hr = Some(v.parse::<i64>().map_err(|_| anyhow::anyhow!("--hr 工号非法：{v}"))?);
+                i += 2;
+            }
+            "--it" => {
+                let v = args
+                    .get(i + 1)
+                    .ok_or_else(|| anyhow::anyhow!("--it 缺少工号参数"))?;
+                it = Some(v.parse::<i64>().map_err(|_| anyhow::anyhow!("--it 工号非法：{v}"))?);
+                i += 2;
+            }
+            other if db_path.is_none() && !other.starts_with("--") => {
+                db_path = Some(other.to_string());
+                i += 1;
+            }
+            other => anyhow::bail!(
+                "未知参数：{other}（用法：pangu.exe --transfer <身份库路径> --hr <工号> --it <工号>）"
+            ),
+        }
+    }
+    let db_path = db_path
+        .ok_or_else(|| anyhow::anyhow!("缺少身份库路径（用法：pangu.exe --transfer <库路径> --hr <工号> --it <工号>）"))?;
+    let hr = hr.ok_or_else(|| anyhow::anyhow!("缺少 --hr <HR拥有者工号>"))?;
+    let it = it.ok_or_else(|| anyhow::anyhow!("缺少 --it <IT管理员工号>"))?;
+
+    let mut ids = BeijingTimeId::new(0);
+    let conn = a11::db::create_db_at(&db_path, &mut ids)
+        .with_context(|| format!("打开身份库失败：{db_path}"))?;
+    let rep = a11::transfer::transfer_all(&conn, &mut ids, hr, it)?;
+    println!(
+        "[pangu] 移交完成（传承万物）：身份库→Server:{}，HR→{}，IT→{}",
+        rep.server_id, rep.hr_owner, rep.it_owner
+    );
+    println!("[pangu] 审计已写 main.app_log（source=transfer）；请重启服务端使新写权校验生效。");
     Ok(())
 }
 

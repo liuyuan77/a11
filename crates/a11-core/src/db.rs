@@ -289,12 +289,117 @@ const INDEX_SCHEMA: &str = "
          CREATE INDEX IF NOT EXISTS idx_departments_parent ON departments(parent_id);
          CREATE INDEX IF NOT EXISTS idx_dept_members_dept ON department_members(dept_id);";
 
+/// 瘦身版索引：monitors 外迁资源库，无 main.monitors 索引。
+const INDEX_SCHEMA_SLIM: &str = "
+         CREATE INDEX IF NOT EXISTS idx_users_name ON users(name);
+         CREATE INDEX IF NOT EXISTS idx_departments_parent ON departments(parent_id);
+         CREATE INDEX IF NOT EXISTS idx_dept_members_dept ON department_members(dept_id);";
+
+/// 瘦身版资源库建表（盘古建库时在 `res` schema 执行）：
+/// 显示器整表外迁至此（纯资产，无认定锚点；asset_no 唯一口径不变）。
+/// `terminal_macs` / `terminal_disks` 是认定锚点表（macs / disk_serials 与
+/// machine_guid / system_uuid / cpu 同级），**保留在身份库**，不外迁——
+/// 认定状态机须锚点库内自洽，跨库比对会把身份认定耦合到资源库可用性上。
+pub const RESOURCE_SCHEMA_SLIM: &str = "
+         CREATE TABLE IF NOT EXISTS res.monitors (
+             id INTEGER PRIMARY KEY,
+             asset_no TEXT NOT NULL DEFAULT '',
+             brand_model TEXT NOT NULL DEFAULT '',
+             department INTEGER NOT NULL DEFAULT 0,
+             owner INTEGER NOT NULL DEFAULT 0,
+             owner_suffix TEXT NOT NULL DEFAULT '',
+             location TEXT NOT NULL DEFAULT '',
+             usage INTEGER NOT NULL DEFAULT 1,
+             purchase_date INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE UNIQUE INDEX IF NOT EXISTS res.idx_monitors_asset_no ON monitors(asset_no) WHERE asset_no<>'';";
+
+/// 瘦身版身份库主 schema（阶段二，须盘古重建库，不做在线迁移）。
+///
+/// 相对现行 `IDENTITY_SCHEMA` 的差异：
+/// - `terminals` 25 列 → 11 列：保留 4 认定锚点（id/machine_guid/system_uuid/cpu）
+///   + 归属（department/owner/owner_suffix）+ 状态审计（state/edit_mask/last_hello/audit）；
+/// - 14 个资产参数列外迁到资源库 `res.it_assets`（列集与现行一致，由服务端
+///   `api_resource` 幂等建表、IT 块投影写入；见定稿 4.3/7.2）；
+/// - `monitors` 整表外迁到 `res.monitors`（见 [`RESOURCE_SCHEMA_SLIM`]）；
+/// - `terminal_macs` / `terminal_disks` 保留（认定锚点表，不外迁）。
+const IDENTITY_SCHEMA_SLIM: &str = "PRAGMA journal_mode=WAL;
+         CREATE TABLE IF NOT EXISTS users (
+             id INTEGER PRIMARY KEY,
+             password TEXT NOT NULL,
+             name TEXT NOT NULL DEFAULT '',
+             phone TEXT NOT NULL DEFAULT '',
+             email TEXT DEFAULT ''
+         );
+         CREATE TABLE IF NOT EXISTS departments (
+             id INTEGER PRIMARY KEY,
+             name TEXT NOT NULL DEFAULT '',
+             parent_id INTEGER NOT NULL DEFAULT __DEPT_ROOT__
+         );
+         CREATE TABLE IF NOT EXISTS department_members (
+             user_id INTEGER NOT NULL,
+             dept_id INTEGER NOT NULL,
+             PRIMARY KEY (user_id, dept_id)
+         );
+         CREATE TABLE IF NOT EXISTS terminals (
+             -- 认定锚点（id 为第一锚点，其余验证 id 匹配性；机器产生、无人工干预）
+             id INTEGER PRIMARY KEY,                  -- 领域 Id（kind=Terminal + 建档时间低 48 位）
+             machine_guid BLOB NOT NULL DEFAULT x'',  -- 128 位 UUID 压 BLOB(16)
+             system_uuid BLOB NOT NULL DEFAULT x'',   -- 128 位 UUID 压 BLOB(16)
+             cpu INTEGER NOT NULL DEFAULT 0,          -- cpu_id = ProcessorId 的 i64 位模式
+             -- 归属（不随资产外迁：owner 决定设备写权与权限归属，2026-12-05 定调）
+             department INTEGER NOT NULL DEFAULT 0,   -- 部门 id（领域 Id 原始 i64），实时当前归属
+             owner INTEGER NOT NULL DEFAULT 0,        -- 用户 id（领域 Id 原始 i64），标签印「责任人」
+             owner_suffix TEXT NOT NULL DEFAULT '',   -- 责任人后缀：（公用）/投标专用等
+             -- 状态与审计
+             state INTEGER NOT NULL DEFAULT 0,        -- 状态位（bit0 核实异常/bit1 软件ID变化/bit2 无终端ID拦截）
+             edit_mask INTEGER NOT NULL DEFAULT 0,    -- 资产字段人工「改+确认」进度位；0=全部未确认
+             last_hello INTEGER NOT NULL DEFAULT 0,   -- 最近握手时间，内部 i64 毫秒
+             audit TEXT NOT NULL DEFAULT '[]'         -- 事件流水 JSON（append-only，IT 核实依据）
+         );
+         -- MAC 地址：认定锚点表（与主机多对 1）；id 为领域 Id（kind=Mac）。
+         CREATE TABLE IF NOT EXISTS terminal_macs (
+             id INTEGER PRIMARY KEY,
+             terminal_id INTEGER NOT NULL,            -- 外键 → terminals.id
+            mac INTEGER NOT NULL DEFAULT 0,          -- 48 位 i64 压缩值（0xAABBCCDDEEFF），显示还原 AA-BB-CC-DD-EE-FF
+           net_type INTEGER NOT NULL DEFAULT 0      -- 枚举：0=有线（默认），1=无线；蓝牙不采
+         );
+         -- 硬盘序列号：认定锚点表（与主机多对 1）；id 为领域 Id（kind=Disk）。
+         CREATE TABLE IF NOT EXISTS terminal_disks (
+             id INTEGER PRIMARY KEY,
+             terminal_id INTEGER NOT NULL,            -- 外键 → terminals.id
+             serial TEXT NOT NULL DEFAULT '',         -- 硬盘序列号，横杠式/下划线式存原文
+            capacity TEXT NOT NULL DEFAULT '',       -- 单盘容量显示值（数值规正，如 1TB / 256GB SSD）
+            disk_type INTEGER NOT NULL DEFAULT 0     -- 枚举：0=机械（默认），1=固态
+         );
+         CREATE TABLE IF NOT EXISTS app_log (
+             id INTEGER PRIMARY KEY,
+             level TEXT NOT NULL,
+             source TEXT NOT NULL,
+             event TEXT NOT NULL DEFAULT '',
+             subject TEXT NOT NULL DEFAULT '',
+             detail TEXT NOT NULL DEFAULT ''
+         );
+         CREATE INDEX IF NOT EXISTS idx_app_log_id ON app_log(id);
+         CREATE INDEX IF NOT EXISTS idx_terminals_guid ON terminals(machine_guid) WHERE length(machine_guid)=16;
+         CREATE INDEX IF NOT EXISTS idx_terminal_macs_tid ON terminal_macs(terminal_id);
+         CREATE INDEX IF NOT EXISTS idx_terminal_disks_tid ON terminal_disks(terminal_id);";
+
 /// 把根节点常量展开到建库 SQL（避免 schema 里出现裸 0）。
 fn identity_schema() -> String {
     // 本地完整库 = 身份表 + 人事表同库，均由盘古建；服务端只打开既有库，人事表存在但不使用。
     format!(
         "{}{}",
         IDENTITY_SCHEMA.replace("__DEPT_ROOT__", &DEPARTMENT_ROOT_ID.to_string()),
+        HR_SCHEMA
+    )
+}
+
+/// 瘦身版建库 SQL：身份表（terminals 11 列、无 monitors）+ 人事表同库。
+fn identity_schema_slim() -> String {
+    format!(
+        "{}{}",
+        IDENTITY_SCHEMA_SLIM.replace("__DEPT_ROOT__", &DEPARTMENT_ROOT_ID.to_string()),
         HR_SCHEMA
     )
 }
@@ -509,17 +614,30 @@ where
 
 /// 服务端开库前的结构校验：身份库必须恰好是盘古建出的当前形态。
 /// 不做任何 ALTER/DROP；发现旧结构直接报错，让用户用盘古重建。
-fn verify_identity(conn: &Connection) -> Result<()> {
+fn verify_identity(conn: &Connection, slim: bool) -> Result<()> {
     // app_log 也在身份库（v3.7 从资源库归位），与其余身份表一同校验。
-    for table in [
-        "users", "terminals", "departments", "department_members", APP_LOG_TABLE,
-        "monitors", "terminal_macs", "terminal_disks",
-        // 人事库表（本地完整库同库）：盘古建库时一并建好；服务端只读不用，但结构必须齐全。
-        "hr_staff", "hr_leave", "hr_contract", "hr_position", "hr_change", "hr_certificate",
-    ] {
+    // slim 版 monitors 外迁资源库（res.monitors），不在 main 清单里。
+    let main_tables: &[&str] = if slim {
+        &[
+            "users", "terminals", "departments", "department_members", APP_LOG_TABLE,
+            "terminal_macs", "terminal_disks",
+            // 人事库表（本地完整库同库）：盘古建库时一并建好；服务端只读不用，但结构必须齐全。
+            "hr_staff", "hr_leave", "hr_contract", "hr_position", "hr_change", "hr_certificate",
+        ]
+    } else {
+        &[
+            "users", "terminals", "departments", "department_members", APP_LOG_TABLE,
+            "monitors", "terminal_macs", "terminal_disks",
+            "hr_staff", "hr_leave", "hr_contract", "hr_position", "hr_change", "hr_certificate",
+        ]
+    };
+    for table in main_tables {
         if count_table(conn, "main", table)? == 0 {
             bail!("身份库缺少必需表 {table}；请先用盘古工具建库");
         }
+    }
+    if slim && count_table(conn, "res", "monitors")? == 0 {
+        bail!("资源库缺少外迁表 res.monitors；请用盘古工具（瘦身版）重建库");
     }
     // 旧库把会话表留在身份库：明确拒绝，要求先迁移到 a11_message.db。
     for table in ["groups", "relations"] {
@@ -541,34 +659,47 @@ fn verify_identity(conn: &Connection) -> Result<()> {
             bail!("身份库 users 含已废弃列 {col}；开发初期不做迁移，请用盘古工具重建库");
         }
     }
-    for (table, need) in [
-        (
-            "terminals",
-            vec![
-                "id", "machine_guid", "system_uuid", "cpu", "cpu_model",
-                "brand_model", "terminal_kind", "memory", "gpu", "os_version",
-                "os_install_time", "no", "asset_no", "department", "owner", "owner_suffix",
-                "security_level", "usage", "location", "usage_state", "purchase_date",
-                "state", "edit_mask", "last_hello", "audit",
-            ],
-        ),
-        ("departments", vec!["id", "name", "parent_id"]),
-        ("department_members", vec!["user_id", "dept_id"]),
+    // (表, 必需列, 是否在 res schema)：slim 版 monitors 在资源库，其余恒在 main。
+    let terminal_need: Vec<&str> = if slim {
+        vec![
+            "id", "machine_guid", "system_uuid", "cpu", "department", "owner",
+            "owner_suffix", "state", "edit_mask", "last_hello", "audit",
+        ]
+    } else {
+        vec![
+            "id", "machine_guid", "system_uuid", "cpu", "cpu_model",
+            "brand_model", "terminal_kind", "memory", "gpu", "os_version",
+            "os_install_time", "no", "asset_no", "department", "owner", "owner_suffix",
+            "security_level", "usage", "location", "usage_state", "purchase_date",
+            "state", "edit_mask", "last_hello", "audit",
+        ]
+    };
+    for (table, need, in_res) in [
+        ("terminals", terminal_need, false),
+        ("departments", vec!["id", "name", "parent_id"], false),
+        ("department_members", vec!["user_id", "dept_id"], false),
         (
             "monitors",
             vec![
                 "id", "asset_no", "brand_model", "department", "owner", "owner_suffix",
                 "location", "usage", "purchase_date",
             ],
+            slim, // slim 版 monitors 外迁 res；full 版在 main
         ),
-        ("terminal_macs", vec!["id", "terminal_id", "mac", "net_type"]),
+        ("terminal_macs", vec!["id", "terminal_id", "mac", "net_type"], false),
         (
             "terminal_disks",
             vec!["id", "terminal_id", "serial", "capacity", "disk_type"],
+            false,
         ),
     ] {
+        let pragma = if in_res {
+            format!("PRAGMA res.table_info({table})")
+        } else {
+            format!("PRAGMA main.table_info({table})")
+        };
         let cols: Vec<String> = conn
-            .prepare(&format!("PRAGMA main.table_info({table})"))?
+            .prepare(&pragma)?
             .query_map([], |r| r.get::<_, String>(1))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         for col in need {
@@ -588,14 +719,20 @@ fn verify_identity(conn: &Connection) -> Result<()> {
         }
     }
     // 归属与枚举列必须是 i64：旧库把 terminals.department/owner 存成 TEXT，显示口径不同，拒绝打开。
-    for (table, int_cols) in [
-        ("terminals", vec!["terminal_kind", "department", "owner", "purchase_date"]),
-        ("monitors", vec!["department", "owner", "usage", "purchase_date"]),
-        ("terminal_macs", vec!["mac", "net_type"]),
-        ("terminal_disks", vec!["disk_type"]),
+    // slim 版 monitors 的整数列在 res schema 校验。
+    for (table, int_cols, in_res) in [
+        ("terminals", vec!["terminal_kind", "department", "owner", "purchase_date"], false),
+        ("monitors", vec!["department", "owner", "usage", "purchase_date"], slim),
+        ("terminal_macs", vec!["mac", "net_type"], false),
+        ("terminal_disks", vec!["disk_type"], false),
     ] {
+        let pragma = if in_res {
+            format!("PRAGMA res.table_info({table})")
+        } else {
+            format!("PRAGMA main.table_info({table})")
+        };
         let cols: Vec<(String, String)> = conn
-            .prepare(&format!("PRAGMA main.table_info({table})"))?
+            .prepare(&pragma)?
             .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         for col in int_cols {
@@ -618,6 +755,34 @@ fn verify_identity(conn: &Connection) -> Result<()> {
 /// - 注入 PANGU 创世账号与兜底终端 Terminal:0（仅此路径有写身份数据能力）。
 /// `ids` 保留在签名里供调用方在返回的连接上继续分配领域 id（批量导入）。
 pub fn create_db_at(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connection> {
+    init_db_at(db_path, &identity_schema(), INDEX_SCHEMA, "", false)
+}
+
+/// 盘古工具专用（阶段二瘦身版）：建瘦身份库（terminals 11 列、monitors 外迁资源库）。
+///
+/// 结构见 [`IDENTITY_SCHEMA_SLIM`] / [`RESOURCE_SCHEMA_SLIM`]。**须盘古重建库、
+/// 不做在线迁移**（定稿 4.3）——现行库仍走 [`create_db_at`]，两版并存、互不影响；
+/// 重建前须先停服并由用户确认（涉及生产库替换）。
+pub fn create_db_at_slim(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connection> {
+    init_db_at(
+        db_path,
+        &identity_schema_slim(),
+        INDEX_SCHEMA_SLIM,
+        RESOURCE_SCHEMA_SLIM,
+        true,
+    )
+}
+
+/// 建库公共主体（full / slim 两版共用，杜绝两份流程漂移）。
+/// `schema` = 身份库主 SQL；`index` = main 库索引；`res_extra` = 资源库附加建表（可空）；
+/// `slim` 决定结构校验口径（monitors 位置 / terminals 列集）。
+fn init_db_at(
+    db_path: &str,
+    schema: &str,
+    index: &str,
+    res_extra: &str,
+    slim: bool,
+) -> Result<Connection> {
     let db_existed = std::path::Path::new(db_path).exists();
     if db_existed {
         println!("[盘古] 打开已有身份库（不删除数据）：{db_path}");
@@ -626,8 +791,7 @@ pub fn create_db_at(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connectio
     }
     let conn = Connection::open(db_path).context("打开/创建身份库失败")?;
     // 根节点高位必须是 Department kind（0x0004），不是裸 0（裸 0 的 kind 是 User/PANGU）。
-    let schema = identity_schema();
-    conn.execute_batch(&schema).context("创建身份表失败")?;
+    conn.execute_batch(schema).context("创建身份表失败")?;
 
     // 身份库不得残留会话/资源表：有则拒绝，避免静默丢数据（开发初期无历史库需迁移）。
     for table in ["groups", "relations", "messages", "offline_queue"] {
@@ -655,7 +819,11 @@ pub fn create_db_at(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connectio
     .context("ATTACH 资源库失败")?;
     conn.execute_batch("PRAGMA res.journal_mode=WAL;")
         .context("资源库开启 WAL 失败")?;
-    conn.execute_batch(INDEX_SCHEMA).context("创建索引失败")?;
+    if !res_extra.is_empty() {
+        conn.execute_batch(res_extra)
+            .context("创建资源库附加表失败")?;
+    }
+    conn.execute_batch(index).context("创建索引失败")?;
 
     // 创世种子 PANGU：id=0，硬编码初始密码（存哈希），权限全员一致，无强制改密。
     let has_pangu: i64 = conn.query_row(
@@ -684,7 +852,7 @@ pub fn create_db_at(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connectio
     crate::hr_views::register_hr_functions(&conn)?;
     crate::hr_views::create_hr_views(&conn)?;
 
-    verify_identity(&conn)?;
+    verify_identity(&conn, slim)?;
     // 建库/更新库留审计：写进身份库 main.app_log（v3.7 归位），服务端日志随后接着写。
     // 这是盘古作为唯一建库入口的第一条记录；结构由本函数建，服务端永不建表。
     write_pangu_audit(&conn, if db_existed { "pangu_db_update" } else { "pangu_db_create" })?;
@@ -717,7 +885,6 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
     }
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .context("打开身份库失败（请用盘古工具建库）")?;
-    verify_identity(&conn)?;
 
     let msg_path = message_db_path(db_path);
     if !msg_path.exists() {
@@ -745,7 +912,14 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
     )
     .context("ATTACH 资源库失败")?;
     conn.execute_batch("PRAGMA res.journal_mode=WAL;")?;
+    // 身份库校验在 ATTACH 之后：slim 版 monitors 在资源库，校验需要 res 已挂载。
+    verify_identity(&conn, is_slim_db(&conn))?;
     Ok(conn)
+}
+
+/// 探测身份库结构版本：main 库有 monitors 表 = full 版（现行）；否则按 slim 版校验。
+fn is_slim_db(conn: &Connection) -> bool {
+    count_table(conn, "main", "monitors").unwrap_or(0) == 0
 }
 
 /// 服务端入口：按环境变量 `A11_DB`（缺省 `a11_identity.db`）打开既有身份库。

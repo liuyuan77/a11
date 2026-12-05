@@ -7,6 +7,7 @@
 pub mod model;
 
 pub mod db;
+pub mod transfer;
 pub mod terminal;
 pub mod enroll;
 pub mod util;
