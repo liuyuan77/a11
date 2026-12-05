@@ -27,6 +27,7 @@ dependencies = [
  "anyhow",
  "axum",
  "axum-server",
+ "base64 0.22.1",
  "const-time",
  "embed-resource",
  "rand 0.8.8",

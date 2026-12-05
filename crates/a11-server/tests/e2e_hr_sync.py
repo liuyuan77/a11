@@ -9,6 +9,7 @@
   2) 拉取人事链 → 块内容原样返回（服务器不解读、不合并）
   3) 0 号全量块 → 旧链转历史、当前链以此为新起点
   4) 未登录不可上传 / 拉取
+  5) 写权校验：空 device_id 被拒；普通用户 + 未登记设备被拒（PANGU 初始拥有人放行）
 """
 import base64
 import json
@@ -94,6 +95,41 @@ def main():
     err2 = anon.call_err("push_hr_block", device_id="x", block=incr)
     assert "登录" in err2, err2
     print("[4] 未登录读写均被拒绝")
+
+    # ---------- 5) 写权校验：空 device_id 拒绝；普通用户 + 未登记设备拒绝 ----------
+    # PANGU（0 号，万物起源 / 移交前初始拥有人）放行——上面的 1/3 已覆盖。
+    err_empty = admin.call_err("push_hr_block", device_id="   ", block=incr)
+    assert "设备未认可" in err_empty, err_empty
+    print("[5a] 空 device_id 被拒绝")
+
+    # 建一个普通用户（登录用），其设备未登记 → 写权应拒绝。
+    uid = None
+    try:
+        created = admin.call(
+            "create_user",
+            name="写权测试" + SUF,
+            phone="13700000001",
+            email="wrauth" + SUF + "@edri.cn",
+            id_card="110101199003076632",
+        )
+        made = next((m for m in created if m["evt"] == "user_created"), None)
+        if made:
+            uid, pwd = made["user"]["id"], made["initial_password"]
+    except AssertionError:
+        uid = None  # 库内已有同号时跳过该子用例
+    if uid:
+        normal = Client("wr-auth")
+        login_resp(normal, uid, pwd)
+        err_normal = normal.call_err(
+            "push_hr_block",
+            device_id="unregistered-" + SUF,
+            block=incr,
+        )
+        assert "设备未认可" in err_normal, err_normal
+        normal.call("logout")
+        print("[5b] 普通用户 + 未登记设备被拒绝")
+    else:
+        print("[5b] 跳过（测试库已有同号用户）")
 
     admin.call("logout")
     print("\n人事增量链端到端测试全部通过 ✓")

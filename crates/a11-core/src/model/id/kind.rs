@@ -21,6 +21,7 @@
 //! 0x000D  Position      职务履历（hr_position）
 //! 0x000E  Change        人员变动（hr_change）
 //! 0x000F  Certificate   职称/注册证书（hr_certificate）
+//! 0x0010  Server        服务器实例（time-id 生成，部署时固化；多实例各一个 Server:id）
 //! 0x3FFF  Group         组（会话 / 项目；不再承载部门）
 //! ```
 //!
@@ -231,6 +232,15 @@ pub enum IdKind {
     /// 职称/注册证书（`hr_certificate.id`）
     Certificate = 0x000F,
 
+    /// 服务器实例（身份库内部资源的拥有人 / 块读者）
+    ///
+    /// 用 time-id 生成：部署时生成一次并**持久化**为自己的 `Server:id`，
+    /// 多实例各占一个、各存自己的块游标。低 48 位是真毫秒时间，
+    /// 可直接被 `datetime_of_id` 还原；不搞 max 递减、也不从 1 开始。
+    /// 0 号（PANGU）是万物起源的初始拥有人，移交模块实现后身份库
+    /// 的 own 从 0 号移交给本机 `Server:id`。
+    Server = 0x0010,
+
     /// 组
     ///
     /// 事实拥有者通过 `groups.owner_id`，层级通过 `org_edges`，
@@ -262,6 +272,7 @@ impl IdKind {
             0x000D => Some(Self::Position),
             0x000E => Some(Self::Change),
             0x000F => Some(Self::Certificate),
+            0x0010 => Some(Self::Server),
             0x3FFF => Some(Self::Group),
             _ => None,
         }
@@ -304,6 +315,11 @@ impl IdKind {
     /// 是否是运行日志记录（通用 / 启动诊断 / 业务审计三类都算）
     pub fn is_log(self) -> bool {
         matches!(self, Self::Log | Self::LogBoot | Self::LogAudit)
+    }
+
+    /// 是否是服务器实例
+    pub fn is_server(self) -> bool {
+        matches!(self, Self::Server)
     }
 
     /// 由 app_log.source 选日志类型的 kind：boot → [`Self::LogBoot`]，其余 → [`Self::LogAudit`]。
@@ -350,6 +366,7 @@ mod tests {
             IdKind::Position,
             IdKind::Change,
             IdKind::Certificate,
+            IdKind::Server,
             IdKind::Group,
         ] {
             assert_eq!(IdKind::from_u16(k.to_u16()), Some(k));
@@ -374,12 +391,13 @@ mod tests {
         assert_eq!(IdKind::Position as u16, 0x000D);
         assert_eq!(IdKind::Change as u16, 0x000E);
         assert_eq!(IdKind::Certificate as u16, 0x000F);
+        assert_eq!(IdKind::Server as u16, 0x0010);
         assert_eq!(IdKind::Group as u16, 0x3FFF);
     }
 
     #[test]
     fn test_unknown() {
-        assert_eq!(IdKind::from_u16(0x0010), None);
+        assert_eq!(IdKind::from_u16(0x0010), Some(IdKind::Server));
         assert_eq!(IdKind::from_u16(0x1000), None);
         assert_eq!(IdKind::from_u16(0x3FFE), None);
         assert_eq!(IdKind::from_u16(0xFFFF), None);
@@ -404,6 +422,7 @@ mod tests {
             IdKind::Position,
             IdKind::Change,
             IdKind::Certificate,
+            IdKind::Server,
             IdKind::Group,
         ] {
             assert!(k.to_u16() <= 0x3FFF, "kind {:?} exceeds 14 bits", k);

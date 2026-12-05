@@ -144,6 +144,19 @@ pub enum ClientMsg {
         since: String,
         limit: usize,
     },
+    /// IT 资源增量上传（IT管理员设备）：上传一个压缩块；`start=0` 为全量包。
+    /// `device_id` 为写权凭据，与人事共用同一写权校验函数（拥有人设备）。
+    PushItBlock {
+        device_id: String,
+        block: WireBlock,
+    },
+    /// 拉取 IT 资源增量链（读者逐项拉取）。`since` 为空从链头开始。
+    PullItBlocks {
+        since: String,
+        limit: usize,
+    },
+    /// 拉取身份库全量副本块（服务器投影产物，全体可读）。
+    PullIdentityBlock {},
     /// ===== 服务器文档（md）：网页版查看/编辑，PC 以女娲本地编辑器为主 =====
     /// 列出服务器 md 文件（登录可用）。
     MdList {},

@@ -11,6 +11,7 @@ path = "src/server/main.rs"
 
 [dependencies]
 a11-core.workspace = true
+base64.workspace = true
 const-time.workspace = true
 anyhow.workspace = true
 serde.workspace = true

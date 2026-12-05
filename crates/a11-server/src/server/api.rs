@@ -15,6 +15,7 @@ use crate::api_terminal;
 use crate::api_auth;
 use crate::api_chat;
 use crate::api_sync;
+use crate::api_resource;
 use crate::api_md;
 use crate::query::{conversations_snapshot, departments_snapshot, users_snapshot};
 use crate::state::{AppState, Session};
@@ -65,6 +66,15 @@ pub(crate) fn handle_msg(
         ClientMsg::PullHrBlocks { since, limit } => {
             api_sync::pull_hr_blocks(state, session, &since, limit)
         }
+
+        // IT 资源块 + 身份库副本块（服务器读者投影底座）
+        ClientMsg::PushItBlock { device_id, block } => {
+            api_resource::push_it_block(state, session, &device_id, &block)
+        }
+        ClientMsg::PullItBlocks { since, limit } => {
+            api_resource::pull_it_blocks(state, session, &since, limit)
+        }
+        ClientMsg::PullIdentityBlock {} => api_resource::pull_identity_block_for(state, session),
 
         // 服务器文档（md）：网页版查看/编辑，需登录
         ClientMsg::MdList {} => api_md::md_list(session),

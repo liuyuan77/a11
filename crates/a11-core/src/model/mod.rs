@@ -50,5 +50,6 @@ pub use identity::{normalize_enterprise_email, valid_card, IdCard, HUMAN_THRESHO
 // 兼容别名：既有 server/client 仍以 UserInfo 指代线上用户视图
 pub use delta::UserView as UserInfo;
 pub use entities::{
-    id_string, parse_id, Message, ServerConversation, WireBlock, WireChange,
+    block_id_from_wire, block_id_to_wire, id_string, parse_id, Message, ServerConversation,
+    WireBlock, WireChange,
 };

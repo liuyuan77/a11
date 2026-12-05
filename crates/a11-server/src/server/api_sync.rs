@@ -13,17 +13,26 @@
 //!
 //! # 写权
 //!
-//! 定稿口径是"写权靠唯一设备 id 判定"（拥有者设备）。当前落地先做已登录
-//! 校验 + 审计记录 device_id（见 `push_hr_block`）；严格的"device_id → owner
-//! 且设备 status=confirmed"校验接口已标出，待设备映射链补齐后在此接入，
-//! 不影响本轮同步机制（记录 / 压缩 / 链表存储）的落地与验证。
+//! 定稿口径："拥有者是唯一修改者、权利捆绑其特定设备"，链路
+//! `device_id(machine_guid) → terminals.id → owner`（见知识库《IT资源库与
+//! 服务器身份设计定稿说明》第七章 / 第八章）。
+//!
+//! - 要求已登录且 device_id 非空（空 id 不再兜底放行）；
+//! - device_id 按 machine_guid 反查 `terminals`，要求设备已登记、state bit0
+//!   （核实异常）未置位；
+//! - 0 号（PANGU）是万物起源、移交前的初始拥有人，放行（own=0 阶段）；
+//! - 其余登录者要求 `terminals.owner == 登录 uid`（十进制串比对），即设备
+//!   归属与上传者一致。移交模块实现后，own 从 0 号转到真实拥有人，此校验
+//!   即对真实拥有者生效。
 
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use rusqlite::params;
 
 use a11::model::{ServerMsg, WireBlock};
+use a11::terminal::STATE_ABNORMAL;
+use a11::util::guid_text_to_blob;
 
 use crate::state::{AppState, Session};
 
@@ -61,18 +70,53 @@ fn ensure_tables(state: &AppState) -> Result<()> {
 
 /// 校验写权：拥有者设备才可上传。
 ///
-/// 当前实现：要求已登录；device_id 非空（为空回落"未知设备"仍允许，兼容
-/// 早期客户端）。严格校验点：按 machine_guid 反查 terminals，确认设备存在、
-/// state 无异常且归属该资源拥有者（grants 落地后在此接入）。
-fn check_write_auth(state: &AppState, session: &Arc<Session>, device_id: &str) -> Result<String> {
+/// 链路：`device_id(machine_guid) → terminals(id, owner, state)`。
+/// 返回上传者（登录 uid，线上十进制串）供审计使用。
+pub(crate) fn check_write_auth(
+    state: &AppState,
+    session: &Arc<Session>,
+    device_id: &str,
+) -> Result<String> {
     let me = session.current_uid()?; // 未登录不可写
-    let _ = state;
-    if device_id.is_empty() {
-        // TODO(写权): device_id 为空时按兜底设备 Terminal:0 处理；
-        // grants 落地后此处应拒绝并提示"设备未认可"。
+
+    // device_id 不再兜底放行：空 id 直接拒绝。
+    if device_id.trim().is_empty() {
+        return Err(anyhow!("设备未认可：缺少 device_id"));
+    }
+
+    // 0 号（PANGU）是万物起源、移交前的初始拥有人（own=0，仅 0 号可写）：
+    // 要求 device_id 非空，但不强制反查设备——移交完成前的系统级写入走此路径。
+    if me == "0" {
         return Ok(me);
     }
-    // TODO(写权): 查 terminals WHERE machine_guid=?，校验 status=confirmed 且 owner=资源拥有者。
+
+    // 按 machine_guid 反查已登记设备（machine_guid 以 BLOB(16) 存储）。
+    let hit: Option<(i64, i64, i64)> = {
+        let db = state.db.lock().unwrap();
+        db.query_row(
+            "SELECT id, owner, state FROM terminals WHERE machine_guid=?1",
+            params![guid_text_to_blob(device_id.trim())],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+        )
+        .ok()
+    };
+    let (tid, owner, state_bits) = match hit {
+        Some(v) => v,
+        None => return Err(anyhow!("设备未认可：machine_guid 未登记")),
+    };
+
+    // state bit0 = 核实异常（锚点漂移），定稿要求异常设备不可写。
+    if state_bits & STATE_ABNORMAL != 0 {
+        return Err(anyhow!("设备未认可：核实异常（terminal={tid}）"));
+    }
+
+    // 其余登录者要求设备 owner == 登录 uid（均为线上十进制串）。
+    let owner_wire = a11::util::to_wire(owner);
+    if owner_wire != me {
+        return Err(anyhow!(
+            "设备归属与上传者不一致（terminal={tid}，owner={owner_wire}，login={me}）"
+        ));
+    }
     Ok(me)
 }
 

@@ -17,7 +17,7 @@
 use serde_json::{Map, Value};
 
 use crate::model::{
-    parse_id, BeijingTimeId, RawChange, ResourceId, WireBlock, WireChange, Changes,
+    block_id_to_wire, parse_id, BeijingTimeId, RawChange, ResourceId, WireBlock, WireChange, Changes,
 };
 use crate::sync::ChangeOp;
 
@@ -150,8 +150,10 @@ pub fn compress_actions(actions: &[HrAction]) -> Result<Changes, String> {
 
 /// 把压缩后的变更集合封装成线上块。
 ///
-/// `start` / `end` 是块的区间坐标（十进制串，单调）。0 号块（`start == "0"`）
-/// 是全量包：服务端见到即把当前链转入历史、以此为新链起点（§0A）。
+/// `start` / `end` 是块的区间坐标（十进制串，单调）：保留十进制——全量包哨兵
+/// `start == "0"` 被服务端与前端直接识别（§0A），且 `end` 作为游标透传。
+/// `changes[].resource` 是内部句柄，按 12/05 定稿用 **base64** 承载
+/// （[`block_id_to_wire`]）；`into_domain` 对十进制/ base64 均可解，兼容存量块。
 pub fn to_wire_block(changes: Changes, start: &str, end: &str) -> WireBlock {
     WireBlock {
         id: start.to_string(),
@@ -161,7 +163,7 @@ pub fn to_wire_block(changes: Changes, start: &str, end: &str) -> WireBlock {
             .into_iter()
             .map(|c| WireChange {
                 op: c.op.as_u8(),
-                resource: c.abs_id().to_string(),
+                resource: block_id_to_wire(c.abs_id()),
                 payload: base64::Engine::encode(
                     &base64::engine::general_purpose::STANDARD,
                     &c.payload,
