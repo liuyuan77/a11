@@ -719,13 +719,20 @@ fn verify_identity(conn: &Connection, slim: bool) -> Result<()> {
         }
     }
     // 归属与枚举列必须是 i64：旧库把 terminals.department/owner 存成 TEXT，显示口径不同，拒绝打开。
-    // slim 版 monitors 的整数列在 res schema 校验。
-    for (table, int_cols, in_res) in [
-        ("terminals", vec!["terminal_kind", "department", "owner", "purchase_date"], false),
+    // slim 版 monitors 的整数列在 res schema 校验；terminals 的资产枚举列
+    // （terminal_kind/purchase_date）已外迁 it_assets，不再在 main 校验。
+    let terminals_int: Vec<&str> = if slim {
+        vec!["department", "owner"]
+    } else {
+        vec!["terminal_kind", "department", "owner", "purchase_date"]
+    };
+    let int_checks: Vec<(&str, Vec<&str>, bool)> = vec![
+        ("terminals", terminals_int, false),
         ("monitors", vec!["department", "owner", "usage", "purchase_date"], slim),
         ("terminal_macs", vec!["mac", "net_type"], false),
         ("terminal_disks", vec!["disk_type"], false),
-    ] {
+    ];
+    for (table, int_cols, in_res) in int_checks {
         let pragma = if in_res {
             format!("PRAGMA res.table_info({table})")
         } else {
@@ -1032,6 +1039,61 @@ mod tests {
             .unwrap();
         assert_eq!(default.parse::<i64>().unwrap(), DEPARTMENT_ROOT_ID);
         assert_ne!(default, "0", "根的高位必须是 Department=0x0004");
+    }
+
+    #[test]
+    fn slim_db_create_passes_verify_and_seeds_readers() {
+        // 回归：verify_identity 的 terminals i64 检查曾未按 slim 参数化，
+        // 导致瘦身建库报"terminal_kind 应为 INTEGER"（该列已外迁 it_assets）。
+        let dir = std::env::temp_dir().join(format!("a11_slim_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join(DB_PATH);
+
+        let mut ids = crate::model::BeijingTimeId::new(0);
+        let conn = create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
+
+        // terminals 瘦身 11 列；monitors 不在 main、在 res。
+        let t_cols: Vec<String> = conn
+            .prepare("PRAGMA main.table_info(terminals)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(t_cols.len(), 11, "terminals 瘦身应为 11 列：{t_cols:?}");
+        assert!(!t_cols.iter().any(|c| c == "terminal_kind"));
+        let monitors_in_main: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='monitors'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(monitors_in_main, 0, "瘦身后 main 库不应再有 monitors");
+        let m_cols: Vec<String> = conn
+            .prepare("PRAGMA res.table_info(monitors)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(m_cols.contains(&"asset_no".to_string()));
+
+        // 重开库：open_db_at 自动探测 slim 版并通过校验。
+        drop(conn);
+        let conn = open_db_at(db_path.to_str().unwrap()).unwrap();
+        // 读者表播种：三类 own=0，幂等可重入。
+        crate::transfer::ensure_block_readers(&conn).unwrap();
+        crate::transfer::ensure_block_readers(&conn).unwrap();
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM res.block_readers WHERE resource_id=0 AND role=1 AND principal_id=0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 3, "三类 scope 各一条 own=0");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
