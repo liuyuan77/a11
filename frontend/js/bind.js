@@ -14,6 +14,9 @@ function currentDeviceId() {
 
 /** 登录后调用：有未绑定资源就提示（女娲里弹面板，浏览器里只提示）。 */
 async function maybePromptResourceBinding() {
+  // 只读会话（被授权使用他人设备 / 设备未确认）不提示：绑定被服务端闸门拦住，
+  // 弹面板只会让用户反复失败（写权唯一属设备拥有人）。
+  if (typeof S !== 'undefined' && S.device && S.device.read_only) return;
   let list = [];
   try {
     const r = await invoke('list_unbound_resources', {});
