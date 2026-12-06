@@ -9,6 +9,13 @@
 //!
 //! 上报值须先经 `a11::terminal` 规范化（GUID 小写、MAC 统一 `AA-BB-...`、
 //! 序列号大写），比较全部基于规范化后的值。
+//!
+//! **瘦身库适配（2026-12-06）**：身份库 terminals 只留 11 列（4 锚点 + 归属 +
+//! 状态审计）；14 个资产参数列（cpu_model/brand_model/memory/gpu/os_version/
+//! os_install_time 等）已外迁到 `res.it_assets`，由 asset 工具发流程 → IT 拥有者
+//! 三方合并 → `push_it_block` 投影写入（见定稿 4.3/7.2）。本模块只做**设备认定**，
+//! 不再把资产字段写回主表——否则瘦身库会因缺列报错。`os_install_time` 的 bit1
+//! 软件ID变化判定改为从 `res.it_assets` 可选读取（无记录视为未登记，不误报）。
 
 use anyhow::{anyhow, Result};
 use rusqlite::params;
@@ -35,6 +42,17 @@ fn push_audit(existing: &str, event: &str) -> String {
         list = list.split_off(list.len() - 50);
     }
     serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// 从资源库读终端已登记的 os_install_time（瘦身库主表已无此列）。
+/// 未建表 / 未投影 / 无记录均返回 0 —— 视为"尚未登记"，不做软件ID变化误报。
+fn stored_install_time(db: &rusqlite::Connection, tid: i64) -> i64 {
+    db.query_row(
+        "SELECT os_install_time FROM res.it_assets WHERE terminal_id=?1",
+        params![tid],
+        |r| r.get::<_, i64>(0),
+    )
+    .unwrap_or(0)
 }
 
 /// 处理 `TerminalHello`：认定或登记设备，返回 `TerminalAck`。
@@ -84,6 +102,17 @@ pub(crate) fn terminal_hello(
     let now_str = now();                    // 审计 JSON 仍用可读时间
     let at_i64 = datetime_i64();            // 表内时间列存内部 i64
     let install_i64 = datetime_i64_from_text(os_install_time.trim());
+    // 资产采集字段不入库（外迁到 res.it_assets，走流程投影），但写入 hello 审计留痕，
+    // 供 IT 核实时与流程块对照。
+    let reported = serde_json::json!({
+        "cpu_model": cpu_model.trim(),
+        "brand_model": check.0,
+        "terminal_kind": *terminal_kind,
+        "memory": check.1,
+        "gpu": check.2,
+        "os_version": check.3,
+        "os_install_time": os_install_time.trim(),
+    });
 
     // 兜底：MachineGuid 缺失（nil/空/无法解析）→ 兜底设备 Terminal:0，无真实 id → 拦截离线。
     if fp.machine_guid.is_empty() {
@@ -99,9 +128,10 @@ pub(crate) fn terminal_hello(
     let db = state.db.lock().unwrap();
 
     // ---------- 路径一：MachineGuid 命中 ----------
-    let hit: Option<(i64, String, String, i64, i64, String)> = db
+    // 只取主表锚点/状态/审计列；os_install_time 已外迁，另从资源库读。
+    let hit: Option<(i64, String, String, i64, String)> = db
         .query_row(
-            "SELECT id, system_uuid, cpu, os_install_time, state, audit \
+            "SELECT id, system_uuid, cpu, state, audit \
              FROM terminals WHERE machine_guid=?1",
             params![guid_text_to_blob(&fp.machine_guid)],
             |r| {
@@ -109,13 +139,14 @@ pub(crate) fn terminal_hello(
                 let cpu: rusqlite::types::Value = r.get(2)?;
                 Ok((
                     r.get(0)?, guid_hex_from_value(&uuid), cpu_hex_from_value(&cpu),
-                    r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get(5)?,
+                    r.get::<_, i64>(3)?, r.get(4)?,
                 ))
             },
         )
         .ok();
 
-    if let Some((tid, old_uuid, old_cpu, old_install, state_bits, old_audit)) = hit {
+    if let Some((tid, old_uuid, old_cpu, state_bits, old_audit)) = hit {
+        let old_install = stored_install_time(&db, tid);
         let old_macs = a11::db::load_terminal_macs(&db, tid)?;
         let old_disks = a11::db::load_terminal_disks(&db, tid)?;
         let stored = Anchors::new("", &old_uuid, &old_cpu, &old_macs, &old_disks);
@@ -126,10 +157,13 @@ pub(crate) fn terminal_hello(
             new_state = state_mark_soft_id_changed(new_state);
         }
         let audit_event = if changes.is_empty() {
-            serde_json::json!({ "type": "hello", "at": now_str, "state": new_state })
+            serde_json::json!({
+                "type": "hello", "at": now_str, "state": new_state, "reported": reported
+            })
         } else {
             serde_json::json!({
                 "type": "anchor_change", "at": now_str, "changes": changes,
+                "reported": reported,
                 "old": { "system_uuid": old_uuid, "cpu": old_cpu,
                          "mac_set": old_macs, "disk_serial_set": old_disks },
                 "new": { "system_uuid": fp.system_uuid, "cpu": fp.cpu,
@@ -146,13 +180,11 @@ pub(crate) fn terminal_hello(
                 || to_raw_id(&state.new_id(a11::model::IdKind::Disk)).unwrap_or(0),
             )?;
         }
+        // 瘦身库只写主表 11 列中的可变部分：state / last_hello / audit。
+        // 资产字段（cpu_model 等）由 IT 合并后的流程块投影到 res.it_assets，不在此写。
         db.execute(
-            "UPDATE terminals SET cpu_model=?1, brand_model=?2, terminal_kind=?3, memory=?4, gpu=?5, \
-             os_version=?6, os_install_time=?7, \
-             state=?8, last_hello=?9, audit=?10 WHERE id=?11",
+            "UPDATE terminals SET state=?1, last_hello=?2, audit=?3 WHERE id=?4",
             params![
-                cpu_model.trim(), check.0, *terminal_kind, check.1, check.2, check.3,
-                install_i64, // os_install_time（?7）
                 new_state, at_i64, push_audit(&old_audit, &audit_event.to_string()), tid,
             ],
         )?;
@@ -229,16 +261,18 @@ pub(crate) fn terminal_hello(
         let stored = Anchors::new(&old_guid, &old_uuid, &old_cpu, &old_macs, &old_disks);
         let mut changes = anchor_changes(&stored, &fp);
         changes.push("machine_guid");
-        let (state_bits, old_install, old_audit): (i64, i64, String) = db.query_row(
-            "SELECT state, os_install_time, audit FROM terminals WHERE id=?1",
-            params![tid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        let (state_bits, old_audit): (i64, String) = db.query_row(
+            "SELECT state, audit FROM terminals WHERE id=?1",
+            params![tid], |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        let old_install = stored_install_time(&db, tid);
         let mut new_state = state_with_abnormal(state_bits, true);
         if old_install != 0 && old_install != install_i64 {
             new_state = state_mark_soft_id_changed(new_state);
         }
         let audit_event = serde_json::json!({
             "type": "reinstall_pending_review", "at": now_str, "changes": changes,
+            "reported": reported,
             "old": { "machine_guid": old_guid, "system_uuid": old_uuid,
                      "cpu": old_cpu, "mac_set": old_macs, "disk_serial_set": old_disks },
             "new": { "machine_guid": fp.machine_guid, "system_uuid": fp.system_uuid,
@@ -253,16 +287,13 @@ pub(crate) fn terminal_hello(
             &db, tid, &fp.disk_serial_set, &disk_capacity,
             || to_raw_id(&state.new_id(a11::model::IdKind::Disk)).unwrap_or(0),
         )?;
+        // 重装同样只更新主表锚点/状态/审计 7 列；资产字段走流程投影。
         db.execute(
             "UPDATE terminals SET machine_guid=?1, system_uuid=?2, cpu=?3, \
-             cpu_model=?4, brand_model=?5, terminal_kind=?6, memory=?7, \
-             gpu=?8, os_version=?9, os_install_time=?10, \
-             state=?11, last_hello=?12, audit=?13 WHERE id=?14",
+             state=?4, last_hello=?5, audit=?6 WHERE id=?7",
             params![
                 guid_text_to_blob(&fp.machine_guid), guid_text_to_blob(&fp.system_uuid),
-                cpu_hex_to_i64(&fp.cpu), cpu_model.trim(),
-                check.0, *terminal_kind, check.1, check.2, check.3,
-                install_i64, // os_install_time（?10）
+                cpu_hex_to_i64(&fp.cpu),
                 new_state, at_i64, push_audit(&old_audit, &audit_event.to_string()), tid,
             ],
         )?;
@@ -285,17 +316,18 @@ pub(crate) fn terminal_hello(
 
     // ---------- 路径三：新设备 → 分配 id 登记（id 即信任根，可离线） ----------
     let tid_raw = to_raw_id(&state.new_id(a11::model::IdKind::Terminal))?;
+    // 新设备登记：只写瘦身库 11 列（4 锚点 + 归属默认 + 状态审计）。
+    // 资产字段（含 cpu_model/brand_model/memory/gpu/os_version/os_install_time）
+    // 由 asset 流程块承载，待 IT 合并后投影进 res.it_assets，不在此写。
     db.execute(
-        "INSERT INTO terminals (id, machine_guid, system_uuid, cpu, cpu_model, \
-         brand_model, terminal_kind, memory, gpu, os_version, os_install_time, \
-         state, edit_mask, last_hello, audit) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0,?13,?14)",
+        "INSERT INTO terminals (id, machine_guid, system_uuid, cpu, \
+         department, owner, owner_suffix, state, edit_mask, last_hello, audit) \
+         VALUES (?1,?2,?3,?4,0,0,'',?5,0,?6,?7)",
         params![
             tid_raw, guid_text_to_blob(&fp.machine_guid), guid_text_to_blob(&fp.system_uuid),
-            cpu_hex_to_i64(&fp.cpu), cpu_model.trim(),
-            check.0, *terminal_kind, check.1, check.2, check.3, install_i64,
+            cpu_hex_to_i64(&fp.cpu),
             0i64, at_i64,
-            serde_json::json!([{ "type": "new_terminal", "at": now_str }]).to_string(),
+            serde_json::json!([{ "type": "new_terminal", "at": now_str, "reported": reported }]).to_string(),
         ],
     )?;
     a11::db::replace_terminal_macs(&db, tid_raw, &mac_csv, || {
@@ -322,4 +354,111 @@ pub(crate) fn terminal_hello(
 fn to_raw_id(wire: &str) -> Result<i64> {
     wire.parse::<i64>()
         .map_err(|_| anyhow!("非法设备 id：{wire}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::AppState;
+    use a11::model::{BeijingTimeId, ClientMsg};
+    use std::time::Duration;
+
+    /// 用瘦身 schema 建真库 + AppState（不落审计文件）。
+    fn slim_state(tag: &str) -> (AppState, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("a11_hello_slim_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("a11_identity.db");
+        let mut ids = BeijingTimeId::new(0);
+        let conn = a11::db::create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
+        let cfg = crate::config::SecurityConfig {
+            tls: false,
+            tls_cert: String::new(),
+            tls_key: String::new(),
+            public_https: false,
+            allowed_origins: Vec::new(),
+            session_ttl: Duration::from_secs(3600),
+            login_max_fail: 5,
+            pangu_login_max_fail: 3,
+            ip_login_max_fail: 20,
+            login_lock: Duration::from_secs(60),
+            audit_log: String::new(),
+        };
+        (AppState::new(conn, ids, cfg, None), dir)
+    }
+
+    fn hello_msg(guid: &str, uuid: &str, cpu: &str) -> ClientMsg {
+        ClientMsg::TerminalHello {
+            machine_guid: guid.to_string(),
+            system_uuid: uuid.to_string(),
+            cpu: cpu.to_string(),
+            cpu_model: "i7-12700".to_string(),
+            macs: vec!["AA-BB-CC-DD-EE-FF".to_string()],
+            disk_serials: vec!["DISK001".to_string()],
+            brand_model: "Dell OptiPlex".to_string(),
+            terminal_kind: 3,
+            memory: "16GB".to_string(),
+            gpu: "Intel UHD".to_string(),
+            disk_capacity: "512GB".to_string(),
+            os_version: "Windows 11".to_string(),
+            os_install_time: "2026-01-02 03:04:05".to_string(),
+            monitors: String::new(),
+        }
+    }
+
+    /// 瘦身库 terminals 只有 11 列；三条 hello 路径都不得因外迁资产列报 "no such column"。
+    #[test]
+    fn hello_works_on_slim_db_all_three_paths() {
+        let guid = "11111111-2222-3333-4444-555555555555";
+        let uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let cpu = "BFEBFBFF000A0655";
+        let (state, dir) = slim_state("three_paths");
+
+        // 路径三：新设备登记
+        let r = terminal_hello(&state, &hello_msg(guid, uuid, cpu), "127.0.0.1").unwrap();
+        assert_eq!(r.len(), 1);
+        let tid = match &r[0] {
+            ServerMsg::TerminalAck { terminal_id, .. } => terminal_id.clone(),
+            _ => panic!("期望 TerminalAck"),
+        };
+        {
+            let db = state.db.lock().unwrap();
+            let audit: String = db
+                .query_row("SELECT audit FROM terminals WHERE machine_guid=?1",
+                    params![guid_text_to_blob(guid)], |r| r.get(0))
+                .unwrap();
+            assert!(audit.contains("new_terminal"), "新设备审计应写入：{audit}");
+            assert!(audit.contains("cpu_model"), "采集字段应在审计留痕：{audit}");
+            // 瘦身库不应有外迁资产列
+            assert!(db.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('terminals') WHERE name='cpu_model'",
+                [], |r| r.get::<_, i64>(0)).unwrap() == 0);
+        }
+
+        // 路径一：MachineGuid 命中（同一 GUID 再 hello）
+        let r = terminal_hello(&state, &hello_msg(guid, uuid, cpu), "127.0.0.1").unwrap();
+        assert!(matches!(&r[0], ServerMsg::TerminalAck { .. }));
+        {
+            let db = state.db.lock().unwrap();
+            let audit: String = db.query_row(
+                "SELECT audit FROM terminals WHERE machine_guid=?1",
+                params![guid_text_to_blob(guid)], |r| r.get(0)).unwrap();
+            assert!(audit.contains("hello") || audit.contains("anchor_change"));
+        }
+
+        // 路径二：MachineGuid 变更但锚点吻合 = 同机重装
+        let guid2 = "99999999-8888-7777-6666-555555555555";
+        let r = terminal_hello(&state, &hello_msg(guid2, uuid, cpu), "127.0.0.1").unwrap();
+        assert!(matches!(&r[0], ServerMsg::TerminalAck { .. }));
+        {
+            let db = state.db.lock().unwrap();
+            let (n, audit): (i64, String) = db.query_row(
+                "SELECT COUNT(*), audit FROM terminals WHERE id=?1",
+                params![tid.parse::<i64>().unwrap()], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap();
+            assert_eq!(n, 1);
+            assert!(audit.contains("reinstall_pending_review"), "重装审计应写入：{audit}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
