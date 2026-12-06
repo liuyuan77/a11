@@ -22,8 +22,16 @@
 //! 0x000E  Change        人员变动（hr_change）
 //! 0x000F  Certificate   职称/注册证书（hr_certificate）
 //! 0x0010  Server        服务器实例（time-id 生成，部署时固化；多实例各一个 Server:id）
-//! 0x3FFF  Group         组（会话 / 项目；不再承载部门）
+//! 0x0011  Flow          流程实例（临时资源：体量小、全量块、move 语义流转）
+//! 0x0012  Group         组（会话 / 项目；不再承载部门）
+//!
+//! 0x3FFF  （保留，不分配）  它同时是提取 kind 的掩码满值 `(id>>48)&0x3FFF`，
+//!                        留作"非法 / 通配"哨兵；`from_u16(0x3FFF)` 必须返回 None。
 //! ```
+//!
+//! **分配清单**：知识库 `01-项目/A11-EPC平台/文档/IdKind分配清单.md`。
+//! 新增 kind 必须同步三处——枚举值、`from_u16`、本文件测试里的 `ALL_KINDS`，
+//! 再加清单文档一行；`test_no_duplicate_values` 会挡住重复与漏登记。
 //!
 //! # 完整编码布局
 //!
@@ -106,7 +114,7 @@
 //! 根部门的 `parent_id` 也必须是本 kind：`DEPARTMENT_ROOT_ID = 0x0004 << 48`
 //! （高位 Department、低位 time=0），不能用裸 `0`（裸 0 的 kind 是 User/PANGU）。
 //!
-//! ## Group（0x3FFF）：组
+//! ## Group（0x0012）：组
 //!
 //! 组用于会话 / 项目 / 资源归属，**不再承载部门**。
 //!
@@ -143,7 +151,8 @@
 //! `IdKind` 只放长期稳定的粗分类（当前 7 个：含日志 Log）。
 //!
 //! 未来需要新的大类（如“流程节点”、“归档”等）时，
-//! 在 0x0006 ~ 0x3FFE 之间分配新值（0x0005 已分配给 Log）。
+//! 在 `0x0013 ~ 0x3FFE` 之间按序分配（不得跳号、不得回收复用）；
+//! `0x3FFF` 永久保留，不分配给任何实体。
 
 use serde::{Deserialize, Serialize};
 
@@ -241,11 +250,31 @@ pub enum IdKind {
     /// 的 own 从 0 号移交给本机 `Server:id`。
     Server = 0x0010,
 
+    /// 流程实例（**临时资源**，与完整 `Resource` 分开）
+    ///
+    /// - 类型仍用 [`Self::ResourceKind`] 记录（请假流程 = 一个类型 / 模板，
+    ///   `storage_mode = full`），流程只是该类型下的一个实例；
+    /// - 体量小 → **全量块**传输，无补包、无增量合并；
+    /// - 读者只读、不提修改建议；**到你了你能改，过你了你已放弃权利**
+    ///   （Rust move 语义：同一时刻只有一个持有者）；
+    /// - 因写权单点、单向、瞬时，**不走资源移交的六步原子协议**；
+    /// - 流转是一个轮回：认可 / 部分接收 / 全盘否定都回到发起人，
+    ///   发起人可抛弃、也可修正后二次发起。
+    Flow = 0x0011,
+
     /// 组
+    ///
+    /// 会话 / 项目共用本 kind（**不另开 Conversation kind**）：群是主体
+    /// （principal，有成员、可进 `relations` 层级），会话是客体
+    /// （`resources` 里的一行，owner = `Server:id`，读者走 read 行）。
+    /// 一个群可挂多个会话资源，故群 id 与会话 id 必须分开。
     ///
     /// 事实拥有者通过 `groups.owner_id`，层级通过 `org_edges`，
     /// 资源归组通过 `resources.parent_id`。
-    Group = 0x3FFF,
+    ///
+    /// **编号 0x0012，不用 0x3FFF**：0x3FFF 是 14 位满值、又是提取 kind 的
+    /// 掩码本身，占用它会让"未知 kind"无法表示，也堵死通配哨兵。
+    Group = 0x0012,
 }
 
 // ============================================================
@@ -273,7 +302,9 @@ impl IdKind {
             0x000E => Some(Self::Change),
             0x000F => Some(Self::Certificate),
             0x0010 => Some(Self::Server),
-            0x3FFF => Some(Self::Group),
+            0x0011 => Some(Self::Flow),
+            0x0012 => Some(Self::Group),
+            // 0x3FFF 保留：掩码满值 + 通配哨兵，故意不映射任何实体。
             _ => None,
         }
     }
@@ -322,6 +353,11 @@ impl IdKind {
         matches!(self, Self::Server)
     }
 
+    /// 是否是流程实例（临时资源）
+    pub fn is_flow(self) -> bool {
+        matches!(self, Self::Flow)
+    }
+
     /// 由 app_log.source 选日志类型的 kind：boot → [`Self::LogBoot`]，其余 → [`Self::LogAudit`]。
     ///
     /// 只用于新写入；迁移前的旧行保留 `Log`（0x0005）兼容。
@@ -347,29 +383,72 @@ impl IdKind {
 mod tests {
     use super::*;
 
+    /// 全部 kind 的唯一登记表（代码侧真源）。新增 kind 必须同时改三处：
+    /// 枚举值、`from_u16`、本数组；再到知识库 `IdKind分配清单.md` 登记一行。
+    /// 下面三条守护测试会挡住重复、漏登记、跳号与占用保留位。
+    const ALL_KINDS: [IdKind; 19] = [
+        IdKind::User,
+        IdKind::Terminal,
+        IdKind::Resource,
+        IdKind::ResourceKind,
+        IdKind::Department,
+        IdKind::Log,
+        IdKind::LogBoot,
+        IdKind::LogAudit,
+        IdKind::Monitor,
+        IdKind::Mac,
+        IdKind::Disk,
+        IdKind::Staff,
+        IdKind::Contract,
+        IdKind::Position,
+        IdKind::Change,
+        IdKind::Certificate,
+        IdKind::Server,
+        IdKind::Flow,
+        IdKind::Group,
+    ];
+
     #[test]
     fn test_roundtrip() {
-        for k in [
-            IdKind::User,
-            IdKind::Terminal,
-            IdKind::Resource,
-            IdKind::ResourceKind,
-            IdKind::Department,
-            IdKind::Log,
-            IdKind::LogBoot,
-            IdKind::LogAudit,
-            IdKind::Monitor,
-            IdKind::Mac,
-            IdKind::Disk,
-            IdKind::Staff,
-            IdKind::Contract,
-            IdKind::Position,
-            IdKind::Change,
-            IdKind::Certificate,
-            IdKind::Server,
-            IdKind::Group,
-        ] {
+        for k in ALL_KINDS {
             assert_eq!(IdKind::from_u16(k.to_u16()), Some(k));
+        }
+    }
+
+    /// 守护：kind 常量绝不重叠。
+    ///
+    /// 三条一起成立才算合法：
+    /// 1. 数组内两两值不同；
+    /// 2. 每个 kind 都能被 `from_u16` 还原；
+    /// 3. `from_u16` 不会返回数组之外的 kind（枚举漏登记）。
+    #[test]
+    fn test_no_duplicate_values() {
+        let mut seen: std::collections::BTreeMap<u16, IdKind> = std::collections::BTreeMap::new();
+        for k in ALL_KINDS {
+            if let Some(prev) = seen.insert(k.to_u16(), k) {
+                panic!(
+                    "kind 值重叠：{:?} 与 {:?} 都是 0x{:04X}",
+                    prev,
+                    k,
+                    k.to_u16()
+                );
+            }
+        }
+        for k in ALL_KINDS {
+            assert_eq!(
+                IdKind::from_u16(k.to_u16()),
+                Some(k),
+                "from_u16 缺少 {:?}",
+                k
+            );
+        }
+        for bits in 0u16..=0x3FFF {
+            if let Some(k) = IdKind::from_u16(bits) {
+                assert!(
+                    ALL_KINDS.contains(&k),
+                    "from_u16(0x{bits:04X}) => {k:?} 未登记到 ALL_KINDS"
+                );
+            }
         }
     }
 
@@ -392,7 +471,8 @@ mod tests {
         assert_eq!(IdKind::Change as u16, 0x000E);
         assert_eq!(IdKind::Certificate as u16, 0x000F);
         assert_eq!(IdKind::Server as u16, 0x0010);
-        assert_eq!(IdKind::Group as u16, 0x3FFF);
+        assert_eq!(IdKind::Flow as u16, 0x0011);
+        assert_eq!(IdKind::Group as u16, 0x0012);
     }
 
     #[test]
@@ -400,31 +480,41 @@ mod tests {
         assert_eq!(IdKind::from_u16(0x0010), Some(IdKind::Server));
         assert_eq!(IdKind::from_u16(0x1000), None);
         assert_eq!(IdKind::from_u16(0x3FFE), None);
+        // 0x3FFF 是保留哨兵：既是掩码满值，也要能表示"非法 / 通配"，故不得有实体。
+        assert_eq!(IdKind::from_u16(0x3FFF), None);
         assert_eq!(IdKind::from_u16(0xFFFF), None);
+    }
+
+    /// 守护：保留位不得被任何实体占用。
+    ///
+    /// `0x3FFF` 是提取 kind 的掩码满值（`(id >> 48) & 0x3FFF`），
+    /// 一旦有实体取这个值，"未知 kind" 与 "该实体" 就无法区分。
+    #[test]
+    fn test_reserved_bits_not_assigned() {
+        for k in ALL_KINDS {
+            assert_ne!(
+                k.to_u16(),
+                0x3FFF,
+                "{:?} 占用了保留位 0x3FFF（该位留作非法/通配哨兵）",
+                k
+            );
+        }
+        assert_eq!(IdKind::from_u16(0x3FFF), None);
+    }
+
+    /// 守护：编号连续、不跳号，便于人肉核对清单。
+    #[test]
+    fn test_no_gaps() {
+        let mut bits: Vec<u16> = ALL_KINDS.iter().map(|k| k.to_u16()).collect();
+        bits.sort_unstable();
+        for (i, b) in bits.iter().enumerate() {
+            assert_eq!(*b, i as u16, "kind 编号出现跳号：期望 0x{i:04X}，实际 0x{b:04X}");
+        }
     }
 
     #[test]
     fn test_all_within_14_bits() {
-        for k in [
-            IdKind::User,
-            IdKind::Terminal,
-            IdKind::Resource,
-            IdKind::ResourceKind,
-            IdKind::Department,
-            IdKind::Log,
-            IdKind::LogBoot,
-            IdKind::LogAudit,
-            IdKind::Monitor,
-            IdKind::Mac,
-            IdKind::Disk,
-            IdKind::Staff,
-            IdKind::Contract,
-            IdKind::Position,
-            IdKind::Change,
-            IdKind::Certificate,
-            IdKind::Server,
-            IdKind::Group,
-        ] {
+        for k in ALL_KINDS {
             assert!(k.to_u16() <= 0x3FFF, "kind {:?} exceeds 14 bits", k);
         }
     }
@@ -439,6 +529,7 @@ mod tests {
         assert!(IdKind::Log.is_log());
         assert!(IdKind::LogBoot.is_log());
         assert!(IdKind::LogAudit.is_log());
+        assert!(IdKind::Flow.is_flow());
         assert!(IdKind::Group.is_group());
     }
 
