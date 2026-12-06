@@ -32,7 +32,7 @@ use rusqlite::params;
 
 use a11::model::{IdKind, ServerMsg, WireBlock};
 use a11::terminal::STATE_ABNORMAL;
-use a11::util::{guid_text_to_blob, to_wire};
+use a11::util::{guid_text_to_blob, to_raw, to_wire};
 
 use crate::state::{AppState, Session};
 
@@ -98,17 +98,39 @@ pub(crate) fn recognized_device(
     Ok((tid, owner, state_bits))
 }
 
-/// 校验写权：**资源拥有人 + 其名下唯一设备**才可上传（2026-12-06 统一）。
+/// 资源拥有者的「修改终端」：显式绑定优先，否则取名下**首个真实终端**。
 ///
-/// 链路（唯一一条，不再有第二套判定）：
-/// `资源(scope) → main.resources.owner_id → 该 owner 名下唯一设备 → 与请求 device 比对`。
+/// 用户 2026-12-06 定调：「拥有的第一个终端就是资源修改终端」。所以资源没有
+/// 显式 `terminal_id` 时按 id 升序取第一台。兜底设备（machine_guid 为空）与
+/// 核实异常的设备不参与——否则 0 号会被占位设备或异常设备锁死，永远写不了。
+pub(crate) fn owner_primary_terminal(
+    db: &rusqlite::Connection,
+    owner: i64,
+) -> Result<Option<i64>> {
+    Ok(db
+        .query_row(
+            "SELECT id FROM main.terminals \
+             WHERE owner=?1 AND id<>?2 AND length(machine_guid)>0 AND (state & ?3)=0 \
+             ORDER BY id LIMIT 1",
+            params![owner, a11::terminal::TERMINAL_FALLBACK_ID, STATE_ABNORMAL],
+            |r| r.get::<_, i64>(0),
+        )
+        .ok())
+}
+
+/// 校验写权：**资源绑定的那台终端**才可上传。
 ///
-/// - 设备必须已登记且非核实异常（[`recognized_device`]）；
-/// - 资源 owner = 0（PANGU，建库阶段）时放行登录者，但 device_id 仍不可为空；
-/// - 资源 owner 是服务器（`IdKind::Server`）时拒绝客户端写——服务器写自己的库，
-///   不走这条链路；
-/// - owner 必须等于登录者，且 owner 名下设备必须唯一（多台则路由不唯一，拒绝）。
-/// - `block_readers` 的 own 行**不再参与判权**（它只是投递名单）。
+/// 链路：`资源(scope) → main.resources.{owner_id, terminal_id} → 绑定终端 → 与请求 device 比对`。
+///
+/// 与旧口径的两处差别（用户 2026-12-06 修正）：
+/// - **不再要求「owner 名下唯一设备」**：人有办公机 + 笔记本是常态。权利捆绑在
+///   **具体一台**终端上（`terminal_id`；未指定则取 owner 名下第一个真实终端），
+///   其它设备天然无写权。要换机走移交，而不是让判权在多台之间摇摆。
+/// - **0 号不再无设备放行**：盘古工具是本地直接操作库（不经本接口），不受此限；
+///   女娲工具走业务口，0 号也必须先绑一台终端，与普通用户同规则。
+///
+/// 资源 owner 是服务器（`IdKind::Server`）时拒绝客户端写——它写自己的库。
+/// `block_readers` 的 own 行**不参与判权**（只是投递名单）。
 ///
 /// 返回上传者（登录 uid，线上十进制串）供审计使用。
 pub(crate) fn check_write_auth(
@@ -122,40 +144,52 @@ pub(crate) fn check_write_auth(
         return Err(anyhow!("设备未认可：缺少 device_id"));
     }
 
-    let owner = crate::api_resource::resource_owner(state, scope)?.unwrap_or(0);
-    // 建库阶段：三类资源 own 仍挂 0 号（PANGU），要求登录即可写。
-    if owner == 0 {
-        return Ok(me);
-    }
+    let (_res_id, owner, explicit) = crate::api_resource::resource_route(state, scope)?;
     if ((owner >> 48) & 0x3FFF) as u16 == IdKind::Server.to_u16() {
         return Err(anyhow!("该资源由服务器拥有，客户端不可写"));
     }
-    let owner_wire = to_wire(owner);
-    if owner_wire != me {
+    // 登录者必须就是资源拥有者本人：设备只是「权利捆绑在哪台机器」，
+    // 不是「谁可以借用那台机器」。少这一条，任何人坐到你机器上就能替你写。
+    if to_raw(&me)? != owner {
         return Err(anyhow!(
-            "你不是该资源的拥有者（scope={scope}，owner={owner_wire}，login={me}）"
+            "你不是该资源的拥有者（owner={}，login={me}）",
+            to_wire(owner)
         ));
     }
+
+    let bound = match explicit {
+        Some(t) => t,
+        None => {
+            let found = {
+                let db = state.db.lock().unwrap();
+                owner_primary_terminal(&db, owner)?
+            };
+            found.ok_or_else(|| {
+                anyhow!(
+                    "资源拥有者尚未绑定任何终端（owner={}），请先在该设备上登记后再写",
+                    to_wire(owner)
+                )
+            })?
+        }
+    };
 
     let (tid, dev_owner, _state_bits) = {
         let db = state.db.lock().unwrap();
         recognized_device(&db, device_id)?
     };
-    if dev_owner != owner {
+    if tid != bound {
         return Err(anyhow!(
-            "设备不属于资源拥有人（terminal={tid}，设备 owner={}，资源 owner={owner_wire})",
-            to_wire(dev_owner)
+            "该资源的修改终端是 {}，当前设备 {} 无写权；换机请由修改终端发起移交",
+            to_wire(bound),
+            to_wire(tid)
         ));
     }
-    let devices: i64 = {
-        let db = state.db.lock().unwrap();
-        db.query_row("SELECT COUNT(*) FROM main.terminals WHERE owner=?1", params![owner], |r| {
-            r.get(0)
-        })?
-    };
-    if devices != 1 {
+    if dev_owner != owner {
         return Err(anyhow!(
-            "资源拥有人名下需唯一设备（当前 {devices} 台），请先在资产库整理后再写"
+            "设备归属与资源拥有者不一致（terminal={}，设备 owner={}，资源 owner={}）",
+            tid,
+            to_wire(dev_owner),
+            to_wire(owner)
         ));
     }
     Ok(me)

@@ -72,7 +72,14 @@ pub(crate) const RECALL_WINDOW_SECS: i64 = 300;
 /// 顺手造结构（那会让「结构定义权只在盘古」这条约定形同虚设）。
 pub(crate) fn ensure_tables(state: &AppState) -> Result<()> {
     let db = state.db.lock().unwrap();
-    for table in ["server_info", "resource_types", "resources", "flows", "flow_steps"] {
+    for table in [
+        "server_info",
+        "resource_types",
+        "resources",
+        "resource_migrations",
+        "flows",
+        "flow_steps",
+    ] {
         let n: i64 = db.query_row(
             "SELECT COUNT(*) FROM main.sqlite_master WHERE type='table' AND name=?1",
             params![table],
@@ -258,6 +265,9 @@ pub(crate) struct FlowSpec {
 ///
 /// 返回流程 id（i64，`IdKind::Flow`）。流程是独立 kind，不进资源 id 空间。
 pub(crate) fn open_flow(state: &AppState, spec: &FlowSpec) -> Result<i64> {
+    // 冻结检查（资源移交第 1 步）：该资源正在移交时不再答复新流程。
+    // **必须先于本函数的取锁**——检查自己会拿库锁，嵌在锁内会死锁。
+    crate::api_migration::ensure_resource_sendable(state, spec.resource_id)?;
     let kind = type_id(state, &spec.type_code, &spec.type_name, STORAGE_FULL)?;
     let flow_id = {
         let mut generator = state.ids.lock().unwrap();

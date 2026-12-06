@@ -44,6 +44,7 @@ mod api_auth;
 mod api_terminal;
 mod api_chat;
 mod api_flow;
+mod api_migration;
 mod flow_engine;
 mod api_resource;
 mod api_sync;

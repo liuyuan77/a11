@@ -15,6 +15,7 @@ use crate::api_terminal;
 use crate::api_auth;
 use crate::api_chat;
 use crate::api_flow;
+use crate::api_migration;
 use crate::api_sync;
 use crate::api_resource;
 use crate::api_md;
@@ -69,6 +70,38 @@ pub(crate) fn handle_msg(
             correlation_id,
             limit,
         } => api_chat::list_flows(state, &correlation_id, limit),
+
+        // 资源移交（六步协议：冻结 → 排空 → 封存 → 快照 → 确认 → 提交）
+        ClientMsg::BeginMigration {
+            resource_id,
+            to_terminal,
+            to_owner,
+            device_id,
+        } => api_migration::begin_migration(
+            state,
+            session,
+            &resource_id,
+            &to_terminal,
+            &to_owner,
+            &device_id,
+        ),
+        ClientMsg::SealMigration {
+            migration_id,
+            device_id,
+            block,
+        } => api_migration::seal_migration(state, session, &migration_id, &device_id, &block),
+        ClientMsg::ConfirmMigration {
+            migration_id,
+            device_id,
+        } => api_migration::confirm_migration(state, session, &migration_id, &device_id),
+        ClientMsg::CommitMigration {
+            migration_id,
+            device_id,
+        } => api_migration::commit_migration(state, session, &migration_id, &device_id),
+        ClientMsg::CancelMigration {
+            migration_id,
+            reason,
+        } => api_migration::cancel_migration(state, session, &migration_id, &reason),
 
         // 人事增量链（拥有者上传 / 读者拉取；服务器只暂存、不合并）
         ClientMsg::PushHrBlock { device_id, block } => {

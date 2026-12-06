@@ -190,6 +190,39 @@ pub enum ClientMsg {
         #[serde(default)]
         limit: usize,
     },
+    /// ===== 资源移交（六步协议，由**当前修改终端**发起）=====
+    /// 第一步「冻结」：停止答复该资源的新流程申请，流程第一棒交给服务器中转。
+    /// `to_owner` 为空表示只换机不换人（把资源迁到自己的另一台终端）。
+    BeginMigration {
+        resource_id: String,
+        to_terminal: String,
+        #[serde(default)]
+        to_owner: String,
+        device_id: String,
+    },
+    /// 第三步「封存」：老终端交最后增量包。服务器先校验「已排空」（该资源无
+    /// active 流程），收下后立刻第四步「快照」——把全量块交给新终端。
+    SealMigration {
+        migration_id: String,
+        device_id: String,
+        block: WireBlock,
+    },
+    /// 第五步「确认」：新终端下载完成，回报服务器（上传能力此时才开通）。
+    ConfirmMigration {
+        migration_id: String,
+        device_id: String,
+    },
+    /// 第六步「提交」：服务器改 `owner_id` / `terminal_id` 并关单放行。
+    CommitMigration {
+        migration_id: String,
+        device_id: String,
+    },
+    /// 取消移交：归属不变，回到移交前状态（移交双方或服务器可取消）。
+    CancelMigration {
+        migration_id: String,
+        #[serde(default)]
+        reason: String,
+    },
     /// ===== 服务器文档（md）：网页版查看/编辑，PC 以女娲本地编辑器为主 =====
     /// 列出服务器 md 文件（登录可用）。
     MdList {},
@@ -362,6 +395,18 @@ pub enum ServerMsg {
     },
     /// 流程已由拥有者合并回写、关单。
     FlowResolved { flow_id: String },
+    /// 资源移交单的当前状态（每一步都回执，前端据此显示进度）。
+    MigrationState {
+        migration_id: String,
+        resource_id: String,
+        /// 1 frozen / 2 drained / 3 sealed / 4 snapshot / 5 confirmed / 6 committed / 9 cancelled
+        stage: String,
+        from_owner: String,
+        to_owner: String,
+        from_terminal: String,
+        to_terminal: String,
+        detail: String,
+    },
 }
 
 /// 流程视图：一条待确认的终端采集变更（服务器缓存，原文下发）。

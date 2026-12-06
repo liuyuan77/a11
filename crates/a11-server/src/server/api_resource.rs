@@ -499,15 +499,28 @@ pub(crate) fn scope_resource_id(state: &AppState, scope: &str) -> Result<i64> {
     .map_err(|e| anyhow!("资源登记失败（scope={scope}）：{e}"))
 }
 
-/// 某 scope 的拥有人（`main.resources.owner_id`，唯一真源）。
-pub(crate) fn resource_owner(state: &AppState, scope: &str) -> Result<Option<i64>> {
+/// 资源路由：`(资源 id, 拥有者, 显式绑定的修改终端)`。
+///
+/// `terminal_id = 0` 表示该资源尚未显式绑机，判权侧按「owner 名下第一个真实终端」
+/// 推导（用户 2026-12-06：「拥有的第一个终端就是资源修改终端」）。移交完成后
+/// `terminal_id` 会被写成具体终端，此后判定就锁在那台机器上，不再随设备增减漂移。
+pub(crate) fn resource_route(
+    state: &AppState,
+    scope: &str,
+) -> Result<(i64, i64, Option<i64>)> {
     let id = scope_resource_id(state, scope)?;
     let db = state.db.lock().unwrap();
-    Ok(db
-        .query_row("SELECT owner_id FROM main.resources WHERE id=?1", params![id], |r| {
-            r.get::<_, i64>(0)
-        })
-        .ok())
+    let (owner, term): (i64, i64) = db.query_row(
+        "SELECT owner_id, terminal_id FROM main.resources WHERE id=?1",
+        params![id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok((id, owner, if term == 0 { None } else { Some(term) }))
+}
+
+/// 某 scope 的拥有人（`main.resources.owner_id`，唯一真源）。
+pub(crate) fn resource_owner(state: &AppState, scope: &str) -> Result<Option<i64>> {
+    Ok(Some(resource_route(state, scope)?.1))
 }
 
 /// 播种三类资源本体（启动时调一次，保证判权与读者名单开箱可用）。

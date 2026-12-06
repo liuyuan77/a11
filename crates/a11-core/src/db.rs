@@ -383,6 +383,7 @@ pub const RESOURCE_MODEL_SCHEMA: &str = "
              parent_id INTEGER NOT NULL DEFAULT 0, -- 组 / 用户（归属层级）
              ref_id INTEGER NOT NULL DEFAULT 0,  -- 业务对象引用（会话资源 = group id）
              owner_id INTEGER NOT NULL,          -- 源头拥有者，唯一真源
+             terminal_id INTEGER NOT NULL DEFAULT 0, -- 当前修改终端（0 = 取 owner 名下首个真实终端）
              state INTEGER NOT NULL,             -- 1 活跃 / 2 办结 / 3 归档
              created_at INTEGER NOT NULL,
              archived_at INTEGER
@@ -391,6 +392,29 @@ pub const RESOURCE_MODEL_SCHEMA: &str = "
          CREATE INDEX IF NOT EXISTS idx_resources_kind ON resources(kind_id);
          CREATE UNIQUE INDEX IF NOT EXISTS idx_resources_ref
              ON resources(kind_id, ref_id) WHERE ref_id<>0;
+         -- 资源移交单（六步协议的状态机）。id 与 flows.id 同值，一对一；
+         -- 流转由 flows.holder_id 承载（老终端 → 服务器 → 新终端），本表只记阶段与载荷。
+         CREATE TABLE IF NOT EXISTS resource_migrations (
+             id INTEGER PRIMARY KEY,             -- = flows.id（kind = Flow 0x0011）
+             resource_id INTEGER NOT NULL,       -- 被移交的资源
+             from_owner INTEGER NOT NULL,        -- 移交前的拥有者
+             to_owner INTEGER NOT NULL,          -- 移交后的拥有者
+             from_terminal INTEGER NOT NULL DEFAULT 0, -- 移交前的修改终端
+             to_terminal INTEGER NOT NULL DEFAULT 0,   -- 移交后的修改终端
+             stage INTEGER NOT NULL,             -- 1冻结 2排空 3封存 4快照 5确认 6提交完成 9取消
+             last_delta_end TEXT NOT NULL DEFAULT '',  -- 封存时最后一包的 end
+             snapshot_end TEXT NOT NULL DEFAULT '',    -- 全量快照包的 end
+             frozen_at INTEGER NOT NULL DEFAULT 0,
+             drained_at INTEGER,
+             sealed_at INTEGER,
+             snapshot_at INTEGER,
+             confirmed_at INTEGER,
+             committed_at INTEGER,
+             note TEXT NOT NULL DEFAULT '',
+             created_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_migrations_res
+             ON resource_migrations(resource_id, stage);
          CREATE TABLE IF NOT EXISTS flows (
              id INTEGER PRIMARY KEY,             -- kind = Flow（0x0011）
              type_id INTEGER NOT NULL,           -- → resource_types.id（流程模板）
