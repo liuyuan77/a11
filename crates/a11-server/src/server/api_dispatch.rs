@@ -38,7 +38,7 @@ pub(crate) const DISPATCH_TYPE: &str = "content_dispatch";
 ///
 /// 无设备是刻意的——盘古跑在服务器本机，本来就不该被「设备归属」绑住；
 /// 有设备的 0 号是「在女娲里登录」，那是普通用户身份，不能发分发。
-fn require_pangu_channel(_state: &AppState, session: &Session) -> Result<i64> {
+pub(crate) fn require_pangu_channel(_state: &AppState, session: &Session) -> Result<i64> {
     let me = to_raw(&session.current_uid()?)?;
     if me != a11::db::PANGU_ID {
         return Err(anyhow!("只有盘古（0 号）可以指定下发内容"));

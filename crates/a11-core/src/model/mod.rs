@@ -46,7 +46,7 @@ pub use sync::{
 
 pub use delta::{
     ClientMsg, DepartmentView, DeviceInfo, DeviceUserView, DispatchView, FlowRow, FlowStepRow,
-    FlowView, IdCardRecord, ImportSkipped, ImportUser, MdFileView, ResourceView, ServerMsg,
+    FlowView, IdCardRecord, ImportSkipped, ImportUser, MdFileView, MigrationView, ResourceView, ServerMsg,
     UserView,
 };
 // 身份内核：身份证 i64 压缩 + 企业邮箱完整地址规范化

@@ -34,6 +34,7 @@ use a11::roster::{parse_roster, write_users, ImportSkipped, RosterUser};
 
 mod db_preview;
 mod dispatch;
+mod migration;
 use db_preview::DbPreview;
 
 // build.rs 生成：开天时释放到安装目录的运行时程序（server/nvwa/asset）。
@@ -378,11 +379,12 @@ enum Progress {
     Done(Result<CreateResult, String>),
 }
 
-/// 顶部页签：开天（建库）与分发（指定内容给某人）。
+/// 顶部页签：开天（建库）、分发（指定内容给某人）、移交（源库资源交给管理员）。
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
     Create,
     Dispatch,
+    Migrate,
 }
 
 /// 分发页的持久设置：服务器地址与 0 号口令（与 exe 同目录的 pangu_settings.json）。
@@ -433,6 +435,50 @@ struct DispatchUi {
 impl Default for Tab {
     fn default() -> Self {
         Tab::Create
+    }
+}
+
+/// 移交页状态：两个源库资源、接收人清单、选中项与服务器上的移交单。
+struct MigrationUi {
+    server: String,
+    password: String,
+    identity_db: String,
+    hr_db: String,
+    resources: Vec<migration::ScopeResource>,
+    people: Vec<dispatch::HrPerson>,
+    picked_res: Option<i64>,
+    picked_person: Option<i64>,
+    note: String,
+    items: Vec<migration::MigrationItem>,
+    busy: bool,
+    rx: Option<Receiver<String>>,
+    logs: Vec<String>,
+}
+
+impl Default for MigrationUi {
+    fn default() -> Self {
+        Self::new("a11_identity.db")
+    }
+}
+
+impl MigrationUi {
+    fn new(db_path: &str) -> Self {
+        let st = DispatchSettings::load();
+        MigrationUi {
+            server: st.server,
+            password: st.password,
+            identity_db: db_path.to_string(),
+            hr_db: a11::db::hr_db_path(db_path).to_string_lossy().into_owned(),
+            resources: Vec::new(),
+            people: Vec::new(),
+            picked_res: None,
+            picked_person: None,
+            note: String::new(),
+            items: Vec::new(),
+            busy: false,
+            rx: None,
+            logs: Vec::new(),
+        }
     }
 }
 
@@ -490,6 +536,8 @@ struct PanguApp {
     tab: Tab,
     /// 分发页状态
     dispatch: DispatchUi,
+    /// 移交页状态
+    migrate: MigrationUi,
 }
 
 impl PanguApp {
@@ -500,6 +548,7 @@ impl PanguApp {
         };
         app.preview.refresh(&app.db_path.clone());
         app.dispatch = DispatchUi::new(&app.db_path.clone());
+        app.migrate = MigrationUi::new(&app.db_path.clone());
         app
     }
 
@@ -916,10 +965,225 @@ impl PanguApp {
     }
 }
 
+impl PanguApp {
+    /// 刷新移交页：本地读两个源库资源 + 人事清单；填了服务器就顺带拉移交单。
+    fn migration_refresh(&mut self) {
+        self.migrate.identity_db = self.db_path.clone();
+        self.migrate.hr_db = a11::db::hr_db_path(&self.db_path)
+            .to_string_lossy()
+            .into_owned();
+        let m = &mut self.migrate;
+        match migration::list_scope_resources(&m.identity_db) {
+            Ok(v) => {
+                m.logs.push(format!("[读取] 源资源 {} 条（不列身份库）", v.len()));
+                m.resources = v;
+            }
+            Err(e) => m.logs.push(format!("[读取] 身份库失败：{e:#}")),
+        }
+        match dispatch::list_hr_people(&m.hr_db) {
+            Ok(v) => {
+                m.logs.push(format!("[读取] 可接收人 {} 人", v.len()));
+                m.people = v;
+            }
+            Err(e) => m.logs.push(format!("[读取] 人事库失败：{e:#}")),
+        }
+        if !m.server.trim().is_empty() && !m.password.is_empty() {
+            match migration::list_migrations(&m.server, &m.password) {
+                Ok(v) => {
+                    m.logs.push(format!("[读取] 移交单 {} 条", v.len()));
+                    m.items = v;
+                }
+                Err(e) => m.logs.push(format!("[读取] 移交单失败：{e:#}")),
+            }
+        }
+    }
+
+    /// 提出移交（后台线程）：棒交给接收人，等对方在女娲里确认接收。
+    fn migration_send(&mut self) {
+        let m = &mut self.migrate;
+        if m.busy {
+            return;
+        }
+        let (Some(res), Some(person)) = (m.picked_res, m.picked_person) else {
+            m.logs
+                .push("[提示] 请先选中要移交的资源与接收人".to_string());
+            return;
+        };
+        let server = m.server.trim().to_string();
+        let password = m.password.clone();
+        if server.is_empty() || password.is_empty() {
+            m.logs
+                .push("[提示] 请先填写服务器地址与 0 号口令".to_string());
+            return;
+        }
+        DispatchSettings {
+            server: server.clone(),
+            password: password.clone(),
+        }
+        .save();
+        let note = m.note.clone();
+        m.logs.push(format!("[移交] 资源 {res} → 接收人 {person}（等对方确认）"));
+        m.busy = true;
+        let (tx, rx) = channel();
+        m.rx = Some(rx);
+        std::thread::spawn(move || {
+            let msg = match migration::propose(&server, &password, res, person, &note) {
+                Ok(id) => format!("[完成] 已提出移交，单号 {id}；等接收人在女娲确认接收"),
+                Err(e) => format!("[失败] 提出移交失败：{e:#}"),
+            };
+            let _ = tx.send(msg);
+        });
+    }
+
+    fn poll_migration(&mut self) {
+        let Some(rx) = self.migrate.rx.take() else {
+            return;
+        };
+        let mut done = false;
+        while let Ok(line) = rx.try_recv() {
+            self.migrate.logs.push(line);
+            done = true;
+        }
+        if done {
+            self.migrate.busy = false;
+        } else {
+            self.migrate.rx = Some(rx);
+        }
+    }
+
+    /// 移交页：左资源、右接收人，选中 → 提出；下方是服务器上的移交单进度。
+    fn migration_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(
+                "移交是双方的事：选资源 + 选接收人 → 提出 → 对方在女娲里确认接收，才开始冻结并搬数据。\
+                 身份库是派生副本、恒归服务器，不在列表里。",
+            )
+            .weak(),
+        );
+        ui.add_space(6.0);
+        let mut refresh = false;
+        let mut send = false;
+        {
+            let m = &mut self.migrate;
+            ui.horizontal(|ui| {
+                ui.label("服务器地址：");
+                ui.add(
+                    egui::TextEdit::singleline(&mut m.server)
+                        .desired_width(260.0)
+                        .hint_text("https://192.168.1.10:42024"),
+                );
+                ui.label("0 号口令：");
+                ui.add(
+                    egui::TextEdit::singleline(&mut m.password)
+                        .password(true)
+                        .desired_width(150.0),
+                );
+                refresh = ui.button("刷新（本地 + 移交单）").clicked();
+            });
+            ui.add_space(6.0);
+            ui.separator();
+            ui.columns(2, |cols| {
+                cols[0].heading(format!("源资源（{}）", m.resources.len()));
+                for r in &m.resources {
+                    let on = m.picked_res == Some(r.id);
+                    let label = format!(
+                        "{}（{}）｜拥有者 {}",
+                        if r.name.is_empty() { "未命名" } else { &r.name },
+                        r.code,
+                        if r.owner_name.is_empty() {
+                            r.owner.to_string()
+                        } else {
+                            format!("{}（{}）", r.owner_name, r.owner)
+                        }
+                    );
+                    if cols[0].selectable_label(on, label).clicked() {
+                        m.picked_res = Some(r.id);
+                    }
+                }
+                cols[1].heading(format!("接收人（{}）", m.people.len()));
+                egui::ScrollArea::vertical()
+                    .id_salt("mig_people")
+                    .max_height(180.0)
+                    .show(&mut cols[1], |ui| {
+                        for p in &m.people {
+                            let on = m.picked_person == Some(p.id);
+                            let label = format!("{}（{}）{}", p.name, p.id, p.dept);
+                            if ui.selectable_label(on, label).clicked() {
+                                m.picked_person = Some(p.id);
+                            }
+                        }
+                    });
+            });
+            ui.add_space(6.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("备注：");
+                ui.add(egui::TextEdit::singleline(&mut m.note).desired_width(320.0));
+                if ui
+                    .add_enabled(
+                        !m.busy && m.picked_res.is_some() && m.picked_person.is_some(),
+                        egui::Button::new("提出移交"),
+                    )
+                    .clicked()
+                {
+                    send = true;
+                }
+                if m.busy {
+                    ui.spinner();
+                    ui.label("正在提出…");
+                }
+            });
+            ui.add_space(6.0);
+            ui.separator();
+            ui.heading(format!("移交单（{}）", m.items.len()));
+            egui::Grid::new("mig_items").striped(true).show(ui, |ui| {
+                ui.strong("单号");
+                ui.strong("资源");
+                ui.strong("从");
+                ui.strong("到");
+                ui.strong("阶段");
+                ui.strong("封存保留至");
+                ui.end_row();
+                for it in &m.items {
+                    ui.label(&it.migration_id);
+                    ui.label(&it.resource_name);
+                    ui.label(&it.from_name);
+                    ui.label(&it.to_name);
+                    ui.label(&it.stage);
+                    ui.label(if it.sealed_until.is_empty() {
+                        "—"
+                    } else {
+                        &it.sealed_until
+                    });
+                    ui.end_row();
+                }
+            });
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical()
+                .id_salt("mig_log")
+                .max_height(110.0)
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    for line in &m.logs {
+                        ui.monospace(line);
+                    }
+                });
+        }
+        if refresh {
+            self.migration_refresh();
+        }
+        if send {
+            self.migration_send();
+        }
+    }
+}
+
 impl eframe::App for PanguApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
         self.poll_dispatch();
+        self.poll_migration();
 
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(6.0);
@@ -942,10 +1206,21 @@ impl eframe::App for PanguApp {
                         .into_owned();
                     self.dispatch_refresh();
                 }
+                if ui.selectable_label(self.tab == Tab::Migrate, "移交").clicked()
+                    && self.tab != Tab::Migrate
+                {
+                    self.tab = Tab::Migrate;
+                    self.migrate.identity_db = self.db_path.clone();
+                    self.migrate.hr_db = a11::db::hr_db_path(&self.db_path)
+                        .to_string_lossy()
+                        .into_owned();
+                    self.migration_refresh();
+                }
                 ui.separator();
                 ui.label(match self.tab {
                     Tab::Create => "选花名册 → 预览 → 选库位置 → 开天（设备/人事随开天落地）",
                     Tab::Dispatch => "勾选内容 → 填目标工号 → 上传，等对方设备上线再下发",
+                    Tab::Migrate => "选源资源 + 接收人 → 提出，等对方在女娲确认接收才开始搬",
                 });
             });
             ui.add_space(6.0);
@@ -1010,6 +1285,10 @@ impl eframe::App for PanguApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             if self.tab == Tab::Dispatch {
                 self.dispatch_ui(ui);
+                return;
+            }
+            if self.tab == Tab::Migrate {
+                self.migration_ui(ui);
                 return;
             }
             egui::ScrollArea::vertical().show(ui, |ui| {

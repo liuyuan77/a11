@@ -208,15 +208,34 @@ pub enum ClientMsg {
         #[serde(default)]
         limit: usize,
     },
-    /// ===== 资源移交（六步协议，由**当前修改终端**发起）=====
-    /// 第一步「冻结」：停止答复该资源的新流程申请，流程第一棒交给服务器中转。
-    /// `to_owner` 为空表示只换机不换人（把资源迁到自己的另一台终端）。
-    BeginMigration {
+    /// ===== 资源移交（双边六步，用户 2026-12-07 定调）=====
+    /// 第一步「提出」：盘古选中接收人，**棒交给接收人**，资源不动、不冻结。
+    /// 只有接收人受理（`AcceptMigration`）后转移条件才成立并开始冻结。
+    /// 发起人必须是资源拥有者本人：盘古通道（0 号 + 空设备）或其修改终端。
+    /// `to_terminal` 留空表示由接收人受理时用其当前设备。
+    ProposeMigration {
         resource_id: String,
-        to_terminal: String,
-        #[serde(default)]
+        /// 接收人工号（线上十进制串；必须是真实用户，不能是 0/1）
         to_owner: String,
+        #[serde(default)]
+        to_terminal: String,
+        /// 盘古通道传空；拥有者自己发起时传当前设备
+        #[serde(default)]
         device_id: String,
+        #[serde(default)]
+        note: String,
+    },
+    /// 接收人受理：确认接收这批资料，转移条件成立 → 冻结开始（棒交给服务器）。
+    /// 判权：登录者 == 接收人，且设备属于该人名下**已确认**的终端。
+    AcceptMigration {
+        migration_id: String,
+        device_id: String,
+    },
+    /// 接收人拒收：资源一点不动，单子作废（老拥有者继续持有）。
+    RejectMigration {
+        migration_id: String,
+        #[serde(default)]
+        reason: String,
     },
     /// 第三步「封存」：老终端交最后增量包。服务器先校验「已排空」（该资源无
     /// active 流程），收下后立刻第四步「快照」——把全量块交给新终端。
@@ -225,10 +244,14 @@ pub enum ClientMsg {
         device_id: String,
         block: WireBlock,
     },
-    /// 第五步「确认」：新终端下载完成，回报服务器（上传能力此时才开通）。
+    /// 第五步「确认」：新终端报告已收到的链尾（必须达到快照终点才算收全），
+    /// 收全之后才允许提交、才开通上传能力。
     ConfirmMigration {
         migration_id: String,
         device_id: String,
+        /// 该终端内容库已达的链尾 seq（线上十进制串）
+        #[serde(default)]
+        cursor: String,
     },
     /// 第六步「提交」：服务器改 `owner_id` / `terminal_id` 并关单放行。
     CommitMigration {
@@ -241,6 +264,15 @@ pub enum ClientMsg {
         #[serde(default)]
         reason: String,
     },
+    /// 复活授权：老拥有者把已封存的资源要回来（**服务器判定**，盘古通道申请）。
+    /// 仅在保留期内、且新拥有者已无可用终端时才通过。
+    ReviveMigration {
+        resource_id: String,
+        #[serde(default)]
+        reason: String,
+    },
+    /// 列出与我相关的移交单：我提出的、我被指定接收的；盘古通道看全量。
+    ListMigrations {},
     /// ===== 设备使用授权（拥有人把本机开放给他人只读使用）=====
     /// 授权某人可在**本机**登录使用。按交集权限：设备权限 ∩ 本人权限，
     /// 写权唯一属于拥有人，交集天然无写 → 被授权人只读（用户 2026-12-07 定调）。
@@ -456,16 +488,22 @@ pub enum ServerMsg {
         resource_id: String,
         device_id: String,
     },
+    /// 与当前登录人相关的移交单列表（我提出 / 我被指定接收；盘古看全量）。
+    Migrations { items: Vec<MigrationView> },
     /// 资源移交单的当前状态（每一步都回执，前端据此显示进度）。
     MigrationState {
         migration_id: String,
         resource_id: String,
-        /// 1 frozen / 2 drained / 3 sealed / 4 snapshot / 5 confirmed / 6 committed / 9 cancelled
+        /// 0 proposed / 1 frozen / 2 drained / 3 sealed / 4 snapshot / 5 confirmed
+        /// / 6 committed / 7 rejected / 8 expired / 9 cancelled / 10 revived
         stage: String,
         from_owner: String,
         to_owner: String,
         from_terminal: String,
         to_terminal: String,
+        /// 封存保留截止（复活窗口，0 = 未提交）
+        #[serde(default)]
+        sealed_until: String,
         detail: String,
     },
     /// 本机设备使用名单（拥有人 + 被授权只读使用的人）。
@@ -562,6 +600,31 @@ pub struct ResourceView {
     pub kind: String,
     /// 当前修改终端（0 = 尚未绑定）
     pub terminal_id: String,
+}
+
+/// 一条移交单视图（发起人、接收人与当前登录人的关系一目了然）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MigrationView {
+    pub migration_id: String,
+    pub resource_id: String,
+    /// 资源名（如 IT资源 / 人事资源）
+    pub resource_name: String,
+    /// 资源类型代号（res_hr / res_it）
+    pub resource_kind: String,
+    pub from_owner: String,
+    pub from_name: String,
+    pub to_owner: String,
+    pub to_name: String,
+    pub from_terminal: String,
+    pub to_terminal: String,
+    /// proposed / frozen / drained / sealed / snapshot / confirmed / committed
+    /// / rejected / expired / cancelled / revived
+    pub stage: String,
+    /// 封存保留截止（毫秒时间戳串；0/空 = 未提交）
+    pub sealed_until: String,
+    /// 我在这一单里的身份：pangu / from / to / other
+    pub my_role: String,
+    pub updated_at: String,
 }
 
 /// 一条流程流转记录（时间轴一步）。

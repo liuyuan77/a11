@@ -162,7 +162,16 @@ pub(crate) fn check_write_auth(
         return Err(anyhow!("设备未认可：缺少 device_id"));
     }
 
-    let (_res_id, owner, explicit) = crate::api_resource::resource_route(state, scope)?;
+    let (res_id, owner, explicit) = crate::api_resource::resource_route(state, scope)?;
+    // 移交冻结（用户 2026-12-07 定调）：受理后到提交前，该资源的写一律拒绝。
+    // 离线端可以本地编辑，但服务器不接收——「未收全之前不许改」。
+    if let Some(mid) = crate::api_migration::freezing_migration(state, res_id)? {
+        return Err(anyhow!(
+            "该资源正在移交中（移交单 {}）：修改已冻结，服务器暂不接收写入；\
+             离线端的改动请等移交完成后重试",
+            to_wire(mid)
+        ));
+    }
     if ((owner >> 48) & 0x3FFF) as u16 == IdKind::Server.to_u16() {
         return Err(anyhow!("该资源由服务器拥有，客户端不可写"));
     }

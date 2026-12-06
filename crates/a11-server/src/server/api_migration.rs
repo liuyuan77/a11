@@ -1,26 +1,34 @@
-//! 资源移交：**六步协议**，由当前修改终端发起。
+//! 资源移交：**双边六步**，用户 2026-12-07 定调。
 //!
-//! # 为什么需要六步（用户 2026-12-06 定调）
+//! # 为什么是双边
 //!
-//! 服务器维系「资源—设备」路由是可行的，**前提是相关各方的变化必须经由服务器
-//! 串行**，以保资源原子性。所以改 `resources.owner_id` / `terminal_id` 这一下
-//! 不能随手做，必须按顺序走完，任何一步失败都能退回「老拥有」：
+//! 移交不是一方的事：盘古（或资源拥有者）**选中一个接收人**，把棒交给对方；
+//! 对方**确认接收**，转移条件才成立。选中即 move，对方受理前资源一点不动。
+//! 拒收 = 单子作废、老拥有者继续持有；超时不受理同理。
+//!
+//! # 六步与双边的关系
 //!
 //! | 步 | 名称 | 谁做 | 落点 |
 //! |---|---|---|---|
-//! | 1 | 冻结 | 服务器 | 停止答复该资源的新流程（`open_flow` 拒绝） |
-//! | 2 | 排空 | 老终端 | 已发流程全部处置完（active 流程数归零） |
+//! | 0 | 提出 | 盘古 / 拥有者 | 棒交给接收人，资源不动、不冻结 |
+//! | 1 | 受理→冻结 | 接收人 | 转移条件成立，停止答复该资源新流程与写 |
+//! | 2 | 排空 | 服务器校验 | 该资源无 active 流程 |
 //! | 3 | 封存 | 老终端 | 交最后一个增量包（流程体量小，本身就是全量） |
 //! | 4 | 快照 | 服务器 | 收下封存包作为快照，转交新终端 |
-//! | 5 | 确认 | 新终端 | 下载完成，回报服务器（此时才开通上传） |
+//! | 5 | 确认 | 新终端 | 报告已收到的链尾，必须达到快照终点才算收全 |
 //! | 6 | 提交 | 服务器 | 改 `owner_id` / `terminal_id`，关单放行 |
+//!
+//! # 原子与封存
+//!
+//! 第 1~5 步不动归属，任何一步失败都能退回「老拥有」；冻结期内该资源的**写**
+//! 一律被拒（离线端可本地编辑，但服务器不接收）。提交时老拥有者与老终端记入
+//! `sealed_owner / sealed_terminal / sealed_until`，数据一行不删，老拥有者留
+//! 只读；保留期内若新拥有者已无可用终端，服务器可判定**复活**回老拥有者。
 //!
 //! # 流程载体
 //!
 //! 移交单本身就是一条流程（`IdKind::Flow` = 0x0011，type = `resource_migration`），
-//! **holder 恒为服务器**——六步全由服务器执行，客户端只提供「设备身份」与「块」。
-//! 这与「服务器可持棒并按逻辑决定下游」的定调一致；进度由 `resource_migrations`
-//! 的 `stage` 表达，时间轴仍落 `flow_steps`（可审计每一步发生在什么时刻）。
+//! 提出来时 `holder` = 接收人（move 语义），受理后交给服务器执行余下各步。
 
 use std::sync::Arc;
 
@@ -35,26 +43,43 @@ use crate::state::{AppState, Session};
 
 /// 移交单类型编码（`resource_types.code`，不占 IdKind——业务差异用类型记录表达）。
 pub(crate) const TYPE_RESOURCE_MIGRATION: &str = "resource_migration";
+/// 复活流程类型（服务器判定的处置记录，时间轴可查）。
+pub(crate) const TYPE_RESOURCE_REVIVE: &str = "resource_revive";
 
 // 阶段（与库里整数一一对应；改值须同步前端语义）
+pub(crate) const STAGE_PROPOSED: i64 = 0; // 待接收人受理
 pub(crate) const STAGE_FROZEN: i64 = 1;
 pub(crate) const STAGE_DRAINED: i64 = 2;
 pub(crate) const STAGE_SEALED: i64 = 3;
 pub(crate) const STAGE_SNAPSHOT: i64 = 4;
 pub(crate) const STAGE_CONFIRMED: i64 = 5;
 pub(crate) const STAGE_COMMITTED: i64 = 6;
+pub(crate) const STAGE_REJECTED: i64 = 7;
+pub(crate) const STAGE_EXPIRED: i64 = 8;
 pub(crate) const STAGE_CANCELLED: i64 = 9;
+pub(crate) const STAGE_REVIVED: i64 = 10;
+
+/// 提交后老拥有者的保留期（天）：期内可由服务器判定复活。
+pub(crate) const SEAL_RETAIN_DAYS: i64 = 30;
+/// 复活判定阈值（天）：新拥有者的已确认终端超过这么久无 hello，视为失联。
+pub(crate) const REVIVE_OFFLINE_DAYS: i64 = 7;
+
+const DAY_MS: i64 = 86_400_000;
 
 /// 阶段文本（线上语义，前端直接展示）。
 pub(crate) fn stage_text(v: i64) -> &'static str {
     match v {
+        STAGE_PROPOSED => "proposed",
         STAGE_FROZEN => "frozen",
         STAGE_DRAINED => "drained",
         STAGE_SEALED => "sealed",
         STAGE_SNAPSHOT => "snapshot",
         STAGE_CONFIRMED => "confirmed",
         STAGE_COMMITTED => "committed",
+        STAGE_REJECTED => "rejected",
+        STAGE_EXPIRED => "expired",
         STAGE_CANCELLED => "cancelled",
+        STAGE_REVIVED => "revived",
         _ => "unknown",
     }
 }
@@ -68,12 +93,17 @@ struct MigrationRow {
     from_terminal: i64,
     to_terminal: i64,
     stage: i64,
+    snapshot_end: String,
+    sealed_owner: i64,
+    sealed_terminal: i64,
+    sealed_until: i64,
 }
 
 fn load(state: &AppState, migration_id: i64) -> Result<MigrationRow> {
     let db = state.db.lock().unwrap();
     db.query_row(
-        "SELECT id, resource_id, from_owner, to_owner, from_terminal, to_terminal, stage \
+        "SELECT id, resource_id, from_owner, to_owner, from_terminal, to_terminal, stage, \
+                snapshot_end, sealed_owner, sealed_terminal, sealed_until \
          FROM main.resource_migrations WHERE id=?1",
         params![migration_id],
         |r| {
@@ -85,6 +115,10 @@ fn load(state: &AppState, migration_id: i64) -> Result<MigrationRow> {
                 from_terminal: r.get(4)?,
                 to_terminal: r.get(5)?,
                 stage: r.get(6)?,
+                snapshot_end: r.get(7)?,
+                sealed_owner: r.get(8)?,
+                sealed_terminal: r.get(9)?,
+                sealed_until: r.get(10)?,
             })
         },
     )
@@ -92,28 +126,45 @@ fn load(state: &AppState, migration_id: i64) -> Result<MigrationRow> {
     .ok_or_else(|| anyhow!("移交单不存在：{migration_id}"))
 }
 
-/// 该资源是否有进行中的移交（stage 既未提交也未取消）。
+/// 该资源是否有进行中的移交（未提交、未被拒、未取消、未复活）。
 pub(crate) fn active_migration(state: &AppState, resource_id: i64) -> Result<Option<i64>> {
     let db = state.db.lock().unwrap();
     Ok(db
         .query_row(
             "SELECT id FROM main.resource_migrations \
-             WHERE resource_id=?1 AND stage<>?2 AND stage<>?3 LIMIT 1",
-            params![resource_id, STAGE_COMMITTED, STAGE_CANCELLED],
+             WHERE resource_id=?1 AND stage<?2 LIMIT 1",
+            params![resource_id, STAGE_COMMITTED],
             |r| r.get::<_, i64>(0),
         )
         .optional()?)
 }
 
-/// 冻结检查：资源在移交中时拒绝新流程（第 1 步的全部实质）。
+/// 该资源是否处于**冻结**（受理后、提交前）：此间写与新流程一律拒绝。
+///
+/// 第 0 步「提出」不算冻结——接收人还没答应，资源照常可用。
+pub(crate) fn freezing_migration(state: &AppState, resource_id: i64) -> Result<Option<i64>> {
+    let db = state.db.lock().unwrap();
+    Ok(db
+        .query_row(
+            "SELECT id FROM main.resource_migrations \
+             WHERE resource_id=?1 AND stage BETWEEN ?2 AND ?3 LIMIT 1",
+            params![resource_id, STAGE_FROZEN, STAGE_CONFIRMED],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?)
+}
+
+/// 冻结检查：资源在移交中时拒绝新流程（受理后的实质）。
 ///
 /// **必须在持库锁之前调用**——本函数自己要拿锁，嵌进已有的锁临界区会死锁。
 pub(crate) fn ensure_resource_sendable(state: &AppState, resource_id: i64) -> Result<()> {
     if resource_id == 0 {
         return Ok(());
     }
-    if active_migration(state, resource_id)?.is_some() {
-        return Err(anyhow!("该资源正在移交中（冻结），新流程暂不答复"));
+    if freezing_migration(state, resource_id)?.is_some() {
+        return Err(anyhow!(
+            "该资源正在移交中（已受理、未提交），修改与新流程都已冻结；请等移交完成"
+        ));
     }
     Ok(())
 }
@@ -122,13 +173,13 @@ fn raw_id(wire: &str, what: &str) -> Result<i64> {
     block_id_from_wire(wire.trim()).ok_or_else(|| anyhow!("{what} 非法：{wire}"))
 }
 
-/// 解析设备并要求它等于期望终端（六步里「谁有权做这一步」的唯一依据）。
+/// 解析设备并要求它等于期望终端（各步「谁有权做这一步」的唯一依据）。
 fn require_device(state: &AppState, device_id: &str, want: i64) -> Result<i64> {
     let (tid, _owner, _bits) = {
         let db = state.db.lock().unwrap();
         crate::api_sync::recognized_device(&db, device_id)?
     };
-    if tid != want {
+    if want != 0 && tid != want {
         return Err(anyhow!(
             "设备不符：该步骤应由终端 {} 执行，当前设备为 {}",
             to_wire(want),
@@ -138,8 +189,92 @@ fn require_device(state: &AppState, device_id: &str, want: i64) -> Result<i64> {
     Ok(tid)
 }
 
+/// 该资源当前的修改终端：显式绑定优先，否则拥有者名下首个真实终端。
+fn current_terminal(state: &AppState, resource_id: i64, owner: i64, explicit: i64) -> Result<i64> {
+    let _ = resource_id;
+    if explicit != 0 {
+        return Ok(explicit);
+    }
+    let found = {
+        let db = state.db.lock().unwrap();
+        crate::api_sync::owner_primary_terminal(&db, owner)?
+    };
+    found.ok_or_else(|| anyhow!("该资源尚未绑定修改终端，无法移交"))
+}
+
+/// 目标必须是真实用户（0/1 是占位符），且至少有一台**已确认**的终端能接收。
+fn require_receiver(state: &AppState, to_owner: i64, want_terminal: i64) -> Result<()> {
+    if to_owner == a11::db::PANGU_ID || to_owner == a11::db::ASSET_ANON_ID {
+        return Err(anyhow!("0 号与 1 号是系统占位账号，不能作为资源接收人"));
+    }
+    let db = state.db.lock().unwrap();
+    let exists: i64 = db.query_row(
+        "SELECT COUNT(*) FROM main.users WHERE id=?1",
+        params![to_owner],
+        |r| r.get(0),
+    )?;
+    if exists == 0 {
+        return Err(anyhow!("接收人不存在：{}", to_wire(to_owner)));
+    }
+    let confirmed: i64 = db.query_row(
+        "SELECT COUNT(*) FROM main.terminals \
+         WHERE owner=?1 AND length(machine_guid)>0 AND (state & 1)=0",
+        params![to_owner],
+        |r| r.get(0),
+    )?;
+    if confirmed == 0 {
+        return Err(anyhow!(
+            "{} 还没有经 IT 确认的终端，无法接收资源；请先完成设备准入",
+            to_wire(to_owner)
+        ));
+    }
+    if want_terminal != 0 {
+        let ok: i64 = db.query_row(
+            "SELECT COUNT(*) FROM main.terminals \
+             WHERE id=?1 AND owner=?2 AND length(machine_guid)>0 AND (state & 1)=0",
+            params![want_terminal, to_owner],
+            |r| r.get(0),
+        )?;
+        if ok == 0 {
+            return Err(anyhow!(
+                "接收终端 {} 未确认或不属于 {}",
+                to_wire(want_terminal),
+                to_wire(to_owner)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 资源所属的块链 scope（`res_hr` → `hr`），无对应资源类型时返回 None。
+fn scope_of_resource(state: &AppState, resource_id: i64) -> Option<String> {
+    let db = state.db.lock().unwrap();
+    let code: Option<String> = db
+        .query_row(
+            "SELECT t.code FROM main.resources r JOIN main.resource_types t ON t.id=r.kind_id \
+             WHERE r.id=?1",
+            params![resource_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    code.and_then(|c| c.strip_prefix("res_").map(|s| s.to_string()))
+}
+
 fn reply(state: &AppState, mig: &MigrationRow, detail: &str) -> Vec<ServerMsg> {
     let _ = state;
+    // 已提交的单子把「封存谁、封存在哪台、保留到什么时候」一并带回，前端可直显。
+    let detail = if mig.sealed_until != 0 {
+        format!(
+            "{detail}（封存：{} / 终端 {}，保留至 {}）",
+            to_wire(mig.sealed_owner),
+            to_wire(mig.sealed_terminal),
+            mig.sealed_until
+        )
+    } else {
+        detail.to_string()
+    };
     vec![ServerMsg::MigrationState {
         migration_id: to_wire(mig.id),
         resource_id: to_wire(mig.resource_id),
@@ -148,6 +283,11 @@ fn reply(state: &AppState, mig: &MigrationRow, detail: &str) -> Vec<ServerMsg> {
         to_owner: to_wire(mig.to_owner),
         from_terminal: to_wire(mig.from_terminal),
         to_terminal: to_wire(mig.to_terminal),
+        sealed_until: if mig.sealed_until == 0 {
+            String::new()
+        } else {
+            mig.sealed_until.to_string()
+        },
         detail: detail.to_string(),
     }]
 }
@@ -176,23 +316,58 @@ fn push_step(
     Ok(seq)
 }
 
-/// 第一步 冻结：开移交单，停止答复该资源的新流程。
+/// 读者名单：own 行跟着归属走，老拥有者转封存只读（不销毁）。
+fn sync_readers(
+    tx: &rusqlite::Transaction<'_>,
+    scope: &str,
+    old_owner: i64,
+    new_owner: i64,
+) -> Result<()> {
+    if old_owner == new_owner {
+        return Ok(());
+    }
+    // 老 own 行下掉；新 owner 的 own 行落定（若其原本是 read 行，主键冲突即升级）
+    tx.execute(
+        "DELETE FROM res.block_readers WHERE scope=?1 AND principal_id=?2 AND role=?3",
+        params![scope, old_owner, crate::api_resource::ROLE_OWN],
+    )?;
+    tx.execute(
+        "INSERT OR REPLACE INTO res.block_readers (scope,resource_id,principal_id,role) \
+         VALUES (?1,0,?2,?3)",
+        params![scope, new_owner, crate::api_resource::ROLE_OWN],
+    )?;
+    // 老拥有者封存只读：资料还在，能读不能改
+    tx.execute(
+        "INSERT OR REPLACE INTO res.block_readers (scope,resource_id,principal_id,role) \
+         VALUES (?1,0,?2,?3)",
+        params![scope, old_owner, crate::api_resource::ROLE_READ],
+    )?;
+    Ok(())
+}
+
+/// 第 0 步 提出：盘古选中接收人，棒交给对方，**资源不动、不冻结**。
 ///
-/// 发起人必须是**当前修改终端**的持有者本人——「这是有修改权限的终端发出的移交请求」。
-pub(crate) fn begin_migration(
+/// 发起人必须是资源拥有者本人；两条通道——盘古（0 号 + 无设备会话，本地起源工具）
+/// 或拥有者的修改终端（换机/换人不经盘古）。
+pub(crate) fn propose_migration(
     state: &AppState,
     session: &Arc<Session>,
     resource_id: &str,
-    to_terminal: &str,
     to_owner: &str,
+    to_terminal: &str,
     device_id: &str,
+    note: &str,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
     let me_raw = to_raw(&me)?;
     let res_raw = raw_id(resource_id, "资源 id")?;
-    let to_tid = raw_id(to_terminal, "目标终端 id")?;
+    let target = raw_id(to_owner, "接收人工号")?;
+    let want_term = if to_terminal.trim().is_empty() {
+        0
+    } else {
+        raw_id(to_terminal, "接收终端 id")?
+    };
 
-    // 资源现状：拥有者 + 当前修改终端（未指定则取名下第一个真实终端）
     let (from_owner, explicit) = {
         let db = state.db.lock().unwrap();
         db.query_row(
@@ -203,55 +378,38 @@ pub(crate) fn begin_migration(
         .optional()?
         .ok_or_else(|| anyhow!("资源不存在：{resource_id}"))?
     };
-    let from_term = if explicit != 0 {
-        explicit
-    } else {
-        let found = {
-            let db = state.db.lock().unwrap();
-            crate::api_sync::owner_primary_terminal(&db, from_owner)?
-        };
-        found.ok_or_else(|| anyhow!("该资源尚未绑定修改终端，无法发起移交"))?
-    };
 
     if me_raw != from_owner {
         return Err(anyhow!(
-            "只有资源拥有者本人可以发起移交（owner={}，login={me}）",
+            "只有资源拥有者本人可以提出移交（owner={}，login={me}）",
             to_wire(from_owner)
         ));
     }
-    // 请求必须来自当前修改终端：换机只能由「有修改权限的那台」提出。
-    let tid = require_device(state, device_id, from_term)?;
-    if tid == to_tid {
-        return Err(anyhow!("目标终端就是当前修改终端，无需移交"));
+    // 盘古通道不做设备准入；客户端发起则必须来自该资源的修改终端。
+    let pangu = me_raw == a11::db::PANGU_ID && session.current_device().is_none();
+    // 0 号本人没有真实终端（盘古/服务器本机）：from_terminal = 0，封存也走盘古通道。
+    let from_term = match current_terminal(state, res_raw, from_owner, explicit) {
+        Ok(t) => t,
+        Err(_) if pangu => 0,
+        Err(e) => return Err(e),
+    };
+    if !pangu {
+        if device_id.trim().is_empty() {
+            return Err(anyhow!("请先完成资源绑定，在修改终端上发起移交"));
+        }
+        require_device(state, device_id, from_term)?;
     }
 
-    // 目标终端必须已登记，且属于目标拥有者（to_owner 为空 = 只换机不换人）
-    let want_owner = if to_owner.trim().is_empty() {
-        from_owner
-    } else {
-        raw_id(to_owner, "目标拥有者 id")?
-    };
-    let actual_owner: i64 = {
-        let db = state.db.lock().unwrap();
-        db.query_row(
-            "SELECT owner FROM main.terminals WHERE id=?1 AND length(machine_guid)>0",
-            params![to_tid],
-            |r| r.get::<_, i64>(0),
-        )
-        .optional()?
-        .ok_or_else(|| anyhow!("目标终端未登记或不完整：{to_terminal}"))?
-    };
-    if actual_owner != want_owner {
-        return Err(anyhow!(
-            "目标终端不属于目标拥有者（terminal owner={}，指定={}）",
-            to_wire(actual_owner),
-            to_wire(want_owner)
-        ));
+    require_receiver(state, target, want_term)?;
+    if target == from_owner {
+        return Err(anyhow!("接收人就是当前拥有者，无需移交"));
     }
-
+    if want_term != 0 && want_term == from_term {
+        return Err(anyhow!("接收终端就是当前修改终端，无需移交"));
+    }
     if let Some(prev) = active_migration(state, res_raw)? {
         return Err(anyhow!(
-            "该资源已有进行中的移交（{}），请先完成或取消",
+            "该资源已有进行中的移交（{}），请先完成、拒收或取消",
             to_wire(prev)
         ));
     }
@@ -259,26 +417,35 @@ pub(crate) fn begin_migration(
     let payload = serde_json::json!({
         "resource": to_wire(res_raw),
         "from_terminal": to_wire(from_term),
-        "to_terminal": to_wire(to_tid),
+        "to_owner": to_wire(target),
+        "to_terminal": to_wire(want_term),
     })
     .to_string();
-    let server = flow_engine::server_id(state)?;
+    // 棒交给接收人：对方不受理，资源就一直不动。
     let flow_id = flow_engine::open_flow(
         state,
         &FlowSpec {
             type_code: TYPE_RESOURCE_MIGRATION.to_string(),
             type_name: "资源移交".to_string(),
             initiator: me_raw,
-            holder: server,
+            holder: target,
             resource_id: res_raw,
             correlation_id: res_raw,
             payload,
-            action: "freeze".to_string(),
-            note: format!(
-                "冻结：修改终端 {} → {}（停止答复该资源新流程）",
-                to_wire(from_term),
-                to_wire(to_tid)
-            ),
+            action: "propose".to_string(),
+            note: if note.trim().is_empty() {
+                format!(
+                    "提出移交：{} 选中 {} 接收（等对方受理）",
+                    to_wire(from_owner),
+                    to_wire(target)
+                )
+            } else {
+                format!(
+                    "提出移交：{} 选中 {} 接收（{note}）",
+                    to_wire(from_owner),
+                    to_wire(target)
+                )
+            },
         },
     )?;
 
@@ -287,39 +454,169 @@ pub(crate) fn begin_migration(
         let db = state.db.lock().unwrap();
         db.execute(
             "INSERT INTO main.resource_migrations \
-             (id,resource_id,from_owner,to_owner,from_terminal,to_terminal,stage,frozen_at,note,created_at) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?8)",
+             (id,resource_id,from_owner,to_owner,from_terminal,to_terminal,stage, \
+              proposed_at,created_at,note) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?8,?9)",
             params![
                 flow_id,
                 res_raw,
                 from_owner,
-                want_owner,
+                target,
                 from_term,
-                to_tid,
-                STAGE_FROZEN,
+                want_term,
+                STAGE_PROPOSED,
                 now,
-                "第一步 冻结：停止答复该资源新流程"
+                "第 0 步 提出：已把棒交给接收人，等其确认接收"
             ],
         )?;
     }
     state.audit(
-        "migration_begin",
+        "migration_propose",
         &me,
         &format!(
-            "migration={} resource={resource_id} {} → {}",
+            "migration={} resource={resource_id} owner={} → {}",
             to_wire(flow_id),
-            to_wire(from_term),
-            to_wire(to_tid)
+            to_wire(from_owner),
+            to_wire(target)
         ),
     );
     let row = load(state, flow_id)?;
-    Ok(reply(state, &row, "已冻结：新流程暂停答复，请处置完在途流程后封存"))
+    Ok(reply(
+        state,
+        &row,
+        "已提出移交给接收人；对方确认接收前资源不受影响",
+    ))
 }
 
-/// 第三、四步 排空 + 封存 + 快照：老终端交最后一个包，服务器收下并转新终端。
+/// 第 1 步 受理：接收人确认接收，转移条件成立 → 冻结开始，棒交给服务器。
+pub(crate) fn accept_migration(
+    state: &AppState,
+    session: &Arc<Session>,
+    migration_id: &str,
+    device_id: &str,
+) -> Result<Vec<ServerMsg>> {
+    let me = session.current_uid()?;
+    let me_raw = to_raw(&me)?;
+    let mig_id = raw_id(migration_id, "移交单 id")?;
+    let mig = load(state, mig_id)?;
+    if mig.stage != STAGE_PROPOSED {
+        return Err(anyhow!(
+            "当前阶段为 {}，只有「待接收」可以受理",
+            stage_text(mig.stage)
+        ));
+    }
+    if me_raw != mig.to_owner {
+        return Err(anyhow!(
+            "只有接收人本人可以确认接收（接收人={}，login={me}）",
+            to_wire(mig.to_owner)
+        ));
+    }
+    // 受理必须发生在其**已确认**的终端上：这台机器从此就是资源的修改终端。
+    let (tid, dev_owner, _bits) = {
+        let db = state.db.lock().unwrap();
+        crate::api_sync::recognized_device(&db, device_id)?
+    };
+    if dev_owner != mig.to_owner {
+        return Err(anyhow!(
+            "这台设备的拥有人不是接收人（device owner={}）",
+            to_wire(dev_owner)
+        ));
+    }
+    if mig.to_terminal != 0 {
+        require_device(state, device_id, mig.to_terminal)?;
+    }
+    let to_term = if mig.to_terminal == 0 { tid } else { mig.to_terminal };
+
+    let now = a11::util::datetime_i64();
+    // 棒从接收人交给服务器：此后由服务器按阶段推进。
+    flow_engine::move_flow(
+        state,
+        mig_id,
+        mig.to_owner,
+        flow_engine::server_id(state)?,
+        "accept",
+        &format!(
+            "接收人确认接收，转移条件成立；冻结开始（终端 {}）",
+            to_wire(to_term)
+        ),
+    )?;
+    {
+        let db = state.db.lock().unwrap();
+        db.execute(
+            "UPDATE main.resource_migrations \
+             SET stage=?1, to_terminal=?2, accepted_at=?3, frozen_at=?3, note=?4 WHERE id=?5",
+            params![
+                STAGE_FROZEN,
+                to_term,
+                now,
+                "第 1 步 受理：接收人确认，冻结开始（写与新流程暂停）",
+                mig_id
+            ],
+        )?;
+    }
+    state.audit(
+        "migration_accept",
+        &me,
+        &format!("migration={migration_id} terminal={}", to_wire(to_term)),
+    );
+    let row = load(state, mig_id)?;
+    Ok(reply(
+        state,
+        &row,
+        "已受理：资源冻结，待老终端处置完在途流程后封存",
+    ))
+}
+
+/// 拒收：资源一点不动，老拥有者继续持有。
+pub(crate) fn reject_migration(
+    state: &AppState,
+    session: &Arc<Session>,
+    migration_id: &str,
+    reason: &str,
+) -> Result<Vec<ServerMsg>> {
+    let me = session.current_uid()?;
+    let me_raw = to_raw(&me)?;
+    let mig_id = raw_id(migration_id, "移交单 id")?;
+    let mig = load(state, mig_id)?;
+    if mig.stage != STAGE_PROPOSED {
+        return Err(anyhow!(
+            "当前阶段为 {}，只有「待接收」可以拒收（已受理请用取消）",
+            stage_text(mig.stage)
+        ));
+    }
+    if me_raw != mig.to_owner {
+        return Err(anyhow!("只有接收人本人可以拒收"));
+    }
+    let why = if reason.trim().is_empty() {
+        "接收人拒收".to_string()
+    } else {
+        format!("接收人拒收：{reason}")
+    };
+    let now = a11::util::datetime_i64();
+    flow_engine::abandon_flow(state, mig_id, me_raw, &why)?;
+    {
+        let db = state.db.lock().unwrap();
+        db.execute(
+            "UPDATE main.resource_migrations SET stage=?1, rejected_at=?2, note=?3 WHERE id=?4",
+            params![STAGE_REJECTED, now, &why, mig_id],
+        )?;
+        db.execute(
+            "UPDATE main.flows SET outcome=?1, closed_at=?2 WHERE id=?3",
+            params![&why, now, mig_id],
+        )?;
+    }
+    state.audit(
+        "migration_reject",
+        &me,
+        &format!("migration={migration_id} {reason}"),
+    );
+    let row = load(state, mig_id)?;
+    Ok(reply(state, &row, "已拒收：资源归属未变，老拥有者继续持有"))
+}
+
+/// 第 2~4 步 排空 + 封存 + 快照：老终端交最后一个包，服务器收下并转新终端。
 ///
-/// 「排空」不是客户端自报，而是**服务器校验**该资源已无 active 流程——这才符合
-/// 「已有流程全部转发老拥有设备」的实质（流程本来就在老终端的 holder 上）。
+/// 「排空」不是客户端自报，而是**服务器校验**该资源已无 active 流程。
 pub(crate) fn seal_migration(
     state: &AppState,
     session: &Arc<Session>,
@@ -336,7 +633,12 @@ pub(crate) fn seal_migration(
             stage_text(mig.stage)
         ));
     }
-    require_device(state, device_id, mig.from_terminal)?;
+    if mig.from_terminal == 0 {
+        // 老拥有者是 0 号（盘古/服务器本机）：没有设备，封存走起源通道。
+        crate::api_dispatch::require_pangu_channel(state, session)?;
+    } else {
+        require_device(state, device_id, mig.from_terminal)?;
+    }
 
     // 第 2 步 排空：该资源不得再有流转中的流程（本移交单自身不算）
     let pending: i64 = {
@@ -357,8 +659,9 @@ pub(crate) fn seal_migration(
     let server = flow_engine::server_id(state)?;
     let now = a11::util::datetime_i64();
     let end = block.end.trim();
-    // 流程块本身就是全量（「流程体量小、全量块传输」），所以封存包即快照，
-    // 第 3 步与第 4 步在同一事务里完成，不额外让客户端再发一遍。
+    if end.is_empty() {
+        return Err(anyhow!("封存包缺少链尾 seq"));
+    }
     {
         let mut db = state.db.lock().unwrap();
         let tx = db.transaction()?;
@@ -380,7 +683,7 @@ pub(crate) fn seal_migration(
             mig.from_owner,
             server,
             "drain",
-            &format!("已排空（在途流程 0 条）"),
+            "已排空（在途流程 0 条）",
             now,
         )?;
         push_step(
@@ -389,7 +692,10 @@ pub(crate) fn seal_migration(
             server,
             mig.to_owner,
             "snapshot",
-            &format!("封存最后一包 end={end}，作为全量快照转交 {}", to_wire(mig.to_terminal)),
+            &format!(
+                "封存最后一包 end={end}，作为全量快照转交 {}",
+                to_wire(mig.to_terminal)
+            ),
             now,
         )?;
         tx.commit()?;
@@ -403,16 +709,17 @@ pub(crate) fn seal_migration(
     Ok(reply(
         state,
         &row,
-        "已封存并生成快照；请在新终端下载完整数据后确认",
+        "已封存并生成快照；请新终端拉到快照终点后确认",
     ))
 }
 
-/// 第五步 确认：新终端下载完成，回报服务器（此后才开通上传能力）。
+/// 第 5 步 确认：新终端报告已收到的链尾，**达到快照终点才算收全**。
 pub(crate) fn confirm_migration(
     state: &AppState,
     session: &Arc<Session>,
     migration_id: &str,
     device_id: &str,
+    cursor: &str,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
     let mig_id = raw_id(migration_id, "移交单 id")?;
@@ -425,6 +732,22 @@ pub(crate) fn confirm_migration(
     }
     require_device(state, device_id, mig.to_terminal)?;
 
+    let got: i64 = cursor.trim().parse().unwrap_or(0);
+    if got == 0 {
+        return Err(anyhow!(
+            "请先拉到数据再确认：未报告已收到的链尾（快照终点 {}）",
+            mig.snapshot_end
+        ));
+    }
+    let want: i64 = mig.snapshot_end.trim().parse().unwrap_or(0);
+    if got < want {
+        return Err(anyhow!(
+            "未收全：已达 {}，快照终点 {}；请继续拉取后再确认",
+            got,
+            want
+        ));
+    }
+
     let now = a11::util::datetime_i64();
     {
         let mut db = state.db.lock().unwrap();
@@ -434,7 +757,7 @@ pub(crate) fn confirm_migration(
             params![
                 STAGE_CONFIRMED,
                 now,
-                "第五步 确认：新终端已下载完成，上传能力待提交后开通",
+                format!("第五步 确认：新终端已收到 {got}/{want}，可提交"),
                 mig_id
             ],
         )?;
@@ -444,19 +767,23 @@ pub(crate) fn confirm_migration(
             mig.to_owner,
             flow_engine::server_id(state)?,
             "confirm",
-            "新终端确认下载完成",
+            &format!("新终端确认收全（{got}/{want}）"),
             now,
         )?;
         tx.commit()?;
     }
-    state.audit("migration_confirm", &me, &format!("migration={migration_id}"));
+    state.audit(
+        "migration_confirm",
+        &me,
+        &format!("migration={migration_id} cursor={got}"),
+    );
     let row = load(state, mig_id)?;
-    Ok(reply(state, &row, "新终端已确认下载；待提交后开通其上传能力"))
+    Ok(reply(state, &row, "新终端已确认收全；可提交"))
 }
 
-/// 第六步 提交：**改 `owner_id` / `terminal_id` 并关单**——这是唯一的提交点。
+/// 第 6 步 提交：**改 `owner_id` / `terminal_id` 并关单**——唯一的提交点。
 ///
-/// 前面五步都不动归属，任何一步失败都能退回「老拥有」；这里改完才放行新流程。
+/// 老拥有者与老终端记入封存档（数据不删），并转只读；保留期内由服务器判定复活。
 pub(crate) fn commit_migration(
     state: &AppState,
     session: &Arc<Session>,
@@ -474,8 +801,12 @@ pub(crate) fn commit_migration(
     }
     require_device(state, device_id, mig.to_terminal)?;
 
+    let scope = scope_of_resource(state, mig.resource_id)
+        .ok_or_else(|| anyhow!("资源未登记类型，无法同步读者名单"))?;
+    crate::api_resource::ensure_tables(state)?;
     let now = a11::util::datetime_i64();
     let server = flow_engine::server_id(state)?;
+    let sealed_until = now + SEAL_RETAIN_DAYS * DAY_MS;
     {
         let mut db = state.db.lock().unwrap();
         let tx = db.transaction()?;
@@ -484,14 +815,20 @@ pub(crate) fn commit_migration(
             params![mig.to_owner, mig.to_terminal, mig.resource_id],
         )?;
         tx.execute(
-            "UPDATE main.resource_migrations SET stage=?1, committed_at=?2, note=?3 WHERE id=?4",
+            "UPDATE main.resource_migrations \
+             SET stage=?1, committed_at=?2, sealed_owner=?3, sealed_terminal=?4, \
+                 sealed_until=?5, note=?6 WHERE id=?7",
             params![
                 STAGE_COMMITTED,
                 now,
-                "第六步 提交：资源使用者与修改终端已切换，放行流程",
+                mig.from_owner,
+                mig.from_terminal,
+                sealed_until,
+                "第六步 提交：归属与修改终端已切换，老拥有者封存只读",
                 mig_id
             ],
         )?;
+        sync_readers(&tx, &scope, mig.from_owner, mig.to_owner)?;
         tx.execute(
             "UPDATE main.flows SET state=?1, outcome=?2, closed_at=?3 WHERE id=?4",
             params![
@@ -513,7 +850,7 @@ pub(crate) fn commit_migration(
             server,
             mig.to_owner,
             "commit",
-            "已提交：资源归属与修改终端切换，放行新流程",
+            "已提交：归属与修改终端切换，老拥有者封存只读",
             now,
         )?;
         tx.commit()?;
@@ -531,10 +868,14 @@ pub(crate) fn commit_migration(
         ),
     );
     let row = load(state, mig_id)?;
-    Ok(reply(state, &row, "移交完成：资源已切到新终端，可正常写"))
+    Ok(reply(
+        state,
+        &row,
+        "移交完成：资源已切到新终端，老拥有者保留封存只读",
+    ))
 }
 
-/// 取消移交（发起人或服务器）：把 stage 置 9 并抛弃流程，**归属不变**。
+/// 取消移交（提出人、接收人或服务器）：归属不变，回到移交前状态。
 pub(crate) fn cancel_migration(
     state: &AppState,
     session: &Arc<Session>,
@@ -545,17 +886,17 @@ pub(crate) fn cancel_migration(
     let mig_id = raw_id(migration_id, "移交单 id")?;
     let mig = load(state, mig_id)?;
     if mig.stage == STAGE_COMMITTED {
-        return Err(anyhow!("移交已提交，不能取消"));
+        return Err(anyhow!("移交已提交，不能取消；如需退回请走复活授权"));
     }
-    if mig.stage == STAGE_CANCELLED {
-        return Ok(reply(state, &mig, "移交已取消"));
+    if matches!(mig.stage, STAGE_CANCELLED | STAGE_REJECTED | STAGE_REVIVED) {
+        return Ok(reply(state, &mig, "移交已结束"));
     }
     let me_raw = to_raw(&me)?;
-    if me_raw != mig.from_owner && me_raw != mig.to_owner {
-        return Err(anyhow!("只有移交双方可以取消"));
+    let server = flow_engine::server_id(state)?;
+    if me_raw != mig.from_owner && me_raw != mig.to_owner && me_raw != server {
+        return Err(anyhow!("只有移交双方或服务器可以取消"));
     }
     let now = a11::util::datetime_i64();
-    let server = flow_engine::server_id(state)?;
     {
         let mut db = state.db.lock().unwrap();
         let tx = db.transaction()?;
@@ -575,9 +916,259 @@ pub(crate) fn cancel_migration(
         push_step(&tx, mig_id, server, server, "cancel", reason, now)?;
         tx.commit()?;
     }
-    state.audit("migration_cancel", &me, &format!("migration={migration_id} {reason}"));
+    state.audit(
+        "migration_cancel",
+        &me,
+        &format!("migration={migration_id} {reason}"),
+    );
     let row = load(state, mig_id)?;
     Ok(reply(state, &row, "已取消，资源归属未变"))
+}
+
+/// 复活授权：把封存中的资源还给老拥有者（**服务器判定**，盘古通道申请）。
+///
+/// 通过条件（全部满足）：① 最近一次移交已提交；② 仍在保留期 `sealed_until` 内；
+/// ③ 当前拥有者名下已无可用终端（已确认终端超过 `REVIVE_OFFLINE_DAYS` 天无 hello，
+/// 或根本没有已确认终端）。判定不通过一律拒绝，不做「谁申请就还给谁」。
+pub(crate) fn revive_migration(
+    state: &AppState,
+    session: &Arc<Session>,
+    resource_id: &str,
+    reason: &str,
+) -> Result<Vec<ServerMsg>> {
+    crate::api_dispatch::require_pangu_channel(state, session)?;
+    let res_raw = raw_id(resource_id, "资源 id")?;
+    let (cur_owner, old_owner, old_term, old_id, until): (i64, i64, i64, i64, i64) = {
+        let db = state.db.lock().unwrap();
+        let owner: i64 = db
+            .query_row(
+                "SELECT owner_id FROM main.resources WHERE id=?1",
+                params![res_raw],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| anyhow!("资源不存在：{resource_id}"))?;
+        let m = db
+            .query_row(
+                "SELECT id, sealed_owner, sealed_terminal, sealed_until \
+                 FROM main.resource_migrations \
+                 WHERE resource_id=?1 AND stage=?2 ORDER BY committed_at DESC LIMIT 1",
+                params![res_raw, STAGE_COMMITTED],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| anyhow!("该资源没有可复活的封存记录"))?;
+        (owner, m.1, m.2, m.0, m.3)
+    };
+
+    let now = a11::util::datetime_i64();
+    if until == 0 || until < now {
+        return Err(anyhow!(
+            "封存保留期已过（{}），不再受理复活授权",
+            if until == 0 {
+                "无".to_string()
+            } else {
+                until.to_string()
+            }
+        ));
+    }
+    if old_owner == cur_owner {
+        return Err(anyhow!("资源已在老拥有者名下，无需复活"));
+    }
+    // 判定：当前拥有者是否还有可用终端（最近 hello 在阈值内）。
+    let alive: i64 = {
+        let db = state.db.lock().unwrap();
+        db.query_row(
+            "SELECT COUNT(*) FROM main.terminals \
+             WHERE owner=?1 AND length(machine_guid)>0 AND (state & 1)=0 \
+               AND last_hello >= ?2",
+            params![cur_owner, now - REVIVE_OFFLINE_DAYS * DAY_MS],
+            |r| r.get(0),
+        )?
+    };
+    if alive > 0 {
+        return Err(anyhow!(
+            "当前拥有者仍有 {alive} 台在线终端，不满足复活条件（须连续 {} 天无在线）",
+            REVIVE_OFFLINE_DAYS
+        ));
+    }
+
+    let scope = scope_of_resource(state, res_raw)
+        .ok_or_else(|| anyhow!("资源未登记类型，无法同步读者名单"))?;
+    crate::api_resource::ensure_tables(state)?;
+    let server = flow_engine::server_id(state)?;
+    let why = if reason.trim().is_empty() {
+        "服务器判定：新拥有者已无可用终端".to_string()
+    } else {
+        format!("服务器判定复活：{reason}")
+    };
+    {
+        let mut db = state.db.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute(
+            "UPDATE main.resources SET owner_id=?1, terminal_id=?2 WHERE id=?3",
+            params![old_owner, old_term, res_raw],
+        )?;
+        // 复活也是一次归属变更：读者名单同样跟着走（原拥有者转封存只读）。
+        sync_readers(&tx, &scope, cur_owner, old_owner)?;
+        tx.execute(
+            "UPDATE main.resource_migrations \
+             SET stage=?1, revived_at=?2, revive_count=revive_count+1, note=?3 WHERE id=?4",
+            params![STAGE_REVIVED, now, &why, old_id],
+        )?;
+        tx.commit()?;
+    }
+    // 记一条复活流程时间轴（发起者=服务器，办结即关单）。
+    let flow_id = flow_engine::open_flow(
+        state,
+        &FlowSpec {
+            type_code: TYPE_RESOURCE_REVIVE.to_string(),
+            type_name: "资源复活".to_string(),
+            initiator: server,
+            holder: server,
+            resource_id: res_raw,
+            correlation_id: res_raw,
+            payload: serde_json::json!({
+                "migration": to_wire(old_id),
+                "owner": to_wire(old_owner),
+                "terminal": to_wire(old_term),
+            })
+            .to_string(),
+            action: "revive".to_string(),
+            note: why.clone(),
+        },
+    )?;
+    flow_engine::close_flow(
+        state,
+        flow_id,
+        flow_engine::FLOW_CLOSED,
+        &format!(
+            "复活完成：{} → {}（终端 {}）",
+            to_wire(cur_owner),
+            to_wire(old_owner),
+            to_wire(old_term)
+        ),
+        server,
+        old_owner,
+        "done",
+        "权限已交还老拥有者，可正常写",
+    )?;
+    state.audit(
+        "migration_revive",
+        &session.current_uid()?,
+        &format!(
+            "resource={resource_id} migration={} {cur_owner}→{old_owner}",
+            to_wire(old_id)
+        ),
+    );
+    let row = load(state, old_id)?;
+    Ok(reply(state, &row, "复活授权已生效：资源已交还老拥有者"))
+}
+
+/// 列出与我相关的移交单：我提出的 / 我被指定接收的；盘古通道看全量。
+pub(crate) fn list_migrations(
+    state: &AppState,
+    session: &Arc<Session>,
+) -> Result<Vec<ServerMsg>> {
+    let me = to_raw(&session.current_uid()?)?;
+    let pangu = me == a11::db::PANGU_ID && session.current_device().is_none();
+    let rows: Vec<(
+        i64,
+        i64,
+        String,
+        String,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+    )> = {
+        let db = state.db.lock().unwrap();
+        let mut stmt = db.prepare(
+            "SELECT m.id, m.resource_id, COALESCE(r.name,''), COALESCE(t.code,''), \
+                    m.from_owner, m.to_owner, m.from_terminal, m.to_terminal, m.stage, \
+                    m.sealed_until, COALESCE(m.committed_at, m.created_at) \
+             FROM main.resource_migrations m \
+             LEFT JOIN main.resources r ON r.id=m.resource_id \
+             LEFT JOIN main.resource_types t ON t.id=r.kind_id \
+             WHERE ?1=1 OR m.from_owner=?2 OR m.to_owner=?2 \
+             ORDER BY m.id DESC LIMIT 50",
+        )?;
+        stmt.query_map(params![if pangu { 1i64 } else { 0i64 }, me], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let names: std::collections::HashMap<i64, String> = {
+        let db = state.db.lock().unwrap();
+        let mut stmt = db.prepare("SELECT id,name FROM main.users")?;
+        let it = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        it.collect::<std::result::Result<std::collections::HashMap<_, _>, _>>()?
+    };
+    let name_of = |id: i64| {
+        names
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| to_wire(id))
+    };
+    let items = rows
+        .into_iter()
+        .map(
+            |(id, res, rname, kind, from_owner, to_owner, ft, tt, stage, until, updated)| {
+                let my_role = if pangu {
+                    "pangu"
+                } else if me == from_owner {
+                    "from"
+                } else if me == to_owner {
+                    "to"
+                } else {
+                    "other"
+                };
+                a11::model::MigrationView {
+                    migration_id: to_wire(id),
+                    resource_id: to_wire(res),
+                    resource_name: rname,
+                    resource_kind: kind,
+                    from_owner: to_wire(from_owner),
+                    from_name: name_of(from_owner),
+                    to_owner: to_wire(to_owner),
+                    to_name: name_of(to_owner),
+                    from_terminal: to_wire(ft),
+                    to_terminal: to_wire(tt),
+                    stage: stage_text(stage).to_string(),
+                    sealed_until: if until == 0 {
+                        String::new()
+                    } else {
+                        until.to_string()
+                    },
+                    my_role: my_role.to_string(),
+                    updated_at: updated.to_string(),
+                }
+            },
+        )
+        .collect();
+    Ok(vec![ServerMsg::Migrations { items }])
 }
 
 #[cfg(test)]
@@ -588,13 +1179,17 @@ mod tests {
     #[test]
     fn stages_are_distinct() {
         let all = [
+            STAGE_PROPOSED,
             STAGE_FROZEN,
             STAGE_DRAINED,
             STAGE_SEALED,
             STAGE_SNAPSHOT,
             STAGE_CONFIRMED,
             STAGE_COMMITTED,
+            STAGE_REJECTED,
+            STAGE_EXPIRED,
             STAGE_CANCELLED,
+            STAGE_REVIVED,
         ];
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
@@ -629,12 +1224,45 @@ mod tests {
         (AppState::new(conn, ids, cfg, None), dir)
     }
 
+    fn add_user(state: &AppState, id: i64, name: &str) {
+        let db = state.db.lock().unwrap();
+        db.execute(
+            "INSERT OR IGNORE INTO main.users (id,password,name) VALUES (?1,'x',?2)",
+            params![id, name],
+        )
+        .unwrap();
+    }
+
     /// 造一台已登记终端（machine_guid 非空，owner 指定）。
     fn add_terminal(state: &AppState, id: i64, guid: &str, owner: i64) {
         let db = state.db.lock().unwrap();
         db.execute(
             "INSERT INTO main.terminals (id,machine_guid,owner,state) VALUES (?1,?2,?3,0)",
             params![id, a11::util::guid_text_to_blob(guid), owner],
+        )
+        .unwrap();
+    }
+
+    fn add_resource(state: &AppState, id: i64, kind_code: &str) {
+        let db = state.db.lock().unwrap();
+        db.execute(
+            "INSERT OR IGNORE INTO main.resource_types (id,name,code,storage_mode) \
+             VALUES (900,?1,?2,1)",
+            params![kind_code, kind_code],
+        )
+        .unwrap();
+        let kind: i64 = db
+            .query_row(
+                "SELECT id FROM main.resource_types WHERE code=?1",
+                params![kind_code],
+                |r| r.get(0),
+            )
+            .unwrap();
+        db.execute(
+            "INSERT INTO main.resources \
+             (id,name,kind_id,ref_id,owner_id,terminal_id,state,created_at) \
+             VALUES (?1,'测试资源',?2,0,0,0,1,0)",
+            params![id, kind],
         )
         .unwrap();
     }
@@ -657,58 +1285,65 @@ mod tests {
         }
     }
 
-    /// 六步走完：资源归属与修改终端在「提交」那一步才切换。
-    #[test]
-    fn six_steps_move_terminal_and_owner() {
-        let (st, dir) = slim_state("six_steps");
-        add_terminal(&st, 1001, "11111111-1111-1111-1111-111111111111", 0);
-        add_terminal(&st, 1002, "22222222-2222-2222-2222-222222222222", 0);
-        {
-            let db = st.db.lock().unwrap();
-            db.execute(
-                "INSERT INTO main.resources \
-                 (id,name,kind_id,ref_id,owner_id,terminal_id,state,created_at) \
-                 VALUES (2001,'测试资源',1,0,0,0,1,0)",
-                [],
-            )
-            .unwrap();
-        }
-        let s = session_of(&st, "0");
-
-        // 第 1 步 冻结
-        let out = begin_migration(
-            &st,
-            &s,
-            &to_wire(2001),
-            &to_wire(1002),
-            "",
-            "11111111-1111-1111-1111-111111111111",
-        )
-        .unwrap();
-        let ServerMsg::MigrationState { migration_id, stage, .. } = &out[0] else {
+    fn mig_id_of(out: &[ServerMsg]) -> i64 {
+        let ServerMsg::MigrationState { migration_id, .. } = &out[0] else {
             panic!("回执类型错误");
         };
-        assert_eq!(stage, "frozen");
-        let mig = block_id_from_wire(migration_id).unwrap();
-        assert!(active_migration(&st, 2001).unwrap().is_some(), "冻结后应有进行中移交");
-        // 冻结期间该资源的新流程必须被拒
-        assert!(
-            ensure_resource_sendable(&st, 2001).is_err(),
-            "冻结期间不得再开新流程"
-        );
+        block_id_from_wire(migration_id).unwrap()
+    }
 
-        // 第 2~4 步 排空 + 封存 + 快照
-        let out = seal_migration(&st, &s, migration_id, "11111111-1111-1111-1111-111111111111", &block("205")).unwrap();
+    /// 双边全流程：提出（不冻结）→ 受理（冻结）→ 封存 → 收全才可提交 →
+    /// 提交后归属/读者切换、老拥有者封存只读且保留期内可复活。
+    #[test]
+    fn bilateral_six_steps() {
+        let (st, dir) = slim_state("bilateral");
+        add_user(&st, 500, "IT管理员");
+        add_terminal(&st, 1001, "11111111-1111-1111-1111-111111111111", 0);
+        add_terminal(&st, 1002, "22222222-2222-2222-2222-222222222222", 500);
+        add_resource(&st, 2001, "res_it");
+        let pangu = session_of(&st, "0");
+
+        // 提出：盘古通道无设备；资源不动、不冻结
+        let out = propose_migration(&st, &pangu, &to_wire(2001), "500", "", "", "").unwrap();
+        let mig = mig_id_of(&out);
+        let ServerMsg::MigrationState { stage, .. } = &out[0] else {
+            panic!()
+        };
+        assert_eq!(stage, "proposed");
+        assert!(ensure_resource_sendable(&st, 2001).is_ok(), "提出阶段不得冻结");
+        assert!(freezing_migration(&st, 2001).unwrap().is_none());
+
+        // 接收人受理：冻结开始
+        let receiver = session_of(&st, "500");
+        let guid = "22222222-2222-2222-2222-222222222222";
+        let out = accept_migration(&st, &receiver, &to_wire(mig), guid).unwrap();
+        let ServerMsg::MigrationState { stage, .. } = &out[0] else {
+            panic!()
+        };
+        assert_eq!(stage, "frozen");
+        assert!(ensure_resource_sendable(&st, 2001).is_err(), "受理后必须冻结新流程");
+        assert!(freezing_migration(&st, 2001).unwrap().is_some());
+
+        // 老终端封存 → 快照
+        let out = seal_migration(
+            &st,
+            &pangu,
+            &to_wire(mig),
+            "11111111-1111-1111-1111-111111111111",
+            &block("205"),
+        )
+        .unwrap();
         let ServerMsg::MigrationState { stage, .. } = &out[0] else {
             panic!()
         };
         assert_eq!(stage, "snapshot");
-        // 封存必须来自老终端
-        assert!(load(&st, mig).is_ok());
 
-        // 第 5 步 确认：必须来自新终端
-        assert!(confirm_migration(&st, &s, migration_id, "11111111-1111-1111-1111-111111111111").is_err());
-        let out = confirm_migration(&st, &s, migration_id, "22222222-2222-2222-2222-222222222222").unwrap();
+        // 收不全不许确认
+        let err = confirm_migration(&st, &receiver, &to_wire(mig), guid, "200").unwrap_err();
+        assert!(format!("{err:#}").contains("未收全"), "{err:#}");
+        assert!(confirm_migration(&st, &receiver, &to_wire(mig), guid, "").is_err());
+
+        let out = confirm_migration(&st, &receiver, &to_wire(mig), guid, "205").unwrap();
         let ServerMsg::MigrationState { stage, .. } = &out[0] else {
             panic!()
         };
@@ -717,61 +1352,169 @@ mod tests {
         // 提交前归属未变
         {
             let db = st.db.lock().unwrap();
-            let (o, t): (i64, i64) = db
-                .query_row("SELECT owner_id,terminal_id FROM main.resources WHERE id=2001", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
+            let o: i64 = db
+                .query_row("SELECT owner_id FROM main.resources WHERE id=2001", [], |r| {
+                    r.get(0)
                 })
                 .unwrap();
-            assert_eq!(o, 0);
-            assert_eq!(t, 0, "提交前不得改归属");
+            assert_eq!(o, 0, "提交前不得改归属");
         }
 
-        // 第 6 步 提交
-        let out = commit_migration(&st, &s, migration_id, "22222222-2222-2222-2222-222222222222").unwrap();
-        let ServerMsg::MigrationState { stage, .. } = &out[0] else {
+        let out = commit_migration(&st, &receiver, &to_wire(mig), guid).unwrap();
+        let ServerMsg::MigrationState {
+            stage,
+            sealed_until,
+            ..
+        } = &out[0]
+        else {
             panic!()
         };
         assert_eq!(stage, "committed");
+        assert!(!sealed_until.is_empty(), "提交后应有封存保留期");
         {
             let db = st.db.lock().unwrap();
             let (o, t): (i64, i64) = db
-                .query_row("SELECT owner_id,terminal_id FROM main.resources WHERE id=2001", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })
+                .query_row(
+                    "SELECT owner_id,terminal_id FROM main.resources WHERE id=2001",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
                 .unwrap();
-            assert_eq!(t, 1002, "提交后修改终端应切到新终端");
-            assert_eq!(o, 0);
-            let fstate: i64 =
-                db.query_row("SELECT state FROM main.flows WHERE id=?1", params![mig], |r| r.get(0)).unwrap();
-            assert_eq!(fstate, flow_engine::FLOW_CLOSED, "流程应办结");
+            assert_eq!(o, 500);
+            assert_eq!(t, 1002);
+            // 读者名单：own 跟到新拥有者，老拥有者转只读（封存不销毁）
+            let own: i64 = db
+                .query_row(
+                    "SELECT principal_id FROM res.block_readers WHERE scope='it' AND role=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(own, 500);
+            let read: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM res.block_readers \
+                     WHERE scope='it' AND principal_id=0 AND role=2",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(read, 1);
         }
         assert!(ensure_resource_sendable(&st, 2001).is_ok(), "完成后放行");
+
+        // 新拥有者终端仍在线 → 不满足复活
+        {
+            let db = st.db.lock().unwrap();
+            db.execute(
+                "UPDATE main.terminals SET last_hello=?1 WHERE id=1002",
+                params![a11::util::datetime_i64()],
+            )
+            .unwrap();
+        }
+        let err = revive_migration(&st, &pangu, &to_wire(2001), "测试").unwrap_err();
+        assert!(format!("{err:#}").contains("不满足复活条件"), "{err:#}");
+
+        // 失联超过阈值 → 服务器判定复活，归属回到老拥有者
+        {
+            let db = st.db.lock().unwrap();
+            db.execute("UPDATE main.terminals SET last_hello=?1 WHERE id=1002", params![0])
+                .unwrap();
+        }
+        let out = revive_migration(&st, &pangu, &to_wire(2001), "设备损毁").unwrap();
+        let ServerMsg::MigrationState { stage, .. } = &out[0] else {
+            panic!()
+        };
+        assert_eq!(stage, "revived");
+        {
+            let db = st.db.lock().unwrap();
+            let o: i64 = db
+                .query_row("SELECT owner_id FROM main.resources WHERE id=2001", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(o, 0, "复活后应回到老拥有者");
+            let revive_count: i64 = db
+                .query_row(
+                    "SELECT revive_count FROM main.resource_migrations WHERE id=?1",
+                    params![mig],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(revive_count, 1);
+        }
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 越权：非当前修改终端不能发起，非新终端不能确认。
+    /// 拒收：资源一点不动，单子作废。
     #[test]
-    fn begin_requires_current_terminal() {
-        let (st, dir) = slim_state("begin_guard");
+    fn reject_leaves_resource_untouched() {
+        let (st, dir) = slim_state("reject");
+        add_user(&st, 500, "IT管理员");
         add_terminal(&st, 1001, "11111111-1111-1111-1111-111111111111", 0);
-        add_terminal(&st, 1002, "22222222-2222-2222-2222-222222222222", 0);
-        add_terminal(&st, 1003, "33333333-3333-3333-3333-333333333333", 0);
+        add_terminal(&st, 1002, "22222222-2222-2222-2222-222222222222", 500);
+        add_resource(&st, 2002, "res_hr");
+        let pangu = session_of(&st, "0");
+        let out =
+            propose_migration(&st, &pangu, &to_wire(2002), "500", "", "", "不需要").unwrap();
+        let mig = mig_id_of(&out);
+        let receiver = session_of(&st, "500");
+        let out = reject_migration(&st, &receiver, &to_wire(mig), "人员未到位").unwrap();
+        let ServerMsg::MigrationState { stage, .. } = &out[0] else {
+            panic!()
+        };
+        assert_eq!(stage, "rejected");
         {
             let db = st.db.lock().unwrap();
-            db.execute(
-                "INSERT INTO main.resources \
-                 (id,name,kind_id,ref_id,owner_id,terminal_id,state,created_at) \
-                 VALUES (2001,'测试资源',1,0,0,0,1,0)",
-                [],
-            )
-            .unwrap();
+            let o: i64 = db
+                .query_row("SELECT owner_id FROM main.resources WHERE id=2002", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(o, 0, "拒收后归属不得变化");
+            let fstate: i64 = db
+                .query_row(
+                    "SELECT state FROM main.flows WHERE id=?1",
+                    params![mig],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(fstate, flow_engine::FLOW_ABANDONED);
         }
-        let s = session_of(&st, "0");
-        // 1001 是 owner 名下 id 最小的真实终端 → 它是修改终端；1003 不是
-        let err = begin_migration(&st, &s, &to_wire(2001), &to_wire(1002), "", "33333333-3333-3333-3333-333333333333")
+        // 拒收后可以有新单
+        assert!(propose_migration(&st, &pangu, &to_wire(2002), "500", "", "", "").is_ok());
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 提出前的守卫：非拥有者发不了；占位号与无确认终端的人不能当接收人。
+    #[test]
+    fn propose_guards() {
+        let (st, dir) = slim_state("guards");
+        add_user(&st, 500, "IT管理员");
+        add_user(&st, 501, "无设备的人");
+        add_terminal(&st, 1001, "11111111-1111-1111-1111-111111111111", 0);
+        add_terminal(&st, 1002, "22222222-2222-2222-2222-222222222222", 500);
+        add_resource(&st, 2003, "res_it");
+
+        let not_owner = session_of(&st, "500");
+        let err = propose_migration(&st, &not_owner, &to_wire(2003), "500", "", "", "")
             .unwrap_err();
-        assert!(format!("{err:#}").contains("设备不符"), "非修改终端发起应被拒：{err:#}");
+        assert!(format!("{err:#}").contains("只有资源拥有者"), "{err:#}");
+
+        let pangu = session_of(&st, "0");
+        for bad in ["0", "1"] {
+            let err = propose_migration(&st, &pangu, &to_wire(2003), bad, "", "", "")
+                .unwrap_err();
+            assert!(format!("{err:#}").contains("占位"), "{err:#}");
+        }
+        let err = propose_migration(&st, &pangu, &to_wire(2003), "501", "", "", "")
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("还没有经 IT 确认的终端"),
+            "{err:#}"
+        );
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
     }

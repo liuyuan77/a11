@@ -484,6 +484,7 @@ fn scope_name(scope: &str) -> &'static str {
 /// 首次登记时的 owner 取旧 `block_readers` 的 own 行（老库可能已移交），
 /// 没有则 0 号（PANGU，万物起源）。
 pub(crate) fn scope_resource_id(state: &AppState, scope: &str) -> Result<i64> {
+    ensure_tables(state)?;
     let name = scope_name(scope);
     let code = format!("res_{scope}");
     // 先联表判存在：命中即返回。资源已在库时连类型行都不必再查，
@@ -509,7 +510,11 @@ pub(crate) fn scope_resource_id(state: &AppState, scope: &str) -> Result<i64> {
         name,
         crate::flow_engine::STORAGE_INCREMENTAL,
     )?;
-    let owner: i64 = {
+    // 身份库是**派生副本**，恒归服务器（无设备、客户端只读）；两个源库
+    // （hr/it）的 owner 取已有 own 行（老库可能已移交），缺省归盘古。
+    let owner: i64 = if scope == SCOPE_IDENTITY {
+        crate::flow_engine::server_id(state)?
+    } else {
         let db = state.db.lock().unwrap();
         db.query_row(
             "SELECT principal_id FROM res.block_readers WHERE scope=?1 AND role=?2",
@@ -524,6 +529,12 @@ pub(crate) fn scope_resource_id(state: &AppState, scope: &str) -> Result<i64> {
     };
     crate::flow_engine::ensure_resource(state, fresh, kind, 0, 0, owner, name)?;
     let db = state.db.lock().unwrap();
+    // own 行与资源归属保持一致（身份库恒为服务器，避免兜底成占位号）。
+    db.execute(
+        "INSERT OR REPLACE INTO res.block_readers (scope,resource_id,principal_id,role) \
+         VALUES (?1,0,?2,?3)",
+        params![scope, owner, ROLE_OWN],
+    )?;
     db.query_row(
         "SELECT id FROM main.resources WHERE kind_id=?1 AND ref_id=0 LIMIT 1",
         params![kind],
@@ -567,6 +578,21 @@ pub(crate) fn ensure_scope_resources(state: &AppState) -> Result<()> {
     }
     for scope in [SCOPE_HR, SCOPE_IT, SCOPE_IDENTITY] {
         scope_resource_id(state, scope)?;
+    }
+    // 身份库是派生副本、恒归服务器：own 行必须唯一指向服务器，清掉建库时
+    // 为三类 scope 统一播下的 0 号 own 行（否则读清单会拿到两个 own）。
+    if let Ok(server) = crate::flow_engine::server_id(state) {
+        let db = state.db.lock().unwrap();
+        db.execute(
+            "INSERT OR REPLACE INTO res.block_readers (scope,resource_id,principal_id,role) \
+             VALUES (?1,0,?2,?3)",
+            params![SCOPE_IDENTITY, server, ROLE_OWN],
+        )?;
+        db.execute(
+            "DELETE FROM res.block_readers \
+             WHERE scope=?1 AND role=?2 AND principal_id<>?3",
+            params![SCOPE_IDENTITY, ROLE_OWN, server],
+        )?;
     }
     *state.scope_ready.lock().unwrap() = true;
     Ok(())

@@ -400,16 +400,27 @@ pub const RESOURCE_MODEL_SCHEMA: &str = "
              from_owner INTEGER NOT NULL,        -- 移交前的拥有者
              to_owner INTEGER NOT NULL,          -- 移交后的拥有者
              from_terminal INTEGER NOT NULL DEFAULT 0, -- 移交前的修改终端
-             to_terminal INTEGER NOT NULL DEFAULT 0,   -- 移交后的修改终端
-             stage INTEGER NOT NULL,             -- 1冻结 2排空 3封存 4快照 5确认 6提交完成 9取消
+             to_terminal INTEGER NOT NULL DEFAULT 0,   -- 移交后的修改终端（受理时才定）
+             -- 0待接收 1冻结 2排空 3封存 4快照 5确认 6提交完成
+             -- 7被拒收 8超时未受理 9取消 10复活
+             stage INTEGER NOT NULL,
              last_delta_end TEXT NOT NULL DEFAULT '',  -- 封存时最后一包的 end
              snapshot_end TEXT NOT NULL DEFAULT '',    -- 全量快照包的 end
+             proposed_at INTEGER NOT NULL DEFAULT 0,   -- 提出移交（棒交给接收人）
+             accepted_at INTEGER,                      -- 接收人受理（转移条件成立）
+             rejected_at INTEGER,
              frozen_at INTEGER NOT NULL DEFAULT 0,
              drained_at INTEGER,
              sealed_at INTEGER,
              snapshot_at INTEGER,
              confirmed_at INTEGER,
              committed_at INTEGER,
+             -- 封存不销毁：老拥有者与老终端留档，必要时由服务器判定复活
+             sealed_owner INTEGER NOT NULL DEFAULT 0,
+             sealed_terminal INTEGER NOT NULL DEFAULT 0,
+             sealed_until INTEGER NOT NULL DEFAULT 0, -- 保留期截止（到期不再受理复活）
+             revived_at INTEGER,
+             revive_count INTEGER NOT NULL DEFAULT 0,
              note TEXT NOT NULL DEFAULT '',
              created_at INTEGER NOT NULL
          );

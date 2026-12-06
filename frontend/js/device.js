@@ -96,6 +96,7 @@ async function openDevicePanel() {
       : '未授权') +
     '</b>';
   body.appendChild(info);
+  renderMigrationSection(body);
 
   if (role === 'pending') {
     const tip = document.createElement('div');
@@ -206,4 +207,118 @@ async function openDevicePanel() {
     list.appendChild(row);
   });
   body.appendChild(list);
+}
+
+/* ============================================================
+   资源移交 — 接收人在这里确认接收 / 拒收
+   ------------------------------------------------------------
+   盘古选中你之后只是「把棒交给你」，资源一点不动；
+   你确认接收，转移条件才成立、才开始冻结与搬数据（用户 2026-12-07 定调）。
+   ============================================================ */
+const MIGRATION_STAGE_TEXT = {
+  proposed: '待你确认接收',
+  frozen: '已受理（冻结中）',
+  snapshot: '快照已就位，等待收全确认',
+  confirmed: '已收全，待提交',
+  committed: '已完成',
+  rejected: '已拒收',
+  expired: '超时未受理',
+  cancelled: '已取消',
+  revived: '已复活回老拥有者'
+};
+
+function myDeviceId() {
+  if (typeof S !== 'undefined' && S.device && S.device.device_id) return S.device.device_id;
+  return (typeof window !== 'undefined' && window.__A11_DEVICE_ID__) || '';
+}
+
+async function renderMigrationSection(body) {
+  let d;
+  try {
+    d = await invoke('list_migrations', {});
+  } catch (_) {
+    return; // 读不到不影响设备面板其它内容
+  }
+  const items = (d && d.items) || [];
+  if (!items.length) return;
+
+  const sec = document.createElement('div');
+  sec.style.cssText = 'display:flex;flex-direction:column;gap:8px;margin-top:8px;';
+  const head = document.createElement('div');
+  head.textContent = '资源移交（' + items.length + '）';
+  head.style.cssText = 'font-size:13px;font-weight:700;';
+  sec.appendChild(head);
+
+  items.forEach(it => {
+    const row = document.createElement('div');
+    row.style.cssText =
+      'border:1px solid var(--line,#e5e5e5);border-radius:10px;padding:8px 10px;' +
+      'font-size:13px;display:flex;flex-direction:column;gap:6px;';
+    const line = document.createElement('div');
+    line.innerHTML =
+      '<b>' + esc(it.resource_name || it.resource_kind || it.resource_id) + '</b> ｜ ' +
+      esc(it.from_name) + ' → ' + esc(it.to_name) + ' ｜ ' +
+      esc(MIGRATION_STAGE_TEXT[it.stage] || it.stage);
+    row.appendChild(line);
+
+    if (it.sealed_until) {
+      const s = document.createElement('div');
+      const t = Number(it.sealed_until);
+      s.textContent = '老拥有者封存保留至 ' + (t ? new Date(t).toLocaleString() : '—') +
+        '（期内无可用终端可由服务器判定复活）';
+      s.style.cssText = 'font-size:12px;opacity:.65;';
+      row.appendChild(s);
+    }
+
+    if (it.stage === 'proposed') {
+      if (it.my_role === 'to') {
+        const btns = document.createElement('div');
+        btns.style.cssText = 'display:flex;gap:8px;';
+        const ok = document.createElement('button');
+        ok.textContent = '确认接收';
+        ok.style.cssText =
+          'padding:6px 14px;border-radius:8px;border:0;background:var(--accent,#2563eb);' +
+          'color:#fff;cursor:pointer;font-weight:600;font-size:13px;';
+        ok.onclick = async () => {
+          ok.disabled = true;
+          try {
+            await invoke('accept_migration', {
+              migrationId: it.migration_id,
+              deviceId: myDeviceId()
+            });
+            toast('已确认接收：资源开始冻结并搬迁', 'ok');
+            openDevicePanel();
+          } catch (e) {
+            ok.disabled = false;
+            toast(e, 'err');
+          }
+        };
+        const no = document.createElement('button');
+        no.textContent = '拒收';
+        no.style.cssText =
+          'padding:6px 14px;border-radius:8px;border:1px solid #c0392b;' +
+          'background:transparent;color:#c0392b;cursor:pointer;font-size:13px;';
+        no.onclick = async () => {
+          no.disabled = true;
+          try {
+            await invoke('reject_migration', { migrationId: it.migration_id, reason: '' });
+            toast('已拒收：资源归属不变', 'ok');
+            openDevicePanel();
+          } catch (e) {
+            no.disabled = false;
+            toast(e, 'err');
+          }
+        };
+        btns.append(ok, no);
+        row.appendChild(btns);
+      } else {
+        const wait = document.createElement('div');
+        wait.textContent = '已提出，等 ' + (it.to_name || it.to_owner) + ' 确认接收';
+        wait.style.cssText = 'font-size:12px;opacity:.65;';
+        row.appendChild(wait);
+      }
+    }
+    sec.appendChild(row);
+  });
+  body.appendChild(sec);
 }

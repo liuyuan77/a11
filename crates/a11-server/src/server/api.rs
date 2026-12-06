@@ -96,20 +96,30 @@ pub(crate) fn handle_msg(
             limit,
         } => api_chat::list_flows(state, &correlation_id, limit),
 
-        // 资源移交（六步协议：冻结 → 排空 → 封存 → 快照 → 确认 → 提交）
-        ClientMsg::BeginMigration {
+        // 资源移交（双边：提出 → 受理 → 排空/封存/快照 → 确认收全 → 提交；可拒收/复活）
+        ClientMsg::ProposeMigration {
             resource_id,
-            to_terminal,
             to_owner,
+            to_terminal,
             device_id,
-        } => api_migration::begin_migration(
+            note,
+        } => api_migration::propose_migration(
             state,
             session,
             &resource_id,
-            &to_terminal,
             &to_owner,
+            &to_terminal,
             &device_id,
+            &note,
         ),
+        ClientMsg::AcceptMigration {
+            migration_id,
+            device_id,
+        } => api_migration::accept_migration(state, session, &migration_id, &device_id),
+        ClientMsg::RejectMigration {
+            migration_id,
+            reason,
+        } => api_migration::reject_migration(state, session, &migration_id, &reason),
         ClientMsg::SealMigration {
             migration_id,
             device_id,
@@ -118,7 +128,8 @@ pub(crate) fn handle_msg(
         ClientMsg::ConfirmMigration {
             migration_id,
             device_id,
-        } => api_migration::confirm_migration(state, session, &migration_id, &device_id),
+            cursor,
+        } => api_migration::confirm_migration(state, session, &migration_id, &device_id, &cursor),
         ClientMsg::CommitMigration {
             migration_id,
             device_id,
@@ -127,6 +138,11 @@ pub(crate) fn handle_msg(
             migration_id,
             reason,
         } => api_migration::cancel_migration(state, session, &migration_id, &reason),
+        ClientMsg::ReviveMigration {
+            resource_id,
+            reason,
+        } => api_migration::revive_migration(state, session, &resource_id, &reason),
+        ClientMsg::ListMigrations {} => api_migration::list_migrations(state, session),
 
         // 人事增量链（拥有者上传 / 读者拉取；服务器只暂存、不合并）
         ClientMsg::PushHrBlock { device_id, block } => {
@@ -220,11 +236,14 @@ fn needs_write(msg: &ClientMsg) -> bool {
             | ClientMsg::MdWrite { .. }
             | ClientMsg::MdDelete { .. }
             | ClientMsg::CreateUser { .. }
-            | ClientMsg::BeginMigration { .. }
+            | ClientMsg::ProposeMigration { .. }
+            | ClientMsg::AcceptMigration { .. }
+            | ClientMsg::RejectMigration { .. }
             | ClientMsg::SealMigration { .. }
             | ClientMsg::ConfirmMigration { .. }
             | ClientMsg::CommitMigration { .. }
             | ClientMsg::CancelMigration { .. }
+            | ClientMsg::ReviveMigration { .. }
             | ClientMsg::PushHrBlock { .. }
             | ClientMsg::PushItBlock { .. }
             | ClientMsg::SubmitFlow { .. }
