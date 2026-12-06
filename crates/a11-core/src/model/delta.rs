@@ -167,12 +167,24 @@ pub enum ClientMsg {
     },
     /// IT 拥有者拉取发给自己的待确认流程（只缓存、不做合并）。
     PullFlows { since: String, limit: usize },
-    /// 拥有者在其设备完成三方合并后回写结果：服务器只把合并块写回 it 链并关单，
-    /// 不自己合并。`device_id` 须为拥有者设备（与 push_it_block 同一写权）。
+    /// 拥有者在其设备完成三方合并后回写结果：服务器把合并块写回 it 链、设备入库并关单。
+    /// `device_id` 须为拥有者设备（与 push_it_block 同一写权）。
+    /// `owner` 为确认时定下的设备拥有者（线上 id）；留空 = 沿用提交人（流程发起者）。
+    /// 这是「IT 确认时可改拥有者」的入口——不填即默认归提交人。
     ResolveFlow {
         flow_id: String,
         device_id: String,
         block: WireBlock,
+        #[serde(default)]
+        owner: String,
+    },
+    /// ===== 资源绑定（拥有人登录后把资源绑到当前修改终端）=====
+    /// 列出「我有 own 权限、尚未绑定修改终端」的资源，供登录后勾选。
+    ListUnboundResources {},
+    /// 把某个资源绑到当前设备（成为它的修改终端）。只能绑自己的资源、自己的设备。
+    BindResource {
+        resource_id: String,
+        device_id: String,
     },
     /// ===== 聊天撤回（第二轮流程：发起人 → 服务器持棒 → 判定 → 回起点）=====
     /// 撤回自己发的消息。服务器作为持有者按送达事实判定三种结局：
@@ -395,6 +407,13 @@ pub enum ServerMsg {
     },
     /// 流程已由拥有者合并回写、关单。
     FlowResolved { flow_id: String },
+    /// 待绑定资源列表（拥有人登录后勾选，绑到当前设备的「资源修改终端」）。
+    UnboundResources { resources: Vec<ResourceView> },
+    /// 资源绑定结果：resource_id 已绑到 device_id。
+    ResourceBound {
+        resource_id: String,
+        device_id: String,
+    },
     /// 资源移交单的当前状态（每一步都回执，前端据此显示进度）。
     MigrationState {
         migration_id: String,
@@ -427,6 +446,19 @@ pub struct FlowView {
 }
 
 pub use UserView as UserInfo;
+
+/// 待绑定资源视图：登录后勾选「哪些资源用这台设备改」。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResourceView {
+    /// 资源 id（十进制串，kind=Resource）
+    pub id: String,
+    /// 资源名（如 人事资源 / IT资源 / 某个流程实例）
+    pub name: String,
+    /// 类型代号（res_hr / res_it / res_identity / 流程类型 code）
+    pub kind: String,
+    /// 当前修改终端（0 = 尚未绑定）
+    pub terminal_id: String,
+}
 
 /// 一条流程流转记录（时间轴一步）。
 ///

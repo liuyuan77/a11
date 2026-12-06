@@ -71,6 +71,9 @@ pub(crate) fn terminal_hello(
 
 /// 把握手命中的设备锚点 upsert 到 IT 源库 `res.terminals`（完整 25 列中的锚点部分）。
 /// 资产参数（cpu_model/brand_model 等）不在此写——它们走 asset 流程 → IT 合并 → 块投影。
+///
+/// **只同步已入库的设备**（用户 2026-12-06 定调）：待确认设备只在身份库暂存，
+/// IT 确认后才由 `api_flow::resolve_flow` 调用 [`publish_terminal_to_it_source`] 落源库。
 fn sync_hello_to_it_source(
     state: &AppState,
     msg: &ClientMsg,
@@ -81,9 +84,11 @@ fn sync_hello_to_it_source(
     } = msg else { return Ok(()) };
     let mut ids: Vec<i64> = Vec::new();
     for m in out {
-        if let ServerMsg::TerminalAck { terminal_id, .. } = m {
-            if let Ok(raw) = terminal_id.parse::<i64>() {
-                ids.push(raw);
+        if let ServerMsg::TerminalAck { terminal_id, status, .. } = m {
+            if status == STATUS_CONFIRMED {
+                if let Ok(raw) = terminal_id.parse::<i64>() {
+                    ids.push(raw);
+                }
             }
         }
     }
@@ -95,34 +100,47 @@ fn sync_hello_to_it_source(
     let cpu_i = cpu_hex_to_i64(cpu);
     let db = state.db.lock().unwrap();
     for id in ids {
-        db.execute(
-            "INSERT INTO res.terminals (id,machine_guid,system_uuid,cpu) \
-             VALUES (?1,?2,?3,?4) \
-             ON CONFLICT(id) DO UPDATE SET machine_guid=excluded.machine_guid, \
-             system_uuid=excluded.system_uuid, cpu=excluded.cpu",
-            params![id, guid, uuid, cpu_i],
-        )?;
-        // macs/disks 从身份副本同步到 IT 源库（id 与行一一对应，保持同构）。
-        db.execute(
-            "DELETE FROM res.terminal_macs WHERE terminal_id=?1",
-            params![id],
-        )?;
-        db.execute(
-            "INSERT INTO res.terminal_macs (id,terminal_id,mac,net_type) \
-             SELECT id,terminal_id,mac,net_type FROM main.terminal_macs WHERE terminal_id=?1",
-            params![id],
-        )?;
-        db.execute(
-            "DELETE FROM res.terminal_disks WHERE terminal_id=?1",
-            params![id],
-        )?;
-        db.execute(
-            "INSERT INTO res.terminal_disks (id,terminal_id,serial,capacity,disk_type) \
-             SELECT id,terminal_id,serial,capacity,disk_type FROM main.terminal_disks \
-             WHERE terminal_id=?1",
-            params![id],
-        )?;
+        publish_terminal_to_it_source(&db, id, &guid, &uuid, cpu_i)?;
     }
+    Ok(())
+}
+
+/// 把一台**已入库**设备的锚点写进 IT 源库（id 与身份库行一一对应）。
+/// 确认入库时（`api_flow::resolve_flow`）与握手续报时共用，保证两处同构。
+pub(crate) fn publish_terminal_to_it_source(
+    db: &rusqlite::Connection,
+    id: i64,
+    guid: &[u8],
+    uuid: &[u8],
+    cpu_i: i64,
+) -> Result<()> {
+    db.execute(
+        "INSERT INTO res.terminals (id,machine_guid,system_uuid,cpu) \
+         VALUES (?1,?2,?3,?4) \
+         ON CONFLICT(id) DO UPDATE SET machine_guid=excluded.machine_guid, \
+         system_uuid=excluded.system_uuid, cpu=excluded.cpu",
+        params![id, guid, uuid, cpu_i],
+    )?;
+    // macs/disks 从身份副本同步到 IT 源库（id 与行一一对应，保持同构）。
+    db.execute(
+        "DELETE FROM res.terminal_macs WHERE terminal_id=?1",
+        params![id],
+    )?;
+    db.execute(
+        "INSERT INTO res.terminal_macs (id,terminal_id,mac,net_type) \
+         SELECT id,terminal_id,mac,net_type FROM main.terminal_macs WHERE terminal_id=?1",
+        params![id],
+    )?;
+    db.execute(
+        "DELETE FROM res.terminal_disks WHERE terminal_id=?1",
+        params![id],
+    )?;
+    db.execute(
+        "INSERT INTO res.terminal_disks (id,terminal_id,serial,capacity,disk_type) \
+         SELECT id,terminal_id,serial,capacity,disk_type FROM main.terminal_disks \
+         WHERE terminal_id=?1",
+        params![id],
+    )?;
     Ok(())
 }
 
@@ -384,39 +402,106 @@ fn terminal_hello_inner(
         }]);
     }
 
-    // ---------- 路径三：新设备 → 分配 id 登记（id 即信任根，可离线） ----------
-    let tid_raw = to_raw_id(&state.new_id(a11::model::IdKind::Terminal))?;
-    // 新设备登记：只写瘦身库 11 列（4 锚点 + 归属默认 + 状态审计）。
-    // 资产字段（含 cpu_model/brand_model/memory/gpu/os_version/os_install_time）
-    // 由 asset 流程块承载，待 IT 合并后投影进 res.it_assets，不在此写。
-    db.execute(
-        "INSERT INTO terminals (id, machine_guid, system_uuid, cpu, \
-         department, owner, owner_suffix, state, edit_mask, last_hello, audit) \
-         VALUES (?1,?2,?3,?4,0,0,'',?5,0,?6,?7)",
-        params![
-            tid_raw, guid_text_to_blob(&fp.machine_guid), guid_text_to_blob(&fp.system_uuid),
-            cpu_hex_to_i64(&fp.cpu),
-            0i64, at_i64,
-            serde_json::json!([{ "type": "new_terminal", "at": now_str, "reported": reported }]).to_string(),
-        ],
-    )?;
-    a11::db::replace_terminal_macs(&db, tid_raw, &mac_csv, || {
+    // ---------- 路径三：新设备 → 只进「待确认」暂存，不进设备台账 ----------
+    // 用户 2026-12-06 定调：**IT 不确认，设备不能入库**；确认前女娲始终网页版。
+    // id 预分配（便于流程/前端引用），但 terminals / res.terminals 一行都不写。
+    let tid_new = to_raw_id(&state.new_id(a11::model::IdKind::Terminal))?;
+    // 同 machine_guid 已有暂存行 → 复用 id（避免每次握手换 id，也保住 IT 已看到的单子）。
+    let existing: Option<(i64, i64, String)> = db
+        .query_row(
+            "SELECT id, state, audit FROM terminal_requests WHERE machine_guid=?1",
+            params![guid_text_to_blob(&fp.machine_guid)],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok();
+    let tid = match existing {
+        Some((id, prev_state, old_audit)) => {
+            let note = match prev_state {
+                1 => "resubmit_after_approved",
+                2 => "resubmit_after_rejected",
+                _ => "hello_pending",
+            };
+            let ev = serde_json::json!({
+                "type": note, "at": now_str, "reported": reported
+            });
+            db.execute(
+                "UPDATE terminal_requests SET system_uuid=?1, cpu=?2, macs=?3, disks=?4, \
+                 disk_capacity=?5, brand_model=?6, terminal_kind=?7, memory=?8, gpu=?9, \
+                 os_version=?10, os_install_time=?11, state=0, last_seen=?12, audit=?13 \
+                 WHERE id=?14",
+                params![
+                    guid_text_to_blob(&fp.system_uuid),
+                    cpu_hex_to_i64(&fp.cpu),
+                    fp.mac_set,
+                    fp.disk_serial_set,
+                    disk_capacity,
+                    check.0,
+                    terminal_kind,
+                    check.1,
+                    check.2,
+                    check.3,
+                    install_i64,
+                    at_i64,
+                    push_audit(&old_audit, &ev.to_string()),
+                    id,
+                ],
+            )?;
+            id
+        }
+        None => {
+            let ev = serde_json::json!({
+                "type": "new_request", "at": now_str, "reported": reported
+            });
+            db.execute(
+                "INSERT INTO terminal_requests \
+                 (id,machine_guid,system_uuid,cpu,macs,disks,disk_capacity,brand_model,\
+                  terminal_kind,memory,gpu,os_version,os_install_time,submitter,owner_id,state,\
+                  created_at,last_seen,audit) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,0,0,0,?14,?14,?15)",
+                params![
+                    tid_new,
+                    guid_text_to_blob(&fp.machine_guid),
+                    guid_text_to_blob(&fp.system_uuid),
+                    cpu_hex_to_i64(&fp.cpu),
+                    fp.mac_set,
+                    fp.disk_serial_set,
+                    disk_capacity,
+                    check.0,
+                    terminal_kind,
+                    check.1,
+                    check.2,
+                    check.3,
+                    install_i64,
+                    at_i64,
+                    serde_json::json!([ev]).to_string(),
+                ],
+            )?;
+            tid_new
+        }
+    };
+    // 锚点表（macs / disks）随暂存一起落，确认入库时无需再迁移。
+    a11::db::replace_terminal_macs(&db, tid, &mac_csv, || {
         to_raw_id(&state.new_id(a11::model::IdKind::Mac)).unwrap_or(0)
     })?;
     a11::db::replace_terminal_disks(
-        &db, tid_raw, &fp.disk_serial_set, &disk_capacity,
+        &db, tid, &fp.disk_serial_set, &disk_capacity,
         || to_raw_id(&state.new_id(a11::model::IdKind::Disk)).unwrap_or(0),
     )?;
     state.audit(
-        "terminal_new",
+        "terminal_request",
         peer_ip,
-        &format!("新设备登记：MachineGuid {}（已配发 id，可离线）", fp.machine_guid),
+        &format!(
+            "新设备待确认：MachineGuid {}（id={}，未入库，确认前不可离线）",
+            fp.machine_guid,
+            to_wire(tid)
+        ),
     );
     Ok(vec![ServerMsg::TerminalAck {
-        terminal_id: to_wire(tid_raw),
+        terminal_id: to_wire(tid),
         status: STATUS_PENDING.to_string(),
         review: false,
-        offline_allowed: offline_allowed(0),
+        // 未确认 → 不允许离线（女娲只能走网页版）。
+        offline_allowed: false,
     }])
 }
 
@@ -476,55 +561,126 @@ mod tests {
         }
     }
 
-    /// 瘦身库 terminals 只有 11 列；三条 hello 路径都不得因外迁资产列报 "no such column"。
+    /// 握手三态：新设备**只暂存不入库**（IT 未确认），确认后才进台账并可离线。
     #[test]
-    fn hello_works_on_slim_db_all_three_paths() {
+    fn hello_pends_then_admits_after_confirmation() {
         let guid = "11111111-2222-3333-4444-555555555555";
         let uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
         let cpu = "BFEBFBFF000A0655";
         let (state, dir) = slim_state("three_paths");
 
-        // 路径三：新设备登记
+        // ① 新设备：进 terminal_requests，不进 terminals；pending 且不许离线。
         let r = terminal_hello(&state, &hello_msg(guid, uuid, cpu), "127.0.0.1").unwrap();
-        assert_eq!(r.len(), 1);
-        let tid = match &r[0] {
-            ServerMsg::TerminalAck { terminal_id, .. } => terminal_id.clone(),
+        let (tid, status, offline) = match &r[0] {
+            ServerMsg::TerminalAck { terminal_id, status, offline_allowed, .. } => {
+                (terminal_id.clone(), status.clone(), *offline_allowed)
+            }
             _ => panic!("期望 TerminalAck"),
         };
+        assert_eq!(status, STATUS_PENDING);
+        assert!(!offline, "未确认设备不得离线（女娲只能走网页版）");
+        {
+            let db = state.db.lock().unwrap();
+            let n: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM terminals WHERE machine_guid=?1",
+                    params![guid_text_to_blob(guid)],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 0, "IT 未确认，设备不能入台账");
+            let audit: String = db
+                .query_row(
+                    "SELECT audit FROM terminal_requests WHERE machine_guid=?1",
+                    params![guid_text_to_blob(guid)],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(audit.contains("new_request"), "暂存审计应写入：{audit}");
+            assert!(audit.contains("cpu_model"), "采集字段应在审计留痕：{audit}");
+            // 瘦身库不应有外迁资产列
+            assert!(db
+                .query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('terminals') WHERE name='cpu_model'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap()
+                == 0);
+        }
+
+        // ② 同 GUID 再来：复用同一条暂存，不重复分配 id，仍是 pending。
+        let r = terminal_hello(&state, &hello_msg(guid, uuid, cpu), "127.0.0.1").unwrap();
+        match &r[0] {
+            ServerMsg::TerminalAck { terminal_id, status, .. } => {
+                assert_eq!(terminal_id, &tid);
+                assert_eq!(status, STATUS_PENDING);
+            }
+            _ => panic!("期望 TerminalAck"),
+        }
         {
             let db = state.db.lock().unwrap();
             let audit: String = db
-                .query_row("SELECT audit FROM terminals WHERE machine_guid=?1",
-                    params![guid_text_to_blob(guid)], |r| r.get(0))
+                .query_row(
+                    "SELECT audit FROM terminal_requests WHERE machine_guid=?1",
+                    params![guid_text_to_blob(guid)],
+                    |r| r.get(0),
+                )
                 .unwrap();
-            assert!(audit.contains("new_terminal"), "新设备审计应写入：{audit}");
-            assert!(audit.contains("cpu_model"), "采集字段应在审计留痕：{audit}");
-            // 瘦身库不应有外迁资产列
-            assert!(db.query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('terminals') WHERE name='cpu_model'",
-                [], |r| r.get::<_, i64>(0)).unwrap() == 0);
+            assert!(audit.contains("hello_pending"), "再次握手应留痕：{audit}");
         }
 
-        // 路径一：MachineGuid 命中（同一 GUID 再 hello）
-        let r = terminal_hello(&state, &hello_msg(guid, uuid, cpu), "127.0.0.1").unwrap();
-        assert!(matches!(&r[0], ServerMsg::TerminalAck { .. }));
+        // ③ 模拟 IT 确认入库（resolve_flow 做的事）：写 terminals 行 + 暂存置 1。
         {
             let db = state.db.lock().unwrap();
-            let audit: String = db.query_row(
-                "SELECT audit FROM terminals WHERE machine_guid=?1",
-                params![guid_text_to_blob(guid)], |r| r.get(0)).unwrap();
-            assert!(audit.contains("hello") || audit.contains("anchor_change"));
+            db.execute(
+                "INSERT INTO terminals (id,machine_guid,system_uuid,cpu,department,owner,\
+                 owner_suffix,state,edit_mask,last_hello,audit) \
+                 VALUES (?1,?2,?3,?4,0,0,'',0,0,0,'[]')",
+                params![
+                    tid.parse::<i64>().unwrap(),
+                    guid_text_to_blob(guid),
+                    guid_text_to_blob(uuid),
+                    cpu_hex_to_i64(cpu),
+                ],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE terminal_requests SET state=1 WHERE machine_guid=?1",
+                params![guid_text_to_blob(guid)],
+            )
+            .unwrap();
+        }
+        // ④ 入库后同一 GUID：confirmed，可离线。
+        let r = terminal_hello(&state, &hello_msg(guid, uuid, cpu), "127.0.0.1").unwrap();
+        match &r[0] {
+            ServerMsg::TerminalAck { terminal_id, status, offline_allowed, .. } => {
+                assert_eq!(terminal_id, &tid);
+                assert_eq!(status, STATUS_CONFIRMED);
+                assert!(offline_allowed, "确认入库后应允许离线");
+            }
+            _ => panic!("期望 TerminalAck"),
         }
 
-        // 路径二：MachineGuid 变更但锚点吻合 = 同机重装
+        // ⑤ 重装：MachineGuid 变了但锚点吻合 → 沿用原 id，标待核实（权限不衰减）。
         let guid2 = "99999999-8888-7777-6666-555555555555";
         let r = terminal_hello(&state, &hello_msg(guid2, uuid, cpu), "127.0.0.1").unwrap();
-        assert!(matches!(&r[0], ServerMsg::TerminalAck { .. }));
+        match &r[0] {
+            ServerMsg::TerminalAck { terminal_id, status, review, .. } => {
+                assert_eq!(terminal_id, &tid);
+                assert_eq!(status, STATUS_CONFIRMED);
+                assert!(*review, "重装应标待核实");
+            }
+            _ => panic!("期望 TerminalAck"),
+        }
         {
             let db = state.db.lock().unwrap();
-            let (n, audit): (i64, String) = db.query_row(
-                "SELECT COUNT(*), audit FROM terminals WHERE id=?1",
-                params![tid.parse::<i64>().unwrap()], |r| Ok((r.get(0)?, r.get(1)?)))
+            let (n, audit): (i64, String) = db
+                .query_row(
+                    "SELECT COUNT(*), audit FROM terminals WHERE id=?1",
+                    params![tid.parse::<i64>().unwrap()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
                 .unwrap();
             assert_eq!(n, 1);
             assert!(audit.contains("reinstall_pending_review"), "重装审计应写入：{audit}");

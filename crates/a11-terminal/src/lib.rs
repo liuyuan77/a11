@@ -312,6 +312,45 @@ impl LocalTerminal {
             monitors: self.monitors.clone(),
         }
     }
+
+    /// 组装终端确认流程的采集块（asset / nvwa 共用，唯一一份）。
+    ///
+    /// - 资源 = 本机终端 id（hello 认定后的 `Terminal` 资源），op = 2（Update）；
+    /// - payload = IT 协议固定列 JSON（与服务端 `IT_ASSET_COLUMNS` 对齐），
+    ///   人工确认字段一律留空 / 0——机器采集的字段机器填，人工字段 IT 填；
+    /// - `id` / `end` = 当前北京时间 time-id（非全量包 `"0"`，不触发归档）。
+    pub fn asset_block(&self, terminal_id: i64, now: i64) -> a11::model::WireBlock {
+        use a11::model::{block_id_to_wire, payload_to_wire, BeijingTimeId, WireBlock, WireChange};
+        let payload = serde_json::json!({
+            "terminal_id": terminal_id,
+            "cpu_model": self.cpu_model,
+            "brand_model": self.brand_model,
+            "terminal_kind": self.terminal_kind,
+            "memory": self.memory,
+            "gpu": self.gpu,
+            "os_version": self.os_version,
+            "os_install_time": a11::util::datetime_i64_from_text(&self.os_install_time),
+            // 人工确认字段：留空待 IT 补
+            "no": 0,
+            "asset_no": "",
+            "security_level": "",
+            "usage": "",
+            "location": "",
+            "usage_state": "",
+            "purchase_date": 0,
+        });
+        let end = BeijingTimeId::new(now);
+        WireBlock {
+            // 单条变更的最小区间：end 必须严格大于 id（into_domain 校验块区间）。
+            id: (now - 1).to_string(),
+            end: end.as_i64().to_string(),
+            changes: vec![WireChange {
+                op: 2, // Update：设备已握手登记，本块覆盖资产字段
+                resource: block_id_to_wire(terminal_id),
+                payload: payload_to_wire(payload.to_string().as_bytes()),
+            }],
+        }
+    }
 }
 
 /// 台账里的设备摘要（固定资产工具 asset 只读展示用；不做管理，认定改动仍由 IT 手工处置）。

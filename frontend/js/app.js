@@ -15,6 +15,13 @@ function handleEvent(e) {
       hideBoot();
       $('auth').style.display = 'none';
       enterWorkbench();
+      // 设备经 IT 确认后，登录时要求把「还没指定修改终端的资源」绑定到本机。
+      if (typeof maybePromptFlows === 'function') {
+        setTimeout(maybePromptFlows, 200);
+      }
+      if (typeof maybePromptResourceBinding === 'function') {
+        setTimeout(maybePromptResourceBinding, 400);
+      }
       break;
     case 'ok': toast(e.message, 'ok'); break;
     case 'error': toast(e.message, 'err'); break;

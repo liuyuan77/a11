@@ -131,7 +131,17 @@ pub(crate) fn handle_msg(
             flow_id,
             device_id,
             block,
-        } => api_flow::resolve_flow(state, session, &flow_id, &device_id, &block),
+            owner,
+        } => api_flow::resolve_flow(state, session, &flow_id, &device_id, &block, &owner),
+
+        // 资源绑定（拥有人登录后勾选「哪些资源用这台设备改」）
+        ClientMsg::ListUnboundResources {} => {
+            api_resource::list_unbound_resources(state, session)
+        }
+        ClientMsg::BindResource {
+            resource_id,
+            device_id,
+        } => api_resource::bind_resource(state, session, &resource_id, &device_id),
 
         // 服务器文档（md）：网页版查看/编辑，需登录
         ClientMsg::MdList {} => api_md::md_list(session),

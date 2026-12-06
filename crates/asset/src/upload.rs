@@ -16,7 +16,7 @@
 //! ④ `logout`（发完即退，GUI 停在流程视图提示成功，人工点退出按钮）。
 
 use anyhow::{anyhow, Context, Result};
-use a11::model::{block_id_to_wire, payload_to_wire, BeijingTimeId, WireBlock, WireChange};
+use a11::model::WireBlock;
 use a11_terminal::LocalTerminal;
 
 /// 上传参数（GUI 表单 / CLI 参数）。
@@ -38,36 +38,8 @@ pub struct UploadParams {
 ///   人工确认字段一律留空 / 0——**机器采集的字段机器填，人工确认的字段 IT 填**；
 /// - `id` / `end` = 当前北京时间 time-id（十进制串，非全量包 `"0"`，不触发归档）。
 pub fn build_it_block(terminal_id: i64, d: &LocalTerminal, now: i64) -> WireBlock {
-    let payload = serde_json::json!({
-        "terminal_id": terminal_id,
-        // 机器采集字段
-        "cpu_model": d.cpu_model,
-        "brand_model": d.brand_model,
-        "terminal_kind": d.terminal_kind,
-        "memory": d.memory,
-        "gpu": d.gpu,
-        "os_version": d.os_version,
-        "os_install_time": a11::util::datetime_i64_from_text(&d.os_install_time),
-        // 人工确认字段：留空待 IT 补
-        "no": 0,
-        "asset_no": "",
-        "security_level": "",
-        "usage": "",
-        "location": "",
-        "usage_state": "",
-        "purchase_date": 0,
-    });
-    let end = BeijingTimeId::new(now);
-    // 单条变更的最小区间：end 必须严格大于 id（into_domain 校验块区间）。
-    WireBlock {
-        id: (now - 1).to_string(),
-        end: end.as_i64().to_string(),
-        changes: vec![WireChange {
-            op: 2, // Update：hello 已建档，覆盖资产字段
-            resource: block_id_to_wire(terminal_id),
-            payload: payload_to_wire(payload.to_string().as_bytes()),
-        }],
-    }
+    // 采集块构造已下沉到 `a11-terminal`（asset / nvwa 共用一份，避免两处漂移）。
+    d.asset_block(terminal_id, now)
 }
 
 fn ensure_ok(v: &serde_json::Value) -> Result<()> {

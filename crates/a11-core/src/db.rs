@@ -441,7 +441,35 @@ pub const RESOURCE_MODEL_SCHEMA: &str = "
              note TEXT NOT NULL DEFAULT '',
              at INTEGER NOT NULL
          );
-         CREATE INDEX IF NOT EXISTS idx_flow_steps_flow ON flow_steps(flow_id, seq);";
+         CREATE INDEX IF NOT EXISTS idx_flow_steps_flow ON flow_steps(flow_id, seq);
+         -- 待确认设备（用户 2026-12-06 定调：IT 不确认，设备不入库）。
+         -- 握手只把采集结果写进这张暂存表，id 预分配但不占 terminals；
+         -- IT 确认（resolve_flow）时才把行搬进 terminals / res.terminals 并定 owner。
+         CREATE TABLE IF NOT EXISTS terminal_requests (
+             id INTEGER PRIMARY KEY,              -- 预分配的终端 id（kind=Terminal）
+             machine_guid BLOB NOT NULL,
+             system_uuid BLOB NOT NULL DEFAULT x'',
+             cpu INTEGER NOT NULL DEFAULT 0,
+             macs TEXT NOT NULL DEFAULT '',        -- 规范化 MAC，逗号分隔
+             disks TEXT NOT NULL DEFAULT '',       -- 规范化磁盘序列号
+             disk_capacity TEXT NOT NULL DEFAULT '',
+             brand_model TEXT NOT NULL DEFAULT '',
+             terminal_kind INTEGER NOT NULL DEFAULT 0,
+             memory TEXT NOT NULL DEFAULT '',
+             gpu TEXT NOT NULL DEFAULT '',
+             os_version TEXT NOT NULL DEFAULT '',
+             os_install_time INTEGER NOT NULL DEFAULT 0,
+             submitter INTEGER NOT NULL DEFAULT 0, -- 最近一次提交人（登录 uid，0=尚未提交）
+             owner_id INTEGER NOT NULL DEFAULT 0,  -- 确认时定下的归属（0=未定）
+             state INTEGER NOT NULL DEFAULT 0,     -- 0 待确认 / 1 已入库 / 2 已否决
+             created_at INTEGER NOT NULL,
+             last_seen INTEGER NOT NULL DEFAULT 0,
+             decided_at INTEGER NOT NULL DEFAULT 0,
+             decided_by INTEGER NOT NULL DEFAULT 0,
+             audit TEXT NOT NULL DEFAULT '[]'
+         );
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_term_req_guid
+             ON terminal_requests(machine_guid);";
 
 /// 瘦身版身份库主 schema（阶段二，须盘古重建库，不做在线迁移）。
 ///
@@ -838,12 +866,14 @@ fn verify_identity(conn: &Connection, slim: bool) -> Result<()> {
             "terminal_macs", "terminal_disks",
             // 资源模型（owner / 流程）与 server_info：结构由盘古建，服务端只校验。
             "server_info", "resource_types", "resources", "flows", "flow_steps",
+            "terminal_requests",
         ]
     } else {
         &[
             "users", "terminals", "departments", "department_members", APP_LOG_TABLE,
             "monitors", "terminal_macs", "terminal_disks",
             "server_info", "resource_types", "resources", "flows", "flow_steps",
+            "terminal_requests",
         ]
     };
     for table in main_tables {

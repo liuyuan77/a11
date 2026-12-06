@@ -157,21 +157,15 @@ pub(crate) fn check_write_auth(
         ));
     }
 
-    let bound = match explicit {
-        Some(t) => t,
-        None => {
-            let found = {
-                let db = state.db.lock().unwrap();
-                owner_primary_terminal(&db, owner)?
-            };
-            found.ok_or_else(|| {
-                anyhow!(
-                    "资源拥有者尚未绑定任何终端（owner={}），请先在该设备上登记后再写",
-                    to_wire(owner)
-                )
-            })?
-        }
-    };
+    // 显式绑定优先；**不再回退「名下第一个终端」**（用户 2026-12-06 定调）：
+    // 设备经 IT 确认入库后，由拥有人登录时勾选「哪些资源用这台机器改」，
+    // 写权只认那条绑定。未绑定就写不了，提示去绑定，而不是偷偷挑一台。
+    let bound = explicit.ok_or_else(|| {
+        anyhow!(
+            "该资源尚未绑定修改终端（owner={}）。请登录后完成「资源绑定」，把资源勾选到要用的这台设备",
+            to_wire(owner)
+        )
+    })?;
 
     let (tid, dev_owner, _state_bits) = {
         let db = state.db.lock().unwrap();

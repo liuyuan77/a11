@@ -21,7 +21,8 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use rusqlite::params;
 
-use a11::model::{block_id_to_wire, IdKind, ServerMsg, WireBlock, WireChange};
+use a11::model::{block_id_to_wire, IdKind, ResourceView, ServerMsg, WireBlock, WireChange};
+use a11::util::{to_raw, to_wire};
 use a11::sync::ChangeOp;
 
 use crate::state::{AppState, Session};
@@ -335,7 +336,7 @@ pub(crate) fn pull_identity_block(state: &AppState) -> Result<Vec<ServerMsg>> {
 /// 把 IT 块投影出的资产行写入 `res.it_assets`（空 values = 删除）。
 ///
 /// 列来自 `IT_ASSET_COLUMNS` 白名单（与 `project_it_block` 同源），杜绝注入。
-fn store_projected_assets(state: &AppState, assets: &[ProjectedAsset]) -> Result<()> {
+pub(crate) fn store_projected_assets(state: &AppState, assets: &[ProjectedAsset]) -> Result<()> {
     ensure_tables(state)?;
     let db = state.db.lock().unwrap();
     let now = a11::util::datetime_i64();
@@ -368,7 +369,7 @@ fn store_projected_assets(state: &AppState, assets: &[ProjectedAsset]) -> Result
 /// 身份库 `main.terminals` 只是 11 列副本，服务器日常读写副本；但 IT 资源的完整
 /// 资产字段属于源库（用户 12/06 定调），所以块落库后同步写回源库，再由
 /// `a11::db::project_sources` 把锚点+归属投影进副本（这里只写源库字段）。
-fn store_projected_source_terminals(state: &AppState, block: &WireBlock) -> Result<()> {
+pub(crate) fn store_projected_source_terminals(state: &AppState, block: &WireBlock) -> Result<()> {
     let domain = block.clone().into_domain().map_err(|e| anyhow!(e))?;
     let mut writes: Vec<(i64, Vec<(String, String, bool)>)> = Vec::new();
     for change in &domain.changes {
@@ -641,11 +642,107 @@ pub(crate) fn pull_identity_block_for(
     pull_identity_block(state)
 }
 
+/// 列出「我有 own 权限、尚未绑定修改终端」的资源（拥有人登录后勾选）。
+///
+/// 用户 2026-12-06 定调：IT 确认设备入库后，**由拥有人本人**决定哪些资源
+/// 用这台机器改；不再默默取「名下第一个终端」。
+pub(crate) fn list_unbound_resources(
+    state: &AppState,
+    session: &Arc<Session>,
+) -> Result<Vec<ServerMsg>> {
+    let me = to_raw(&session.current_uid()?)?;
+    ensure_scope_resources(state)?;
+    let db = state.db.lock().unwrap();
+    let mut stmt = db.prepare(
+        "SELECT r.id, r.name, t.code FROM main.resources r \
+         JOIN main.resource_types t ON t.id=r.kind_id \
+         WHERE r.owner_id=?1 AND r.terminal_id=0 AND r.state=1 ORDER BY r.id",
+    )?;
+    let resources = stmt
+        .query_map(params![me], |r| {
+            Ok(ResourceView {
+                id: to_wire(r.get(0)?),
+                name: r.get(1)?,
+                kind: r.get(2)?,
+                terminal_id: "0".to_string(),
+            })
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(vec![ServerMsg::UnboundResources { resources }])
+}
+
+/// 把资源绑到当前设备（成为它的「资源修改终端」）。
+///
+/// 三重校验，缺一不可：**资源归我**、**设备归我且已确认入库**、**资源尚未绑定**。
+/// 已绑定的资源不在这里改绑——换机走六步移交，否则写权会在两台机器之间摇摆。
+pub(crate) fn bind_resource(
+    state: &AppState,
+    session: &Arc<Session>,
+    resource_id: &str,
+    device_id: &str,
+) -> Result<Vec<ServerMsg>> {
+    let uploader = session.current_uid()?;
+    let me = to_raw(&uploader)?;
+    if device_id.trim().is_empty() {
+        return Err(anyhow!("设备未认可：缺少 device_id"));
+    }
+    let rid = resource_id
+        .parse::<i64>()
+        .map_err(|_| anyhow!("资源 id 非法：{resource_id}"))?;
+    ensure_scope_resources(state)?;
+    let (tid, dev_owner) = {
+        let db = state.db.lock().unwrap();
+        let (tid, owner, _state) = crate::api_sync::recognized_device(&db, device_id)?;
+        (tid, owner)
+    };
+    if dev_owner != me {
+        return Err(anyhow!(
+            "这台设备不属于你（设备 owner={}），不能绑定为你的资源修改终端",
+            to_wire(dev_owner)
+        ));
+    }
+    {
+        let db = state.db.lock().unwrap();
+        let row: Option<(i64, i64)> = db
+            .query_row(
+                "SELECT owner_id, terminal_id FROM main.resources WHERE id=?1",
+                params![rid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        let (owner, bound) = row.ok_or_else(|| anyhow!("资源不存在：{resource_id}"))?;
+        if owner != me {
+            return Err(anyhow!(
+                "你不是该资源的拥有者（owner={}），不能绑定",
+                to_wire(owner)
+            ));
+        }
+        if bound != 0 {
+            return Err(anyhow!(
+                "该资源已绑定修改终端 {}；换机请由该终端发起移交",
+                to_wire(bound)
+            ));
+        }
+        db.execute(
+            "UPDATE main.resources SET terminal_id=?1 WHERE id=?2 AND terminal_id=0",
+            params![tid, rid],
+        )?;
+    }
+    state.audit(
+        "resource_bound",
+        &uploader,
+        &format!("resource={} terminal={}", to_wire(rid), to_wire(tid)),
+    );
+    Ok(vec![ServerMsg::ResourceBound {
+        resource_id: to_wire(rid),
+        device_id: device_id.trim().to_string(),
+    }])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use a11::rusqlite::Connection;
-
     /// 在临时库上实跑建表 SQL，确认 schema 限定的 CREATE INDEX 语法正确、
     /// 表/索引齐全（防止只在编译期通过、运行期建表失败）。
     #[test]

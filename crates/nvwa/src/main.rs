@@ -172,6 +172,15 @@ fn enter_internal_mode(app: &AppHandle) -> Result<(), String> {
         let _ = w.set_focus();
     } else {
         let s = Settings::load();
+        // 注入标记 + 本机终端 id：前端 core.js 据此切代码端通道，
+        // 登录后的「资源绑定」也靠它知道绑到哪台机器（浏览器直连没有这个值）。
+        let dev = OfflineGrant::load()
+            .map(|g| g.terminal_id)
+            .unwrap_or_default();
+        let init = format!(
+            "window.__A11_INTERNAL__ = true; window.__A11_DEVICE_ID__ = {};",
+            serde_json::to_string(&dev).unwrap_or_else(|_| "\"\"".to_string())
+        );
         let mut builder = WebviewWindowBuilder::new(
             app,
             "internal",
@@ -181,7 +190,7 @@ fn enter_internal_mode(app: &AppHandle) -> Result<(), String> {
         .inner_size(1180.0, 780.0)
         .min_inner_size(900.0, 600.0)
         // 注入标记：前端 core.js 据此把 invoke/takeEvents 切到代码端通道。
-        .initialization_script("window.__A11_INTERNAL__ = true;");
+        .initialization_script(&init);
         if s.trust_self_signed {
             builder = builder.additional_browser_args(
                 "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --ignore-certificate-errors",
@@ -199,6 +208,16 @@ fn enter_internal_mode(app: &AppHandle) -> Result<(), String> {
 /// 后台握手：异步采指纹 → 发 `terminal_hello` → 在线认可才签发离线凭据。
 /// 用于网页版首次取得离线资格（约定时间从零开始）。失败静默留在网页壳。
 /// 指纹采集有成本（PowerShell/WMI），放在本后台线程里做；OnceLock 保证只采一次。
+/// 网页版期间的设备线程：**后台提交 + 等 IT 确认**（用户 2026-12-06 定调）。
+///
+/// 一轮循环做两件事：
+/// 1. `terminal_hello` —— 未确认时服务器只把本机放进待确认暂存并回 `pending`；
+/// 2. 未确认就把采集块**从页面里发出去**（`fetch` 由 webview 执行，自带登录
+///    cookie）——等价于「第一登录人在后台提交终端数据给 IT 拥有者」。
+///    未登录时服务端拒绝，脚本静默，下一轮再试；登录后自然成功。
+///
+/// 一旦拿到 `confirmed`（IT 确认入库）→ 签发离线凭据（约定时长来自设置页）
+/// → 切到离线版（APP 端）并启动心跳。约定时间过了仍会退回网页版重新认证。
 fn spawn_device_check(app: AppHandle, s: Settings) {
     std::thread::spawn(move || {
         let fp = local_terminal();
@@ -210,37 +229,84 @@ fn spawn_device_check(app: AppHandle, s: Settings) {
                 "MachineGuid 已就绪"
             }
         );
-        let bridge = match Bridge::new(&s.server_url, s.trust_self_signed) {
-            Ok(b) => b,
-            Err(e) => {
-                eprintln!("[nvwa] 建桥失败（留在网页版）：{e}");
+        // 提交节奏：首次立即，其后每 6 轮（约 60s）重提一次——换人登录后服务端
+        // 会把「提交人」更新成新的第一登录人，IT 看到的默认归属跟着变。
+        let mut tick: u32 = 0;
+        loop {
+            tick = tick.wrapping_add(1);
+            let bridge = match Bridge::new(&s.server_url, s.trust_self_signed) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("[nvwa] 建桥失败（留在网页版）：{e}");
+                    return;
+                }
+            };
+            let verdict = match bridge.verify_device(&fp.client_msg()) {
+                Ok(v) => v,
+                Err(e) => {
+                    // 网络抖动不算否决：留在网页版，稍后重试。
+                    eprintln!("[nvwa] 设备验证失败（稍后重试）：{e}");
+                    std::thread::sleep(std::time::Duration::from_secs(10));
+                    continue;
+                }
+            };
+            if verdict.approved {
+                // IT 已确认：签发离线凭据（约定时间起算），切离线版。
+                let now = a11::util::datetime_i64();
+                let grant =
+                    OfflineGrant::issue(&verdict, &s.server_url, days_to_ms(s.offline_valid_days), now);
+                if let Err(e) = grant.save() {
+                    eprintln!("[nvwa] 保存离线凭据失败：{e}");
+                    return;
+                }
+                eprintln!(
+                    "[nvwa] IT 已确认（terminal={}），按约定 {} 天切离线版",
+                    verdict.terminal_id, s.offline_valid_days
+                );
+                grant_ready(&app, bridge, verdict, s);
                 return;
             }
-        };
-        let verdict = match bridge.verify_device(&fp.client_msg()) {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("[nvwa] 设备验证失败（留在网页版）：{e}");
-                return;
+            // 网页版里也要知道本机设备 id：IT 在网页版确认设备、用户勾选资源绑定
+            // 都要用它（页面导航会丢全局变量，所以每轮补一次）。
+            inject_device_id(&app, &verdict.terminal_id);
+            // 未确认：后台提交（pending / builtin 都提交，兜底设备服务端会拒）。
+            if tick == 1 || tick % 6 == 0 {
+                submit_device_via_page(&app, fp, &verdict.terminal_id);
             }
-        };
-        eprintln!(
-            "[nvwa] 设备验证：status={} approved={} terminal={}",
-            verdict.status, verdict.approved, verdict.terminal_id
-        );
-        if !verdict.approved {
-            // 设备被否 / pending / 兜底：不签发离线凭据，继续网页版。
-            return;
+            std::thread::sleep(std::time::Duration::from_secs(10));
         }
-        // 在线认可 → 签发离线凭据（约定时间起算），供下次直接起 APP 端。
-        let now = a11::util::datetime_i64();
-        let grant = OfflineGrant::issue(&verdict, &s.server_url, days_to_ms(s.offline_valid_days), now);
-        if let Err(e) = grant.save() {
-            eprintln!("[nvwa] 保存离线凭据失败：{e}");
-            return;
-        }
-        grant_ready(&app, bridge, verdict, s);
     });
+}
+
+/// 把本机终端 id 注入网页版上下文（页面导航后需要重注入）。
+fn inject_device_id(app: &AppHandle, terminal_id: &str) {
+    let Some(w) = app.get_webview_window("main") else { return };
+    let lit = serde_json::to_string(terminal_id).unwrap_or_else(|_| "\"\"".to_string());
+    let _ = w.eval(&format!("window.__A11_DEVICE_ID__ = {lit};"));
+}
+
+/// 在网页版窗口里执行一次提交（页面自带会话 cookie，身份就是当前登录人）。
+///
+/// 不在页面里改任何 UI：未登录时 `/api/cmd` 直接拒绝，脚本静默吞掉错误，
+/// 下一轮再试。这样「后台收集、后台发送」对用户完全无感。
+fn submit_device_via_page(app: &AppHandle, fp: &LocalTerminal, terminal_id: &str) {
+    let Ok(tid) = terminal_id.parse::<i64>() else { return };
+    let Some(w) = app.get_webview_window("main") else { return };
+    let block = fp.asset_block(tid, a11::util::datetime_i64());
+    let body = serde_json::json!({
+        "cmd": "submit_flow",
+        "device_id": fp.machine_guid,
+        "block": block,
+    });
+    let js = format!(
+        "try{{fetch('/api/cmd',{{method:'POST',credentials:'include',\
+         headers:{{'Content-Type':'application/json'}},body:JSON.stringify({})}})\
+         .catch(function(){{}});}}catch(e){{}}",
+        body
+    );
+    if let Err(e) = w.eval(&js) {
+        eprintln!("[nvwa] 注入提交脚本失败：{e}");
+    }
 }
 
 /// 凭据就位：把桥/结论装进运行时，切到 APP 端并启动心跳。
