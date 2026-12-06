@@ -112,32 +112,15 @@ fn schema_statements() -> Vec<String> {
     v
 }
 
-/// 幂等建资源库表：读者表 + IT 链表 + 身份链表（历史表同构），并播种初始读者。
+/// 幂等建资源库表：读者名单 + IT 链表 + 身份链表（历史表同构）。
 ///
-/// 与 `api_sync::ensure_tables` 同一模式：只建 `res` 库表，不碰身份库结构。
-/// 建表后立即播种三类资源的 own=0 行（幂等），保证 `is_reader` 首次即可用。
+/// `res` 库是 IT 源库（服务器自己的中转库），这些表仍由服务端幂等追加。
+/// **判权不在这里**：own 不再写成 `block_readers` 的一行，而是
+/// `main.resources.owner_id`（唯一真源，见 [`resource_owner`]）。
 pub(crate) fn ensure_tables(state: &AppState) -> Result<()> {
     let db = state.db.lock().unwrap();
     for stmt in schema_statements() {
         db.execute_batch(&stmt)?;
-    }
-    // 初始读者关系：三类资源 own 挂 0 号（PANGU，移交前）。**仅当该 scope 从无
-    // own 行时播种**——移交后（own 已改到真实拥有人）不得重置回 0 号；
-    // `INSERT OR IGNORE` 在主键含 principal_id 时挡不住 own=0 复活，必须先查后插。
-    for scope in [SCOPE_HR, SCOPE_IT, SCOPE_IDENTITY] {
-        let n: i64 = db.query_row(
-            "SELECT COUNT(*) FROM res.block_readers \
-             WHERE scope=?1 AND resource_id=0 AND role=?2",
-            params![scope, ROLE_OWN],
-            |r| r.get(0),
-        )?;
-        if n == 0 {
-            db.execute(
-                "INSERT INTO res.block_readers \
-                 (scope, resource_id, principal_id, role) VALUES (?1, 0, ?2, ?3)",
-                params![scope, PANGU_ID, ROLE_OWN],
-            )?;
-        }
     }
     Ok(())
 }
@@ -211,16 +194,26 @@ pub(crate) fn project_it_block(block: &WireBlock) -> Result<Vec<ProjectedAsset>>
     Ok(out)
 }
 
-/// 某 principal 是否是某 scope 的读者（own 或 read）。
+/// 某 principal 是否是某 scope 的读者。
 ///
-/// 移交前 own=0；`principal_id` 传当前登录者 / Server:id。0 号恒为初始拥有人。
+/// 两个来源、一条语义：**资源拥有人天然可读**（`resources.owner_id`），
+/// 其余按 `block_readers` 的 read 行（投递名单）。own 行不再作为判权依据。
 pub(crate) fn is_reader(state: &AppState, scope: &str, principal_id: i64) -> Result<bool> {
     ensure_tables(state)?;
+    ensure_scope_resources(state)?;
     let db = state.db.lock().unwrap();
+    let owned: i64 = db.query_row(
+        "SELECT COUNT(*) FROM main.resources r JOIN main.resource_types t ON t.id=r.kind_id \
+         WHERE t.code=?1 AND r.owner_id=?2",
+        params![format!("res_{scope}"), principal_id],
+        |r| r.get(0),
+    )?;
+    if owned > 0 {
+        return Ok(true);
+    }
     let n: i64 = db.query_row(
-        "SELECT COUNT(*) FROM res.block_readers\
-         WHERE scope=?1 AND principal_id=?2 AND role IN (?3, ?4)",
-        params![scope, principal_id, ROLE_OWN, ROLE_READ],
+        "SELECT COUNT(*) FROM res.block_readers WHERE scope=?1 AND principal_id=?2 AND role=?3",
+        params![scope, principal_id, ROLE_READ],
         |r| r.get(0),
     )?;
     Ok(n > 0)
@@ -442,14 +435,82 @@ fn store_projected_source_terminals(state: &AppState, block: &WireBlock) -> Resu
     Ok(())
 }
 
-/// 某 scope 的 own 拥有人 principal（None = 无 own 行）。纯 SQL，可单测。
-pub(crate) fn scope_own_principal(conn: &rusqlite::Connection, scope: &str) -> Option<i64> {
-    conn.query_row(
-        "SELECT principal_id FROM res.block_readers WHERE scope=?1 AND role=?2",
-        params![scope, ROLE_OWN],
+/// 某 scope 的展示名（也是资源行的 name）。
+fn scope_name(scope: &str) -> &'static str {
+    match scope {
+        SCOPE_HR => "人事资源",
+        SCOPE_IT => "IT资源",
+        _ => "身份库资源",
+    }
+}
+
+/// 取（或登记）某 scope 的资源本体 id。
+///
+/// 三类资源（人事 / IT / 身份库）各自是 `main.resources` 的一行，`kind_id` 指向
+/// `resource_types` 的 `res_hr` / `res_it` / `res_identity`，`ref_id=0`。
+/// 首次登记时的 owner 取旧 `block_readers` 的 own 行（老库可能已移交），
+/// 没有则 0 号（PANGU，万物起源）。
+pub(crate) fn scope_resource_id(state: &AppState, scope: &str) -> Result<i64> {
+    let name = scope_name(scope);
+    let kind = crate::flow_engine::type_id(
+        state,
+        &format!("res_{scope}"),
+        name,
+        crate::flow_engine::STORAGE_INCREMENTAL,
+    )?;
+    {
+        let db = state.db.lock().unwrap();
+        let hit: Option<i64> = db
+            .query_row(
+                "SELECT id FROM main.resources WHERE kind_id=?1 AND ref_id=0 LIMIT 1",
+                params![kind],
+                |r| r.get(0),
+            )
+            .ok();
+        if let Some(id) = hit {
+            return Ok(id);
+        }
+    }
+    let owner: i64 = {
+        let db = state.db.lock().unwrap();
+        db.query_row(
+            "SELECT principal_id FROM res.block_readers WHERE scope=?1 AND role=?2",
+            params![scope, ROLE_OWN],
+            |r| r.get(0),
+        )
+        .unwrap_or(PANGU_ID)
+    };
+    let fresh = {
+        let mut generator = state.ids.lock().unwrap();
+        generator.next_id(IdKind::Resource).as_i64()
+    };
+    crate::flow_engine::ensure_resource(state, fresh, kind, 0, 0, owner, name)?;
+    let db = state.db.lock().unwrap();
+    db.query_row(
+        "SELECT id FROM main.resources WHERE kind_id=?1 AND ref_id=0 LIMIT 1",
+        params![kind],
         |r| r.get(0),
     )
-    .ok()
+    .map_err(|e| anyhow!("资源登记失败（scope={scope}）：{e}"))
+}
+
+/// 某 scope 的拥有人（`main.resources.owner_id`，唯一真源）。
+pub(crate) fn resource_owner(state: &AppState, scope: &str) -> Result<Option<i64>> {
+    let id = scope_resource_id(state, scope)?;
+    let db = state.db.lock().unwrap();
+    Ok(db
+        .query_row("SELECT owner_id FROM main.resources WHERE id=?1", params![id], |r| {
+            r.get::<_, i64>(0)
+        })
+        .ok())
+}
+
+/// 播种三类资源本体（启动时调一次，保证判权与读者名单开箱可用）。
+pub(crate) fn ensure_scope_resources(state: &AppState) -> Result<()> {
+    for scope in [SCOPE_HR, SCOPE_IT, SCOPE_IDENTITY] {
+        scope_resource_id(state, scope)?;
+    }
+    Ok(())
 }
 
 /// IT 资源块上传入口（拥有者设备写权校验 → 存链 → 投影 → 触发身份快照）。
@@ -464,7 +525,8 @@ pub(crate) fn push_it_block(
     device_id: &str,
     block: &WireBlock,
 ) -> Result<Vec<ServerMsg>> {
-    let uploader = crate::api_sync::check_write_auth(state, session, device_id)?;
+    let uploader =
+        crate::api_sync::check_write_auth(state, session, device_id, SCOPE_IT)?;
     ensure_tables(state)?;
 
     let is_full = block.id == "0";
@@ -739,25 +801,32 @@ mod tests {
         (c, dir)
     }
 
-    /// 流程合并要找到 IT 资源的当前拥有人（移交前 0 号 / 移交后 IT管理员）。
+    /// 移交只改 `resources.owner_id` 一列：块链、读者名单都不动（唯一真源）。
     #[test]
-    fn scope_own_principal_tracks_transfer() {
+    fn resource_owner_is_single_source_of_truth() {
         let (c, dir) = temp_conn("own");
+        c.execute_batch(a11::db::RESOURCE_MODEL_SCHEMA).unwrap();
         c.execute(
-            "INSERT INTO res.block_readers(scope, resource_id, principal_id, role) \
-             VALUES (?1, 0, 0, ?2)",
-            params![SCOPE_IT, ROLE_OWN],
+            "INSERT INTO main.resource_types (id,code,name,storage_mode) \
+             VALUES (1,'res_it','IT资源',1)",
+            [],
         )
         .unwrap();
-        assert_eq!(scope_own_principal(&c, SCOPE_IT), Some(0));
         c.execute(
-            "UPDATE res.block_readers SET principal_id=?1 WHERE scope=?2 AND role=?3",
-            params![990i64, SCOPE_IT, ROLE_OWN],
+            "INSERT INTO main.resources (id,name,kind_id,parent_id,ref_id,owner_id,state,created_at) \
+             VALUES (10,'IT资源',1,0,0,0,1,1)",
+            [],
         )
         .unwrap();
-        assert_eq!(scope_own_principal(&c, SCOPE_IT), Some(990));
-        c.execute("DELETE FROM res.block_readers WHERE scope=?1", params![SCOPE_IT]).unwrap();
-        assert_eq!(scope_own_principal(&c, SCOPE_IT), None);
+        let owner = |c: &Connection| -> i64 {
+            c.query_row("SELECT owner_id FROM main.resources WHERE id=10", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(owner(&c), 0, "建库阶段归 0 号（PANGU）");
+        // 移交 = 原子 move 一列；资源行之外没有任何地方记归属。
+        c.execute("UPDATE main.resources SET owner_id=?1 WHERE id=10", params![990i64])
+            .unwrap();
+        assert_eq!(owner(&c), 990);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

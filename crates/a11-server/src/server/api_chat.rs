@@ -12,7 +12,7 @@
 //!
 //! 下行**不是流程**：不建 n 条流程实例、不需要 correlation 聚合 n 条，
 //! 而是把内容写成一份**会话资源**（owner = `Server:id`），目标集合用读权限
-//! 表达——上游可写、下游只读。送达与否看块游标，`offline_queue` 只作补发兜底。
+//! 表达——上游可写、下游只读。送达的唯一真相是 `msg_cursors`，登录补发按游标差集取。
 //!
 //! 撤回是**第二轮流程**：发起人 → 服务器持棒 → 按送达事实判定三种结局
 //! （认可 / 部分接收 / 全盘否定）→ 回起点。块不可变，撤回只追加"作废"事实。
@@ -42,40 +42,35 @@ const TIME_MASK_48: i64 = (1i64 << 48) - 1;
 const MSG_OK: i64 = 0;
 const MSG_RECALLED: i64 = 2;
 
-/// 幂等补齐聊天侧表结构（只建一次，进程内缓存标记）。
+/// 校验聊天侧表结构就绪（**只校验、不建表**）。
 ///
-/// - `messages.state`：撤回靠它表达作废事实（块不可变，不删行）；
-/// - `msg_cursors`：每用户每会话的已读/已送达游标（撤回判定「送到了哪」）。
-///
-/// 登录补发离线消息也会读 `messages.state`，所以登录路径同样要先调用本函数，
-/// 否则老库缺列会在登录阶段报 `no such column`。
+/// `messages.state` 与 `msg_cursors` 都已写进 `a11::db` 的 `MESSAGE_SCHEMA`，
+/// 由盘古建库：服务端不再 ALTER、不再 `CREATE IF NOT EXISTS`，缺结构直接报错
+/// 要求重建库（2026-12-06 统一建表权）。进程内缓存标记避免每次请求都查 PRAGMA。
 pub(crate) fn ensure_chat_tables(state: &AppState) -> Result<()> {
-    // 持标记锁到建表结束：并发首登时第二个请求不会重复 ALTER 而报 duplicate column。
-    // 锁序固定为 chat_ready → db，其余路径不得反向取锁。
     let mut ready = state.chat_ready.lock().unwrap();
     if *ready {
         return Ok(());
     }
     let db = state.db.lock().unwrap();
-    let has_state = {
-        let mut stmt = db.prepare("PRAGMA msg.table_info(messages)")?;
-        let cols = stmt
-            .query_map([], |r| r.get::<_, String>(1))?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        cols.iter().any(|c| c == "state")
-    };
-    if !has_state {
-        db.execute_batch("ALTER TABLE msg.messages ADD COLUMN state INTEGER NOT NULL DEFAULT 0;")?;
+    for table in ["messages", "msg_cursors"] {
+        let n: i64 = db.query_row(
+            "SELECT COUNT(*) FROM msg.sqlite_master WHERE type='table' AND name=?1",
+            params![table],
+            |r| r.get(0),
+        )?;
+        if n == 0 {
+            return Err(anyhow!("会话库缺少表 msg.{table}；请用盘古工具重建库"));
+        }
     }
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS msg.msg_cursors (\
-             user_id INTEGER NOT NULL,\
-             conv_id INTEGER NOT NULL,\
-             last_id INTEGER NOT NULL,\
-             updated_at INTEGER NOT NULL,\
-             PRIMARY KEY (user_id,conv_id)\
-         );",
-    )?;
+    let cols: Vec<String> = {
+        let mut stmt = db.prepare("PRAGMA msg.table_info(messages)")?;
+        stmt.query_map([], |r| r.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    if !cols.iter().any(|c| c == "state") {
+        return Err(anyhow!("会话库 messages 缺少 state 列；请用盘古工具重建库"));
+    }
     *ready = true;
     Ok(())
 }
@@ -303,7 +298,9 @@ pub(crate) fn send_message(
         )?;
     }
 
-    let mut offline = Vec::new();
+    // 实时推送：只对**在线**会话推一次，**不入队**。
+    // 送达的唯一真相是 `msg_cursors`：离线者在登录时按游标差集补发，
+    // 无需「发送瞬间记一张名单、登录推完即删」（2026-12-06 统一，offline_queue 已删）。
     for &m in &members_raw {
         let mid = to_wire(m);
         let token_of = {
@@ -317,18 +314,7 @@ pub(crate) fn send_message(
             };
             if let Some(s) = target {
                 s.push(ServerMsg::Message { message: msg.clone() });
-                continue;
             }
-        }
-        offline.push(mid);
-    }
-    if !offline.is_empty() {
-        let db = state.db.lock().unwrap();
-        for uid in offline {
-            db.execute(
-                "INSERT OR IGNORE INTO offline_queue (user_id,message_id) VALUES (?1,?2)",
-                params![to_raw(&uid)?, id_raw],
-            )?;
         }
     }
     state.audit(

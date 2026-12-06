@@ -30,9 +30,9 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use rusqlite::params;
 
-use a11::model::{ServerMsg, WireBlock};
+use a11::model::{IdKind, ServerMsg, WireBlock};
 use a11::terminal::STATE_ABNORMAL;
-use a11::util::guid_text_to_blob;
+use a11::util::{guid_text_to_blob, to_wire};
 
 use crate::state::{AppState, Session};
 
@@ -98,39 +98,64 @@ pub(crate) fn recognized_device(
     Ok((tid, owner, state_bits))
 }
 
-/// 校验写权：拥有者设备才可上传。
+/// 校验写权：**资源拥有人 + 其名下唯一设备**才可上传（2026-12-06 统一）。
 ///
-/// 链路：登录态 → `recognized_device` → 设备 owner == 登录者。
+/// 链路（唯一一条，不再有第二套判定）：
+/// `资源(scope) → main.resources.owner_id → 该 owner 名下唯一设备 → 与请求 device 比对`。
+///
+/// - 设备必须已登记且非核实异常（[`recognized_device`]）；
+/// - 资源 owner = 0（PANGU，建库阶段）时放行登录者，但 device_id 仍不可为空；
+/// - 资源 owner 是服务器（`IdKind::Server`）时拒绝客户端写——服务器写自己的库，
+///   不走这条链路；
+/// - owner 必须等于登录者，且 owner 名下设备必须唯一（多台则路由不唯一，拒绝）。
+/// - `block_readers` 的 own 行**不再参与判权**（它只是投递名单）。
+///
 /// 返回上传者（登录 uid，线上十进制串）供审计使用。
-///
-/// 未登录时的写入走 `api_resource::check_anon_pangu_write`（盘古身份匿名通道），
-/// 不经本函数——本函数语义就是"未登录不可写"。
 pub(crate) fn check_write_auth(
     state: &AppState,
     session: &Arc<Session>,
     device_id: &str,
+    scope: &str,
 ) -> Result<String> {
     let me = session.current_uid()?; // 未登录不可写
-
-    // 0 号（PANGU）是万物起源、移交前的初始拥有人（own=0，仅 0 号可写）：
-    // 要求 device_id 非空，但不强制反查设备——移交完成前的系统级写入走此路径。
-    if me == "0" {
-        if device_id.trim().is_empty() {
-            return Err(anyhow!("设备未认可：缺少 device_id"));
-        }
-        return Ok(me);
+    if device_id.trim().is_empty() {
+        return Err(anyhow!("设备未认可：缺少 device_id"));
     }
 
-    let (tid, owner, _state_bits) = {
+    let owner = crate::api_resource::resource_owner(state, scope)?.unwrap_or(0);
+    // 建库阶段：三类资源 own 仍挂 0 号（PANGU），要求登录即可写。
+    if owner == 0 {
+        return Ok(me);
+    }
+    if ((owner >> 48) & 0x3FFF) as u16 == IdKind::Server.to_u16() {
+        return Err(anyhow!("该资源由服务器拥有，客户端不可写"));
+    }
+    let owner_wire = to_wire(owner);
+    if owner_wire != me {
+        return Err(anyhow!(
+            "你不是该资源的拥有者（scope={scope}，owner={owner_wire}，login={me}）"
+        ));
+    }
+
+    let (tid, dev_owner, _state_bits) = {
         let db = state.db.lock().unwrap();
         recognized_device(&db, device_id)?
     };
-
-    // 其余登录者要求设备 owner == 登录 uid（均为线上十进制串）。
-    let owner_wire = a11::util::to_wire(owner);
-    if owner_wire != me {
+    if dev_owner != owner {
         return Err(anyhow!(
-            "设备归属与上传者不一致（terminal={tid}，owner={owner_wire}，login={me}）"
+            "设备不属于资源拥有人（terminal={tid}，设备 owner={}，资源 owner={owner_wire})",
+            to_wire(dev_owner)
+        ));
+    }
+    let devices: i64 = {
+        let db = state.db.lock().unwrap();
+        db.query_row("SELECT COUNT(*) FROM main.terminals WHERE owner=?1", params![owner], |r| {
+            r.get(0)
+        })?
+    };
+    if devices != 1 {
+        return Err(anyhow!(
+            "资源拥有人名下需唯一设备（当前 {devices} 台），请先在资产库整理后再写"
         ));
     }
     Ok(me)
@@ -143,7 +168,7 @@ pub(crate) fn push_hr_block(
     device_id: &str,
     block: &WireBlock,
 ) -> Result<Vec<ServerMsg>> {
-    let uploader = check_write_auth(state, session, device_id)?;
+    let uploader = check_write_auth(state, session, device_id, crate::api_resource::SCOPE_HR)?;
     ensure_tables(state)?;
 
     let is_full = block.id == "0";

@@ -115,24 +115,27 @@ pub(crate) fn login(
         conversations,
     });
 
-    // 离线消息补发：作为登录响应直接返回
+    // 未读补发：按**游标差集**取（不再有离线队列）。
+    // 判据只有一条：该会话里 id 大于我的已读游标、且不是我发的消息。
+    // 不删任何东西——补发只是把「你还没拉到」的东西先给你一份，
+    // 你渲染后推进游标，下次登录自然不会再拿到（送达真相 = msg_cursors）。
+    crate::api_chat::ensure_chat_tables(state)?;
     let pending: Vec<Message> = {
         let db = state.db.lock().unwrap();
         let mut stmt = db.prepare(
             "SELECT m.id, m.conv_id, m.sender_id, m.sender_name, m.content, m.created_at,
                     COALESCE(m.state,0)
-             FROM offline_queue q JOIN messages m ON m.id = q.message_id
-             WHERE q.user_id = ?1 ORDER BY m.created_at",
+             FROM msg.messages m
+             JOIN msg.relations r ON r.parent = m.conv_id AND r.id = ?1
+             LEFT JOIN msg.msg_cursors c ON c.user_id = ?1 AND c.conv_id = m.conv_id
+             WHERE m.sender_id <> ?1 AND m.id > COALESCE(c.last_id,0)
+             ORDER BY m.id LIMIT 200",
         )?;
         let rows = stmt.query_map(params![id_raw], row_to_message)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()?
     };
     for m in &pending {
         out.push(ServerMsg::Message { message: m.clone() });
-    }
-    if !pending.is_empty() {
-        let db = state.db.lock().unwrap();
-        db.execute("DELETE FROM offline_queue WHERE user_id=?1", params![id_raw])?;
     }
     out.push(ServerMsg::OfflineDelivered {
         count: pending.len(),

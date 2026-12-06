@@ -5,7 +5,7 @@
 //!   服务端只调 [`open_db`]（打开既有库并校验结构，不新建、不迁移、不注入），
 //!   避免任何"服务端自动生成身份"的逻辑形成后门（2026-11-29 定调）。
 //! - 单连接 ATTACH 三库：`main` = 身份库（人/部门/设备/身份证 + 运行日志 app_log），
-//!   `msg` = 会话库（groups/relations/messages/offline_queue），`res` = 资源库（当前无表，
+//!   `msg` = 会话库（groups/relations/messages/msg_cursors），`res` = 资源库（当前无表，
 //!   保留文件供后续资源模型落表）。盘古建库时写第一条审计，服务端日志是它的延续，
 //!   两者共用 main.app_log。所有 app_log SQL 显式写 `main.` 限定，避免 SQLite 按
 //!   temp→main→attached 顺序误路由到资源库。
@@ -29,7 +29,7 @@ pub const HR_DB_FILE: &str = "a11_hr.db";
 pub const IT_DB_FILE: &str = "a11_it.db";
 /// 兼容旧常量名（源码内多处引用）；文件名已改为 IT 库。
 pub const RESOURCE_DB_FILE: &str = IT_DB_FILE;
-/// 会话库固定为身份库同目录 `a11_message.db`，含 groups/relations/messages/offline_queue。
+/// 会话库固定为身份库同目录 `a11_message.db`，含 groups/relations/messages/msg_cursors。
 /// 会话数据与身份数据分文件：身份库不再承载任何聊天/群成员关系。
 pub const MESSAGE_DB_FILE: &str = "a11_message.db";
 /// 运行日志表名（建在身份库 main：盘古建表并写建库审计，服务端续写，管理口/盘古预览读）。
@@ -283,7 +283,13 @@ const HR_SCHEMA: &str = "
          CREATE INDEX IF NOT EXISTS idx_hr_change_uid ON hr_change(user_id);
          CREATE INDEX IF NOT EXISTS idx_hr_certificate_uid ON hr_certificate(user_id);";
 
-/// 会话库表结构：groups/relations（会话与成员）+ messages/offline_queue（消息与离线补发）。
+/// 会话库表结构：groups/relations（会话与成员）+ messages（消息本体）+ msg_cursors（已读游标）。
+///
+/// **投递只有一个真相：`msg_cursors.last_id`**（2026-12-06 统一，删 `offline_queue`）。
+/// 旧表把「推过一次」当送达（推完即删、无 ack），与游标的「拉到过」是两个定义，
+/// 导致撤回判干净、下次登录却又推一遍。现在只在发送时向在线会话做实时推送，
+/// 离线者登录时按游标差集补发——队列语义自动由游标表达。
+///
 /// 建在 ATTACH 的 `msg` 库；索引名带 `msg.` 限定，表名用未限定名由 SQLite 路由。
 const MESSAGE_SCHEMA: &str = "
          CREATE TABLE IF NOT EXISTS msg.groups (
@@ -301,12 +307,15 @@ const MESSAGE_SCHEMA: &str = "
              sender_id INTEGER NOT NULL,
              sender_name TEXT NOT NULL,
              content TEXT NOT NULL,
-             created_at TEXT NOT NULL
+             created_at TEXT NOT NULL,
+             state INTEGER NOT NULL DEFAULT 0   -- 0 正常 / 1 已编辑 / 2 已撤回（块不可变，只记作废事实）
          );
-         CREATE TABLE IF NOT EXISTS msg.offline_queue (
+         CREATE TABLE IF NOT EXISTS msg.msg_cursors (
              user_id INTEGER NOT NULL,
-             message_id INTEGER NOT NULL,
-             PRIMARY KEY (user_id, message_id)
+             conv_id INTEGER NOT NULL,
+             last_id INTEGER NOT NULL,
+             updated_at INTEGER NOT NULL,
+             PRIMARY KEY (user_id, conv_id)
          );
          CREATE INDEX IF NOT EXISTS msg.idx_msg_conv ON messages(conv_id, created_at);";
 
@@ -343,6 +352,72 @@ pub const RESOURCE_SCHEMA_SLIM: &str = "
              purchase_date INTEGER NOT NULL DEFAULT 0
          );
          CREATE UNIQUE INDEX IF NOT EXISTS res.idx_monitors_asset_no ON monitors(asset_no) WHERE asset_no<>'';";
+
+/// 资源模型表（建在身份库 `main`，full / slim 两版共用）。
+///
+/// 2026-12-06 统一：这几张表是**结构**，建表权归盘古（`init_db_at` 统一执行），
+/// 服务端只校验存在性、只写数据。此前由 `flow_engine::ensure_tables` 在运行时
+/// 建表，等于服务端在身份库里造结构，与「身份库结构只在盘古定义」冲突。
+///
+/// - `server_info`：服务器实例自身的键值（`server_id` 固化于此，重启不变）；
+/// - `resource_types`：资源/流程类型（模板）。是**数据**，新增类型插一行即可，不占 IdKind；
+/// - `resources`：资源本体，`owner_id` 是归属**唯一真源**（块只是搬运工，无权限概念）；
+/// - `flows`：流程实例（独立 kind `0x0011`），`holder_id` 是当前唯一写权持有者；
+/// - `flow_steps`：流程时间轴（每一步谁交给谁、什么动作）。
+pub const RESOURCE_MODEL_SCHEMA: &str = "
+         CREATE TABLE IF NOT EXISTS server_info (
+             k TEXT PRIMARY KEY,
+             v TEXT NOT NULL DEFAULT ''
+         );
+         CREATE TABLE IF NOT EXISTS resource_types (
+             id INTEGER PRIMARY KEY,
+             code TEXT NOT NULL UNIQUE,
+             name TEXT NOT NULL DEFAULT '',
+             storage_mode INTEGER NOT NULL,      -- 1 增量（过程物）/ 2 全量（结果物，流程一律 2）
+             schema_json TEXT NOT NULL DEFAULT ''
+         );
+         CREATE TABLE IF NOT EXISTS resources (
+             id INTEGER PRIMARY KEY,
+             name TEXT NOT NULL DEFAULT '',
+             kind_id INTEGER NOT NULL,           -- → resource_types.id
+             parent_id INTEGER NOT NULL DEFAULT 0, -- 组 / 用户（归属层级）
+             ref_id INTEGER NOT NULL DEFAULT 0,  -- 业务对象引用（会话资源 = group id）
+             owner_id INTEGER NOT NULL,          -- 源头拥有者，唯一真源
+             state INTEGER NOT NULL,             -- 1 活跃 / 2 办结 / 3 归档
+             created_at INTEGER NOT NULL,
+             archived_at INTEGER
+         );
+         CREATE INDEX IF NOT EXISTS idx_resources_owner ON resources(owner_id);
+         CREATE INDEX IF NOT EXISTS idx_resources_kind ON resources(kind_id);
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_resources_ref
+             ON resources(kind_id, ref_id) WHERE ref_id<>0;
+         CREATE TABLE IF NOT EXISTS flows (
+             id INTEGER PRIMARY KEY,             -- kind = Flow（0x0011）
+             type_id INTEGER NOT NULL,           -- → resource_types.id（流程模板）
+             initiator_id INTEGER NOT NULL,      -- 发起者（人 / 服务器）
+             holder_id INTEGER NOT NULL,         -- 当前持有者：唯一可写者（move 语义）
+             resource_id INTEGER NOT NULL DEFAULT 0, -- 关联的完整资源（会话资源等）
+             correlation_id INTEGER NOT NULL DEFAULT 0, -- 聚合键（群消息 = message id）
+             state INTEGER NOT NULL,             -- 1 流转中 / 2 办结 / 3 打回 / 4 抛弃 / 5 全盘否定
+             seq INTEGER NOT NULL DEFAULT 1,
+             payload TEXT NOT NULL DEFAULT '',   -- 全量块与时序无关的载荷（流程体量小，全量传输）
+             outcome TEXT NOT NULL DEFAULT '',   -- 结局说明
+             created_at INTEGER NOT NULL,
+             closed_at INTEGER
+         );
+         CREATE INDEX IF NOT EXISTS idx_flows_corr ON flows(correlation_id);
+         CREATE INDEX IF NOT EXISTS idx_flows_holder ON flows(holder_id, state);
+         CREATE TABLE IF NOT EXISTS flow_steps (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             flow_id INTEGER NOT NULL,
+             seq INTEGER NOT NULL,
+             from_holder INTEGER NOT NULL,
+             to_holder INTEGER NOT NULL,
+             action TEXT NOT NULL,
+             note TEXT NOT NULL DEFAULT '',
+             at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_flow_steps_flow ON flow_steps(flow_id, seq);";
 
 /// 瘦身版身份库主 schema（阶段二，须盘古重建库，不做在线迁移）。
 ///
@@ -418,7 +493,8 @@ const IDENTITY_SCHEMA_SLIM: &str = "PRAGMA journal_mode=WAL;
 /// IT 源库表结构（`a11_it.db`，盘古先建）：**身份库压缩前的全部字段**。
 /// `terminals` 25 列（认定锚点 + 全部资产参数），`monitors` / macs / disks 为资产附表；
 /// 身份库只从这些表提取 11 列锚点+归属形成瘦身副本。资源侧表（it_assets / 链 /
-/// block_readers / flow_cache）由服务端 `api_resource` / `api_flow` 幂等追加，不在此处。
+/// block_readers）由服务端 `api_resource` 幂等追加；`resources` / `flows` 等结构归盘古
+/// （见 [`RESOURCE_MODEL_SCHEMA`]），服务端只校验与写数据。
 pub const IT_SOURCE_SCHEMA: &str = "
          CREATE TABLE IF NOT EXISTS terminals (
              id INTEGER PRIMARY KEY,
@@ -736,11 +812,14 @@ fn verify_identity(conn: &Connection, slim: bool) -> Result<()> {
         &[
             "users", "terminals", "departments", "department_members", APP_LOG_TABLE,
             "terminal_macs", "terminal_disks",
+            // 资源模型（owner / 流程）与 server_info：结构由盘古建，服务端只校验。
+            "server_info", "resource_types", "resources", "flows", "flow_steps",
         ]
     } else {
         &[
             "users", "terminals", "departments", "department_members", APP_LOG_TABLE,
             "monitors", "terminal_macs", "terminal_disks",
+            "server_info", "resource_types", "resources", "flows", "flow_steps",
         ]
     };
     for table in main_tables {
@@ -870,9 +949,9 @@ fn verify_identity(conn: &Connection, slim: bool) -> Result<()> {
             }
         }
     }
-    for table in ["messages", "offline_queue"] {
+    for table in ["messages", "msg_cursors"] {
         if count_table(conn, "main", table)? > 0 {
-            bail!("身份库不应含资源表 {table}；请用盘古工具重建库");
+            bail!("身份库不应含会话表 {table}；请用盘古工具重建库");
         }
     }
     Ok(())
@@ -920,9 +999,12 @@ fn init_db_at(
     let conn = Connection::open(db_path).context("打开/创建身份库失败")?;
     // 根节点高位必须是 Department kind（0x0004），不是裸 0（裸 0 的 kind 是 User/PANGU）。
     conn.execute_batch(schema).context("创建身份表失败")?;
+    // 资源模型表（owner / 流程登记 / 服务器实例）：结构归盘古，服务端只校验。
+    conn.execute_batch(RESOURCE_MODEL_SCHEMA)
+        .context("创建资源模型表失败")?;
 
     // 身份库不得残留会话/资源表：有则拒绝，避免静默丢数据（开发初期无历史库需迁移）。
-    for table in ["groups", "relations", "messages", "offline_queue"] {
+    for table in ["groups", "relations", "messages", "msg_cursors"] {
         if count_table(&conn, "main", table)? > 0 {
             bail!("身份库内发现会话表 {table}，请先迁移到 {MESSAGE_DB_FILE} 再重建库");
         }
@@ -1086,7 +1168,7 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
     let msg_path = message_db_path(db_path);
     if !msg_path.exists() {
         bail!(
-            "会话库不存在：{}\n请迁移旧库的 groups/relations/messages/offline_queue 或用盘古重建",
+            "会话库不存在：{}\n请迁移旧库的 groups/relations/messages 或用盘古重建",
             msg_path.display()
         );
     }
@@ -1096,7 +1178,7 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
     )
     .context("ATTACH 会话库失败")?;
     conn.execute_batch("PRAGMA msg.journal_mode=WAL;")?;
-    for table in ["groups", "relations", "messages", "offline_queue"] {
+    for table in ["groups", "relations", "messages", "msg_cursors"] {
         if count_table(&conn, "msg", table)? == 0 {
             bail!("会话库缺少必需表 {table}；请迁移旧数据或用盘古重建库");
         }
@@ -1613,7 +1695,7 @@ mod tests {
                 assert_eq!(count_table(&conn, "main", table).unwrap(), 0);
                 assert_eq!(count_table(&conn, "msg", table).unwrap(), 1);
             }
-            for table in ["messages", "offline_queue"] {
+            for table in ["messages", "msg_cursors"] {
                 assert_eq!(count_table(&conn, "main", table).unwrap(), 0);
                 assert_eq!(count_table(&conn, "msg", table).unwrap(), 1);
             }

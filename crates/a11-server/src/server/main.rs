@@ -191,13 +191,17 @@ async fn run() -> Result<()> {
     };
     let state = AppState::new(conn, ids, cfg, audit);
 
-    // 聊天侧表结构（messages.state 列 + 流程/资源登记表）启动即补齐：
-    // 登录补发离线消息、首次发送、撤回判定都要用到，提前建可让错误在启动日志可见。
+    // 聊天侧表结构（messages.state 列 + 流程/资源登记表）启动即校验：
+    // 结构由盘古建好，服务端只确认，缺表直接在启动日志里可见。
     if let Err(e) = api_chat::ensure_chat_tables(&state) {
-        bootlog::log_line(&format!("[警告] 聊天表结构补齐失败：{e:#}"));
+        bootlog::log_line(&format!("[警告] 聊天表结构校验失败：{e:#}"));
     }
     if let Err(e) = flow_engine::ensure_tables(&state) {
-        bootlog::log_line(&format!("[警告] 流程/资源登记表补齐失败：{e:#}"));
+        bootlog::log_line(&format!("[警告] 流程/资源表结构校验失败：{e:#}"));
+    }
+    // 三类资源本体（人事 / IT / 身份库）登记到 main.resources，判权与读者名单开箱可用。
+    if let Err(e) = api_resource::ensure_scope_resources(&state) {
+        bootlog::log_line(&format!("[警告] 资源本体登记失败：{e:#}"));
     }
 
     // 关停信号：管理口发送 Stop/Restart，业务口与管理口各自监听并优雅退出。

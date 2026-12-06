@@ -64,67 +64,26 @@ pub(crate) const TYPE_IT_ASSET_CONFIRM: &str = "it_asset_confirm";
 /// 撤回时间窗口（秒）：超过即「全盘否定」（块可能已被拉走，无法物理回收）。
 pub(crate) const RECALL_WINDOW_SECS: i64 = 300;
 
-/// 幂等建表 + 播种内置类型（身份库 main）。
+/// 校验资源模型表已由盘古建好（**服务端不再建表**）。
 ///
-/// 建表权在盘古，但运行库不便为加表重建，服务端以 `IF NOT EXISTS` 幂等追加
-/// （与资源侧 `ensure_tables` 同模式：只加不改，不动既有表结构）。
+/// 2026-12-06 统一：`server_info` / `resource_types` / `resources` / `flows` /
+/// `flow_steps` 的结构定义在 `a11::db::RESOURCE_MODEL_SCHEMA`，由盘古建库时执行。
+/// 服务端在此只确认存在，缺表直接报「请用盘古重建库」——不让服务端在身份库里
+/// 顺手造结构（那会让「结构定义权只在盘古」这条约定形同虚设）。
 pub(crate) fn ensure_tables(state: &AppState) -> Result<()> {
     let db = state.db.lock().unwrap();
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS main.server_info (\
-             k TEXT PRIMARY KEY,\
-             v TEXT NOT NULL DEFAULT ''\
-         );\
-         CREATE TABLE IF NOT EXISTS main.resource_types (\
-             id INTEGER PRIMARY KEY,\
-             code TEXT NOT NULL UNIQUE,\
-             name TEXT NOT NULL DEFAULT '',\
-             storage_mode INTEGER NOT NULL,\
-             schema_json TEXT NOT NULL DEFAULT ''\
-         );\
-         CREATE TABLE IF NOT EXISTS main.resources (\
-             id INTEGER PRIMARY KEY,\
-             name TEXT NOT NULL DEFAULT '',\
-             kind_id INTEGER NOT NULL,\
-             parent_id INTEGER NOT NULL DEFAULT 0,\
-             ref_id INTEGER NOT NULL DEFAULT 0,\
-             owner_id INTEGER NOT NULL,\
-             state INTEGER NOT NULL,\
-             created_at INTEGER NOT NULL,\
-             archived_at INTEGER\
-         );\
-         CREATE INDEX IF NOT EXISTS main.idx_resources_owner ON resources(owner_id);\
-         CREATE INDEX IF NOT EXISTS main.idx_resources_kind ON resources(kind_id);\
-         CREATE UNIQUE INDEX IF NOT EXISTS main.idx_resources_ref \
-             ON resources(kind_id, ref_id) WHERE ref_id<>0;\
-         CREATE TABLE IF NOT EXISTS main.flows (\
-             id INTEGER PRIMARY KEY,\
-             type_id INTEGER NOT NULL,\
-             initiator_id INTEGER NOT NULL,\
-             holder_id INTEGER NOT NULL,\
-             resource_id INTEGER NOT NULL DEFAULT 0,\
-             correlation_id INTEGER NOT NULL DEFAULT 0,\
-             state INTEGER NOT NULL,\
-             seq INTEGER NOT NULL DEFAULT 1,\
-             payload TEXT NOT NULL DEFAULT '',\
-             outcome TEXT NOT NULL DEFAULT '',\
-             created_at INTEGER NOT NULL,\
-             closed_at INTEGER\
-         );\
-         CREATE INDEX IF NOT EXISTS main.idx_flows_corr ON flows(correlation_id);\
-         CREATE INDEX IF NOT EXISTS main.idx_flows_holder ON flows(holder_id, state);\
-         CREATE TABLE IF NOT EXISTS main.flow_steps (\
-             id INTEGER PRIMARY KEY AUTOINCREMENT,\
-             flow_id INTEGER NOT NULL,\
-             seq INTEGER NOT NULL,\
-             from_holder INTEGER NOT NULL,\
-             to_holder INTEGER NOT NULL,\
-             action TEXT NOT NULL,\
-             note TEXT NOT NULL DEFAULT '',\
-             at INTEGER NOT NULL\
-         );\
-         CREATE INDEX IF NOT EXISTS main.idx_flow_steps_flow ON flow_steps(flow_id, seq);",
-    )?;
+    for table in ["server_info", "resource_types", "resources", "flows", "flow_steps"] {
+        let n: i64 = db.query_row(
+            "SELECT COUNT(*) FROM main.sqlite_master WHERE type='table' AND name=?1",
+            params![table],
+            |r| r.get(0),
+        )?;
+        if n == 0 {
+            return Err(anyhow!(
+                "身份库缺少资源模型表 main.{table}；请用盘古工具重建库（结构定义权在盘古）"
+            ));
+        }
+    }
     Ok(())
 }
 
