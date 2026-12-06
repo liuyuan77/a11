@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use rusqlite::params;
 
 use a11::model::{block_id_to_wire, IdKind, ResourceView, ServerMsg, WireBlock, WireChange};
@@ -47,6 +47,24 @@ fn history_table(scope: &str) -> String {
     format!("{scope}_chain_history")
 }
 
+/// 块链的投递目标列：`0` = 公开（全员可拉），非 0 = 只投给该工号（盘古定向分发）。
+///
+/// 老库已建表时用 `ALTER TABLE` 幂等补列（表名限定在 res schema，不接受外部拼接）。
+pub(crate) fn ensure_target_column(db: &rusqlite::Connection, table: &str) -> Result<()> {
+    let n: i64 = db.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info(?1,'res') WHERE name='target_user'",
+        params![table],
+        |r| r.get(0),
+    )?;
+    if n == 0 {
+        db.execute_batch(&format!(
+            "ALTER TABLE res.{table} ADD COLUMN target_user INTEGER NOT NULL DEFAULT 0"
+        ))
+        .with_context(|| format!("补 target_user 列失败：res.{table}"))?;
+    }
+    Ok(())
+}
+
 /// 资源库建表 SQL（纯函数，供生产建表与单测共用，杜绝两份 SQL 漂移）。
 fn schema_statements() -> Vec<String> {
     let mut v = vec![concat!(
@@ -72,7 +90,8 @@ fn schema_statements() -> Vec<String> {
             "block TEXT NOT NULL,",
             "device_id TEXT NOT NULL DEFAULT '',",
             "uploader TEXT NOT NULL DEFAULT '',",
-            "created_at INTEGER NOT NULL",
+            "created_at INTEGER NOT NULL,",
+            "target_user INTEGER NOT NULL DEFAULT 0",
             ");",
             "CREATE TABLE IF NOT EXISTS res.{hist} (",
             "seq INTEGER NOT NULL,",
@@ -82,6 +101,7 @@ fn schema_statements() -> Vec<String> {
             "device_id TEXT NOT NULL DEFAULT '',",
             "uploader TEXT NOT NULL DEFAULT '',",
             "created_at INTEGER NOT NULL,",
+            "target_user INTEGER NOT NULL DEFAULT 0,",
             "archived_at INTEGER NOT NULL",
             ");",
         ), chain = chain, hist = hist));
@@ -122,6 +142,11 @@ pub(crate) fn ensure_tables(state: &AppState) -> Result<()> {
     let db = state.db.lock().unwrap();
     for stmt in schema_statements() {
         db.execute_batch(&stmt)?;
+    }
+    // 老库的链已建好：补投递目标列（新表在上面已带该列）。
+    for scope in [SCOPE_IT, SCOPE_IDENTITY] {
+        ensure_target_column(&db, &chain_table(scope))?;
+        ensure_target_column(&db, &history_table(scope))?;
     }
     Ok(())
 }
@@ -226,6 +251,7 @@ pub(crate) fn is_reader(state: &AppState, scope: &str, principal_id: i64) -> Res
 pub(crate) fn pull_scope_blocks(
     state: &AppState,
     scope: &str,
+    me: i64,
     since: &str,
     limit: usize,
 ) -> Result<Vec<ServerMsg>> {
@@ -239,21 +265,27 @@ pub(crate) fn pull_scope_blocks(
     let table = chain_table(scope);
     let (rows, has_more) = {
         let db = state.db.lock().unwrap();
+        // 投递过滤：公开块（target_user=0）人人可拉；定向块只给目标本人。
+        // 盘古指定后「等目标设备出现再下传」= 目标登录前谁都拉不到这几块。
         let mut stmt = db.prepare(&format!(
-            "SELECT block FROM res.{table} WHERE seq > ?1 ORDER BY seq LIMIT ?2"
+            "SELECT seq, block FROM res.{table} \
+             WHERE seq > ?1 AND (target_user=0 OR target_user=?2) ORDER BY seq LIMIT ?3"
         ))?;
-        let all: Vec<String> = stmt
-            .query_map(params![cursor, (take + 1) as i64], |r| r.get::<_, String>(0))?
+        let all: Vec<(i64, String)> = stmt
+            .query_map(params![cursor, me, (take + 1) as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let more = all.len() > take;
         (all.into_iter().take(take).collect::<Vec<_>>(), more)
     };
+    let cursor = rows.last().map(|(s, _)| s.to_string()).unwrap_or_default();
     let blocks = rows
         .into_iter()
-        .filter_map(|json| serde_json::from_str(&json).ok())
+        .filter_map(|(_, json)| serde_json::from_str(&json).ok())
         .collect();
-    // 复用现有 HrBlocks 结构承载任意 scope 的块（前端按 changes[].resource 分派）。
-    Ok(vec![ServerMsg::HrBlocks { blocks, has_more }])
+    // 复用 HrBlocks 结构承载任意 scope 的块（前端按 changes[].resource 分派）。
+    Ok(vec![ServerMsg::HrBlocks { blocks, has_more, cursor }])
 }
 
 /// 生成并写入一份身份库全量副本块（服务器投影产物，移交后 own=Server）。
@@ -621,7 +653,8 @@ pub(crate) fn pull_it_blocks(
     if !crate::api_device::can_read_scope(state, session, SCOPE_IT)? {
         return Err(anyhow!("无权读取 IT 资源块"));
     }
-    pull_scope_blocks(state, SCOPE_IT, since, limit)
+    let me = to_raw(&session.current_uid()?)?;
+    pull_scope_blocks(state, SCOPE_IT, me, since, limit)
 }
 
 /// 身份块拉取入口：全体可读，仅需登录；链空时首次生成一份（避免空副本）。

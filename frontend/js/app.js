@@ -23,6 +23,10 @@ function handleEvent(e) {
       if (typeof maybePromptResourceBinding === 'function') {
         setTimeout(maybePromptResourceBinding, 400);
       }
+      // 内容落地：只在内部页（离线版）执行，拉盘古定向内容 + 回执办结。
+      if (typeof syncContent === 'function') {
+        setTimeout(syncContent, 900);
+      }
       // 非拥有人：把「为什么只能看」说清楚，避免以为系统坏了。
       if (S.device && S.device.read_only) {
         const tip = S.device.role === 'pending'

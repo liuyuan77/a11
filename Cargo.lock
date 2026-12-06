@@ -3823,6 +3823,7 @@ dependencies = [
  "a11-core",
  "a11-terminal",
  "anyhow",
+ "base64 0.22.1",
  "reqwest",
  "rfd",
  "serde",
@@ -4323,9 +4324,13 @@ dependencies = [
  "a11-core",
  "a11-terminal",
  "anyhow",
+ "base64 0.22.1",
  "eframe",
  "embed-resource",
+ "reqwest",
  "rfd",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

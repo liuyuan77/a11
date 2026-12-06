@@ -1,0 +1,453 @@
+//! 盘古定向分发：把一批人事 / IT 内容指定给某个人，等目标设备出现再下传。
+//!
+//! # 为什么是「流程」
+//!
+//! 分发不是广播：盘古在本地选好内容、指定一个接收人，内容要一直等到**那个人的
+//! 设备上线**才算送到。这与流程的语义完全对上——
+//! `initiator = 0 号（盘古）`、`holder = 目标人`、内容块挂在流程时间轴上，
+//! 目标设备出现（登录）→ 拉流程 + 取块 → 落本地 → 回执 `AckDispatch` 办结。
+//! 用户 2026-12-07 定调：「内容大一点的流程」。
+//!
+//! # 谁能发起
+//!
+//! 只认 **0 号 + 无设备会话**（盘古通道）。盘古是起源工具，不受设备准入限制；
+//! 反过来，任何客户端会话（带设备）都发不了分发，避免「谁都往别人机器塞内容」。
+//!
+//! # 投递边界
+//!
+//! 块进链时写 `target_user = 目标人`；拉取侧（`pull_hr_blocks` / `pull_it_blocks`）
+//! 只放行 `target_user=0（公开）` 与 `target_user=我` 的块。因此目标出现前，
+//! 这几块对任何人（包括发起人自己）都不可拉——「等设备出现」是真的等。
+
+use std::sync::Arc;
+
+use anyhow::{anyhow, Result};
+use rusqlite::{params, OptionalExtension};
+use serde_json::json;
+
+use a11::model::{DispatchView, ServerMsg, WireBlock};
+use a11::util::{to_raw, to_wire};
+
+use crate::flow_engine;
+use crate::state::{AppState, Session};
+
+/// 分发流程的类型编码（资源类型表里的 code）。
+pub(crate) const DISPATCH_TYPE: &str = "content_dispatch";
+
+/// 盘古通道：仅 0 号、且会话没有设备上下文。
+///
+/// 无设备是刻意的——盘古跑在服务器本机，本来就不该被「设备归属」绑住；
+/// 有设备的 0 号是「在女娲里登录」，那是普通用户身份，不能发分发。
+fn require_pangu_channel(_state: &AppState, session: &Session) -> Result<i64> {
+    let me = to_raw(&session.current_uid()?)?;
+    if me != a11::db::PANGU_ID {
+        return Err(anyhow!("只有盘古（0 号）可以指定下发内容"));
+    }
+    if session.current_device().is_some() {
+        return Err(anyhow!("盘古通道不能带设备身份：请在盘古工具里操作"));
+    }
+    Ok(me)
+}
+
+/// 校验目标：真实用户、不是 0/1 占位号。
+fn require_target(state: &AppState, target: i64) -> Result<()> {
+    if target == a11::db::PANGU_ID || target == a11::db::ASSET_ANON_ID {
+        return Err(anyhow!("0 号与 1 号是系统占位账号，不能作为内容接收人"));
+    }
+    let db = state.db.lock().unwrap();
+    let n: i64 = db.query_row(
+        "SELECT COUNT(*) FROM main.users WHERE id=?1",
+        params![target],
+        |r| r.get(0),
+    )?;
+    if n == 0 {
+        return Err(anyhow!("目标用户不存在：{}", to_wire(target)));
+    }
+    Ok(())
+}
+
+/// 盘古发起一次定向分发：写块（只投给目标）+ 开一条流程（holder=目标人）。
+pub(crate) fn dispatch_content(
+    state: &AppState,
+    session: &Arc<Session>,
+    scope: &str,
+    target: &str,
+    summary: &str,
+    block: &WireBlock,
+) -> Result<Vec<ServerMsg>> {
+    let me = require_pangu_channel(state, session)?;
+    let target_raw = to_raw(target)?;
+    require_target(state, target_raw)?;
+    if !matches!(scope, "hr" | "it") {
+        return Err(anyhow!("分发 scope 只能是 hr / it，收到 {scope}"));
+    }
+    if block.changes.is_empty() {
+        return Err(anyhow!("内容块为空：没有可下发的变化"));
+    }
+    if block.id.is_empty() || block.end.is_empty() {
+        return Err(anyhow!("内容块缺少 id/end 游标"));
+    }
+    if block
+        .changes
+        .iter()
+        .any(|c| a11::model::block_id_from_wire(&c.resource).is_none())
+    {
+        return Err(anyhow!("内容块里有无法识别的资源 id"));
+    }
+
+    // hr 链由 api_sync 建，it 链由 api_resource 建——按 scope 找对建表入口。
+    crate::api_sync::ensure_chain_for(state, scope)?;
+    let table = format!("{scope}_chain");
+    let hist = format!("{scope}_chain_history");
+    let is_full = block.id == "0";
+    let payload = serde_json::to_string(block)?;
+    let now = a11::util::datetime_i64();
+    let uploader = to_wire(me);
+
+    let seq: i64 = {
+        let mut db = state.db.lock().unwrap();
+        let tx = db.transaction()?;
+        if is_full {
+            tx.execute(
+                &format!(
+                    "INSERT INTO res.{hist} \
+                     (seq,start,end,block,device_id,uploader,created_at,target_user,archived_at) \
+                     SELECT seq,start,end,block,device_id,uploader,created_at,target_user,?1 \
+                     FROM res.{table}"
+                ),
+                params![now],
+            )?;
+            tx.execute(&format!("DELETE FROM res.{table}"), [])?;
+        }
+        tx.execute(
+            &format!(
+                "INSERT INTO res.{table} (start,end,block,device_id,uploader,created_at,target_user) \
+                 VALUES (?1,?2,?3,'',?4,?5,?6)"
+            ),
+            params![block.id, block.end, payload, uploader, now, target_raw],
+        )?;
+        let seq = tx.last_insert_rowid();
+        tx.commit()?;
+        seq
+    };
+
+    let summary = if summary.trim().is_empty() {
+        format!("{scope} 内容 {} 项", block.changes.len())
+    } else {
+        summary.trim().to_string()
+    };
+    let flow_id = flow_engine::open_flow(
+        state,
+        &flow_engine::FlowSpec {
+            type_code: DISPATCH_TYPE.to_string(),
+            type_name: "内容分发".to_string(),
+            initiator: me,
+            holder: target_raw,
+            resource_id: 0,
+            correlation_id: 0,
+            payload: json!({
+                "scope": scope,
+                "seq": seq.to_string(),
+                "summary": summary,
+                "count": block.changes.len(),
+            })
+            .to_string(),
+            action: "dispatch".to_string(),
+            note: summary.clone(),
+        },
+    )?;
+
+    state.audit(
+        "content_dispatch",
+        &uploader,
+        &format!(
+            "scope={scope} target={} block={}..{} count={} seq={seq} flow={}",
+            to_wire(target_raw),
+            block.id,
+            block.end,
+            block.changes.len(),
+            to_wire(flow_id)
+        ),
+    );
+
+    Ok(vec![ServerMsg::DispatchState {
+        items: vec![DispatchView {
+            flow_id: to_wire(flow_id),
+            scope: scope.to_string(),
+            summary,
+            sender_id: to_wire(me),
+            state: "active".to_string(),
+            created_at: to_wire(now),
+        }],
+    }])
+}
+
+/// 目标设备上线后查自己的分发（holder=我）。只返回自己的，别人看不到。
+pub(crate) fn list_dispatches(
+    state: &AppState,
+    session: &Arc<Session>,
+) -> Result<Vec<ServerMsg>> {
+    let me = to_raw(&session.current_uid()?)?;
+    let rows: Vec<(i64, i64, String, i64, i64)> = {
+        let db = state.db.lock().unwrap();
+        let mut stmt = db.prepare(
+            "SELECT f.id, f.state, f.payload, f.created_at, f.initiator_id \
+             FROM main.flows f JOIN main.resource_types t ON t.id=f.type_id \
+             WHERE t.code=?1 AND f.holder_id=?2 ORDER BY f.created_at DESC LIMIT 100",
+        )?;
+        stmt.query_map(params![DISPATCH_TYPE, me], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let items = rows
+        .into_iter()
+        .map(|(id, st, payload, created_at, initiator)| {
+            let p: serde_json::Value =
+                serde_json::from_str(&payload).unwrap_or_else(|_| json!({}));
+            DispatchView {
+                flow_id: to_wire(id),
+                scope: p.get("scope").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                summary: p
+                    .get("summary")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                sender_id: to_wire(initiator),
+                state: flow_engine::state_text(st).to_string(),
+                created_at: to_wire(created_at),
+            }
+        })
+        .collect();
+    Ok(vec![ServerMsg::DispatchState { items }])
+}
+
+/// 目标设备把内容落到本地后回执：流程办结，holder 交回发起人（0 号）。
+pub(crate) fn ack_dispatch(
+    state: &AppState,
+    session: &Arc<Session>,
+    flow_id: &str,
+) -> Result<Vec<ServerMsg>> {
+    let me = to_raw(&session.current_uid()?)?;
+    let fid = to_raw(flow_id)?;
+    let (holder, st, initiator): (i64, i64, i64) = {
+        let db = state.db.lock().unwrap();
+        db.query_row(
+            "SELECT holder_id, state, initiator_id FROM main.flows \
+             WHERE id=?1 AND type_id=(SELECT id FROM main.resource_types WHERE code=?2)",
+            params![fid, DISPATCH_TYPE],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(|| anyhow!("没有这条分发流程"))?
+    };
+    if holder != me {
+        return Err(anyhow!("这条分发不属于你（未到你的环节）"));
+    }
+    if st != flow_engine::FLOW_ACTIVE {
+        return Err(anyhow!("这条分发已办结或已作废"));
+    }
+    flow_engine::close_flow(
+        state,
+        fid,
+        flow_engine::FLOW_CLOSED,
+        "acknowledged",
+        me,
+        initiator,
+        "ack",
+        "内容已落到本地",
+    )?;
+    state.audit(
+        "content_dispatch_ack",
+        &to_wire(me),
+        &format!("flow={} 已落本地，流程办结", to_wire(fid)),
+    );
+    Ok(vec![ServerMsg::DispatchAcked {
+        flow_id: to_wire(fid),
+    }])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    use a11::model::{block_id_to_wire, BeijingTimeId};
+    use a11::util::to_raw;
+
+    fn test_state(tag: &str) -> (AppState, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("a11_dispatch_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("a11_identity.db");
+        let mut ids = BeijingTimeId::new(0);
+        let conn = a11::db::create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
+        let cfg = crate::config::SecurityConfig {
+            tls: false,
+            tls_cert: String::new(),
+            tls_key: String::new(),
+            public_https: false,
+            allowed_origins: Vec::new(),
+            session_ttl: Duration::from_secs(3600),
+            login_max_fail: 5,
+            pangu_login_max_fail: 3,
+            ip_login_max_fail: 20,
+            login_lock: Duration::from_secs(60),
+            audit_log: String::new(),
+        };
+        (AppState::new(conn, ids, cfg, None), dir)
+    }
+
+    fn add_user(state: &AppState, id: i64, name: &str) {
+        let db = state.db.lock().unwrap();
+        db.execute(
+            "INSERT INTO main.users (id,password,name,phone,email) VALUES (?1,'x',?2,'','')",
+            params![id, name],
+        )
+        .unwrap();
+    }
+
+    fn session(state: &AppState, uid: &str) -> Arc<Session> {
+        let s = Arc::new(Session::default());
+        state.bind_session("t-dispatch", &s, uid.to_string());
+        s
+    }
+
+    fn sample_block(now: i64) -> WireBlock {
+        WireBlock {
+            id: (now - 1).to_string(),
+            end: now.to_string(),
+            changes: vec![a11::model::WireChange {
+                op: 2,
+                resource: block_id_to_wire(100),
+                payload: a11::model::payload_to_wire(br#"{"kind":"user"}"#),
+            }],
+        }
+    }
+
+    /// 定向：只有目标拉得到，别人（含发起人）拉不到。
+    #[test]
+    fn only_target_can_pull_dispatched_block() {
+        let (st, dir) = test_state("target");
+        add_user(&st, 100, "张三");
+        add_user(&st, 200, "李四");
+        let pangu = session(&st, "0");
+        let now = 1_700_000_000_000i64;
+
+        let r = dispatch_content(&st, &pangu, "hr", "100", "张三的人事档案", &sample_block(now))
+            .unwrap();
+        let flow_id = match &r[0] {
+            ServerMsg::DispatchState { items } => items[0].flow_id.clone(),
+            _ => panic!("期望 DispatchState"),
+        };
+
+        // 链上只有一行，target_user=100
+        {
+            let db = st.db.lock().unwrap();
+            let (n, target): (i64, i64) = db
+                .query_row(
+                    "SELECT COUNT(*), MAX(target_user) FROM res.hr_chain",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(n, 1);
+            assert_eq!(target, 100, "块必须只投给目标人");
+            let holder: i64 = db
+                .query_row("SELECT holder_id FROM main.flows WHERE id=?1", params![to_raw(&flow_id).unwrap()], |r| r.get(0))
+                .unwrap();
+            assert_eq!(holder, 100, "流程持棒人 = 目标人");
+        }
+
+        // 目标拉得到；非目标拉不到；发起人自己也拉不到
+        let (t_blocks, _) = pull_blocks(&st, "hr", 100);
+        assert_eq!(t_blocks.len(), 1, "目标应拉到 1 块");
+        let (other_blocks, _) = pull_blocks(&st, "hr", 200);
+        assert_eq!(other_blocks.len(), 0, "非目标不应拉到定向块");
+        let (pangu_blocks, _) = pull_blocks(&st, "hr", 0);
+        assert_eq!(pangu_blocks.len(), 0, "发起人也不应拉到（内容只给目标）");
+
+        // 目标回执 → 流程办结，holder 回发起人
+        let s100 = session(&st, "100");
+        ack_dispatch(&st, &s100, &flow_id).unwrap();
+        {
+            let db = st.db.lock().unwrap();
+            let (holder, state): (i64, i64) = db
+                .query_row(
+                    "SELECT holder_id, state FROM main.flows WHERE id=?1",
+                    params![to_raw(&flow_id).unwrap()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(state, flow_engine::FLOW_CLOSED);
+            assert_eq!(holder, 0, "办结后棒回发起人");
+        }
+        // 重复回执被拒（已办结）
+        assert!(ack_dispatch(&st, &s100, &flow_id).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 发起权限：不是 0 号 / 带设备 / 目标非法，都发不出去。
+    #[test]
+    fn only_pangu_channel_can_dispatch() {
+        let (st, dir) = test_state("auth");
+        add_user(&st, 100, "张三");
+        let now = 1_700_000_000_000i64;
+        let b = sample_block(now);
+
+        assert!(dispatch_content(&st, &session(&st, "100"), "hr", "100", "", &b).is_err());
+        assert!(dispatch_content(&st, &session(&st, "0"), "identity", "100", "", &b).is_err());
+        assert!(dispatch_content(&st, &session(&st, "0"), "hr", "0", "", &b).is_err());
+        assert!(dispatch_content(&st, &session(&st, "0"), "hr", "1", "", &b).is_err());
+        assert!(dispatch_content(&st, &session(&st, "0"), "hr", "999", "", &b).is_err());
+
+        // 0 号带设备 = 在女娲里登录，不是盘古通道
+        let s0 = session(&st, "0");
+        s0.bind_device(crate::state::DeviceCtx {
+            guid: "11111111-2222-3333-4444-555555555555".to_string(),
+            terminal_id: 1,
+            owner: 0,
+            role: crate::state::DeviceRole::Owner,
+        });
+        assert!(dispatch_content(&st, &s0, "hr", "100", "", &b).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 公开块与定向块并存：目标能看到全部，别人只看得到公开的。
+    #[test]
+    fn public_and_targeted_blocks_mix() {
+        let (st, dir) = test_state("mix");
+        add_user(&st, 100, "张三");
+        add_user(&st, 200, "李四");
+        let pangu = session(&st, "0");
+        let now = 1_700_000_000_000i64;
+
+        // 先往链上放一个公开块（模拟日常链），再定向一块给 100。
+        crate::api_sync::ensure_chain_for(&st, "hr").unwrap();
+        {
+            let db = st.db.lock().unwrap();
+            let json = serde_json::to_string(&sample_block(now)).unwrap();
+            db.execute(
+                "INSERT INTO res.hr_chain (start,end,block,device_id,uploader,created_at,target_user) \
+                 VALUES (?1,?2,?3,'','1',0,0)",
+                params![now.to_string(), (now + 1).to_string(), json],
+            )
+            .unwrap();
+        }
+        dispatch_content(&st, &pangu, "hr", "100", "定向", &sample_block(now + 10)).unwrap();
+
+        let (b100, _) = pull_blocks(&st, "hr", 100);
+        let (b200, _) = pull_blocks(&st, "hr", 200);
+        assert_eq!(b100.len(), 2, "目标：公开 + 定向");
+        assert_eq!(b200.len(), 1, "非目标：只有公开块");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn pull_blocks(state: &AppState, scope: &str, me: i64) -> (Vec<WireBlock>, String) {
+        let msgs = crate::api_resource::pull_scope_blocks(state, scope, me, "", 200).unwrap();
+        match &msgs[0] {
+            ServerMsg::HrBlocks { blocks, cursor, .. } => (blocks.clone(), cursor.clone()),
+            _ => panic!("期望 HrBlocks"),
+        }
+    }
+}

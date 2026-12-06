@@ -29,6 +29,7 @@
 
 mod bridge;
 mod contacts_db;
+mod content_db;
 mod hr_actions;
 mod md;
 mod offline;
@@ -466,6 +467,32 @@ fn md_file_name(path: String) -> String {
     md::file_name_of(&path)
 }
 
+// ---- 内容本地库命令：接收盘古定向下发的人事 / IT 内容 ----
+
+#[tauri::command]
+fn content_cursor(scope: String) -> Result<String, String> {
+    content_db::cursor(&scope)
+}
+
+#[tauri::command]
+fn save_content_blocks(
+    scope: String,
+    blocks: Vec<serde_json::Value>,
+    cursor: String,
+) -> Result<usize, String> {
+    content_db::save_blocks(&scope, &blocks, &cursor)
+}
+
+#[tauri::command]
+fn load_content(scope: String) -> Result<Vec<serde_json::Value>, String> {
+    content_db::load_content(&scope)
+}
+
+#[tauri::command]
+fn content_stats() -> Result<serde_json::Value, String> {
+    content_db::stats()
+}
+
 /// 托盘图标：蓝圆 + 小写 a，与 pangu/asset/server 的 a11 图标统一。
 /// 与 scripts/gen_icons.py 用同一套 5x7 点阵，程序化生成免去 PNG 解码依赖。
 fn solid_icon() -> Image<'static> {
@@ -731,7 +758,11 @@ fn main() {
             md_open,
             md_save,
             md_save_as,
-            md_file_name
+            md_file_name,
+            content_cursor,
+            save_content_blocks,
+            load_content,
+            content_stats
         ])
         // 关闭窗口 = 真正退出，不留在托盘里当“幽灵进程”。
         // 外链壳 / 内部页两态切换时会短暂共存，关掉其一不误杀进程。

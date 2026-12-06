@@ -33,6 +33,7 @@ use a11::model::BeijingTimeId;
 use a11::roster::{parse_roster, write_users, ImportSkipped, RosterUser};
 
 mod db_preview;
+mod dispatch;
 use db_preview::DbPreview;
 
 // build.rs 生成：开天时释放到安装目录的运行时程序（server/nvwa/asset）。
@@ -377,6 +378,90 @@ enum Progress {
     Done(Result<CreateResult, String>),
 }
 
+/// 顶部页签：开天（建库）与分发（指定内容给某人）。
+#[derive(PartialEq, Clone, Copy)]
+enum Tab {
+    Create,
+    Dispatch,
+}
+
+/// 分发页的持久设置：服务器地址与 0 号口令（与 exe 同目录的 pangu_settings.json）。
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct DispatchSettings {
+    #[serde(default)]
+    server: String,
+    #[serde(default)]
+    password: String,
+}
+
+impl DispatchSettings {
+    fn path() -> Option<std::path::PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        Some(exe.parent()?.join("pangu_settings.json"))
+    }
+    fn load() -> Self {
+        Self::path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+    fn save(&self) {
+        if let Some(p) = Self::path() {
+            if let Ok(json) = serde_json::to_string_pretty(self) {
+                let _ = std::fs::write(p, json);
+            }
+        }
+    }
+}
+
+/// 分发页状态：本地库路径、待选清单、勾选项、目标人与后台上传通道。
+struct DispatchUi {
+    server: String,
+    password: String,
+    hr_db: String,
+    it_db: String,
+    people: Vec<dispatch::HrPerson>,
+    terminals: Vec<dispatch::ItTerminal>,
+    picked_people: std::collections::BTreeSet<i64>,
+    picked_terminals: std::collections::BTreeSet<i64>,
+    target: String,
+    busy: bool,
+    rx: Option<Receiver<String>>,
+    logs: Vec<String>,
+}
+
+impl Default for Tab {
+    fn default() -> Self {
+        Tab::Create
+    }
+}
+
+impl Default for DispatchUi {
+    fn default() -> Self {
+        DispatchUi::new("a11_identity.db")
+    }
+}
+
+impl DispatchUi {
+    fn new(db_path: &str) -> Self {
+        let st = DispatchSettings::load();
+        DispatchUi {
+            server: st.server,
+            password: st.password,
+            hr_db: a11::db::hr_db_path(db_path).to_string_lossy().into_owned(),
+            it_db: a11::db::resource_db_path(db_path).to_string_lossy().into_owned(),
+            people: Vec::new(),
+            terminals: Vec::new(),
+            picked_people: Default::default(),
+            picked_terminals: Default::default(),
+            target: String::new(),
+            busy: false,
+            rx: None,
+            logs: Vec::new(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct PanguApp {
     /// 数据库保存位置（用户可选 / 浏览）
@@ -401,6 +486,10 @@ struct PanguApp {
     launch_error: Option<String>,
     /// 身份库结构与表内容只读预览
     preview: DbPreview,
+    /// 当前页签
+    tab: Tab,
+    /// 分发页状态
+    dispatch: DispatchUi,
 }
 
 impl PanguApp {
@@ -410,6 +499,7 @@ impl PanguApp {
             ..Default::default()
         };
         app.preview.refresh(&app.db_path.clone());
+        app.dispatch = DispatchUi::new(&app.db_path.clone());
         app
     }
 
@@ -592,6 +682,114 @@ impl PanguApp {
         }
     }
 
+    // ---------------- 分发页 ----------------
+
+    /// 读本地人事/IT 源库，刷新可分发清单（纯读，同步即可）。
+    fn dispatch_refresh(&mut self) {
+        let d = &mut self.dispatch;
+        d.logs.push(format!("[读取] 人事库：{}", d.hr_db));
+        match dispatch::list_hr_people(&d.hr_db) {
+            Ok(v) => {
+                d.logs.push(format!("[读取] 人事 {} 人", v.len()));
+                d.people = v;
+                d.picked_people.clear();
+            }
+            Err(e) => d.logs.push(format!("[读取] 人事库失败：{e:#}")),
+        }
+        d.logs.push(format!("[读取] IT 库：{}", d.it_db));
+        match dispatch::list_it_terminals(&d.it_db) {
+            Ok(v) => {
+                d.logs.push(format!("[读取] 设备 {} 台", v.len()));
+                d.terminals = v;
+                d.picked_terminals.clear();
+            }
+            Err(e) => d.logs.push(format!("[读取] IT 库失败：{e:#}")),
+        }
+    }
+
+    /// 上传一个 scope 的已勾选内容（后台线程，网络不卡界面）。
+    fn dispatch_send(&mut self, scope: &'static str) {
+        let d = &mut self.dispatch;
+        if d.busy {
+            return;
+        }
+        let ids: Vec<i64> = if scope == "hr" {
+            d.picked_people.iter().copied().collect()
+        } else {
+            d.picked_terminals.iter().copied().collect()
+        };
+        if ids.is_empty() {
+            d.logs.push(format!("[提示] 还没有勾选 {}", if scope == "hr" { "人事记录" } else { "设备" }));
+            return;
+        }
+        let target = match d.target.trim().parse::<i64>() {
+            Ok(t) => t,
+            Err(_) => {
+                d.logs.push("[提示] 请填写目标人工号（纯数字）".to_string());
+                return;
+            }
+        };
+        if target == 0 || target == 1 {
+            d.logs.push("[提示] 0 号与 1 号是系统占位账号，不能接收内容".to_string());
+            return;
+        }
+        let server = d.server.trim().to_string();
+        let password = d.password.clone();
+        if server.is_empty() || password.is_empty() {
+            d.logs.push("[提示] 请先填写服务器地址与 0 号口令".to_string());
+            return;
+        }
+        DispatchSettings { server: server.clone(), password: password.clone() }.save();
+        let (hr_db, it_db) = (d.hr_db.clone(), d.it_db.clone());
+        let summary = if scope == "hr" {
+            format!("人事记录 {} 人", ids.len())
+        } else {
+            format!("设备资料 {} 台", ids.len())
+        };
+        d.logs.push(format!("[上传] {} {} 条 → 目标 {target}…", scope, ids.len()));
+        d.busy = true;
+        let (tx, rx) = channel();
+        d.rx = Some(rx);
+        std::thread::spawn(move || {
+            let now = a11::util::datetime_i64();
+            let built = if scope == "hr" {
+                dispatch::build_hr_blocks(&hr_db, &ids, now)
+            } else {
+                dispatch::build_it_blocks(&it_db, &ids, now)
+            };
+            let msg = match built {
+                Ok(block) => match dispatch::upload_dispatch(
+                    &server, &password, scope, target, &summary, &block,
+                ) {
+                    Ok(flow) => format!(
+                        "[完成] {} 条已上传，流程 {}（{}）；目标设备出现后自动下发",
+                        ids.len(),
+                        flow,
+                        summary
+                    ),
+                    Err(e) => format!("[失败] 上传失败：{e:#}"),
+                },
+                Err(e) => format!("[失败] 组块失败：{e:#}"),
+            };
+            let _ = tx.send(msg);
+        });
+    }
+
+    /// 收上传线程的日志（与建库的 poll 分开，避免互抢 channel）。
+    fn poll_dispatch(&mut self) {
+        let Some(rx) = self.dispatch.rx.take() else { return };
+        let mut done = false;
+        while let Ok(line) = rx.try_recv() {
+            self.dispatch.logs.push(line);
+            done = true;
+        }
+        if done {
+            self.dispatch.busy = false;
+        } else {
+            self.dispatch.rx = Some(rx);
+        }
+    }
+
     fn can_create(&self) -> bool {
         // 有花名册就建库+写人；没有花名册也允许建空库（创世账号 + 本机设备），
         // 之后在网页端逐人录入。只要不在忙、库路径非空即可。
@@ -599,16 +797,156 @@ impl PanguApp {
     }
 }
 
+impl PanguApp {
+    /// 分发页界面：左人事、右设备，勾选 + 填目标工号 → 上传（后台）。
+    fn dispatch_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(
+                "把人事记录 / 设备资料指定给某个人：上传后挂在流程上，等那个人的设备上线才下发。",
+            )
+            .weak(),
+        );
+        ui.add_space(6.0);
+        let mut refresh = false;
+        let mut send_hr = false;
+        let mut send_it = false;
+        {
+            let d = &mut self.dispatch;
+            ui.horizontal(|ui| {
+                ui.label("服务器地址：");
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.server)
+                        .desired_width(260.0)
+                        .hint_text("https://192.168.1.10:42024"),
+                );
+                ui.label("0 号口令：");
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.password)
+                        .password(true)
+                        .desired_width(150.0),
+                );
+            });
+            ui.horizontal(|ui| {
+                refresh = ui.button("刷新本地清单").clicked();
+                ui.label(
+                    egui::RichText::new(format!("人事库 {} ｜ IT 库 {}", d.hr_db, d.it_db)).weak(),
+                );
+            });
+            ui.add_space(6.0);
+            ui.separator();
+            let height = (ui.available_height() - 190.0).max(120.0);
+            ui.columns(2, |cols| {
+                cols[0].heading(format!("人事记录（{}）", d.people.len()));
+                cols[1].heading(format!("设备（{}）", d.terminals.len()));
+                let people = &d.people;
+                let picked_p = &mut d.picked_people;
+                egui::ScrollArea::vertical().id_salt("hr_list").max_height(height).show(&mut cols[0], |ui| {
+                    for p in people {
+                        let mut on = picked_p.contains(&p.id);
+                        let label = format!(
+                            "{}（{}）{}{}",
+                            p.name,
+                            p.id,
+                            p.dept,
+                            if p.has_staff { " · 有档案" } else { "" }
+                        );
+                        if ui.checkbox(&mut on, label).changed() {
+                            if on { picked_p.insert(p.id); } else { picked_p.remove(&p.id); }
+                        }
+                    }
+                });
+                let terms = &d.terminals;
+                let picked_t = &mut d.picked_terminals;
+                egui::ScrollArea::vertical().id_salt("it_list").max_height(height).show(&mut cols[1], |ui| {
+                    for t in terms {
+                        let mut on = picked_t.contains(&t.id);
+                        let label = format!(
+                            "{} ｜ 归属 {}{}",
+                            if t.name.is_empty() { "未知机型".to_string() } else { t.name.clone() },
+                            t.owner,
+                            if t.asset.is_empty() { String::new() } else { format!(" ｜ 资产号 {}", t.asset) }
+                        );
+                        if ui.checkbox(&mut on, label).changed() {
+                            if on { picked_t.insert(t.id); } else { picked_t.remove(&t.id); }
+                        }
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            ui.separator();
+            let n_hr = d.picked_people.len();
+            let n_it = d.picked_terminals.len();
+            ui.horizontal(|ui| {
+                ui.label("目标人工号：");
+                ui.add(egui::TextEdit::singleline(&mut d.target).desired_width(120.0));
+                if ui
+                    .add_enabled(!d.busy && n_hr > 0, egui::Button::new(format!("上传人事（{n_hr}）")))
+                    .clicked()
+                {
+                    send_hr = true;
+                }
+                if ui
+                    .add_enabled(!d.busy && n_it > 0, egui::Button::new(format!("上传设备（{n_it}）")))
+                    .clicked()
+                {
+                    send_it = true;
+                }
+                if d.busy {
+                    ui.spinner();
+                    ui.label("正在上传…");
+                }
+            });
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().id_salt("dispatch_log").max_height(110.0).stick_to_bottom(true).show(ui, |ui| {
+                for line in &d.logs {
+                    ui.monospace(line);
+                }
+            });
+        }
+        if refresh {
+            self.dispatch_refresh();
+        }
+        if send_hr {
+            self.dispatch_send("hr");
+        }
+        if send_it {
+            self.dispatch_send("it");
+        }
+    }
+}
+
 impl eframe::App for PanguApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
+        self.poll_dispatch();
 
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.heading("pangu · a11 数据库初始化");
                 ui.separator();
-                ui.label("选花名册 → 预览 → 选库位置 → 开天（设备/人事随开天落地）");
+                if ui.selectable_label(self.tab == Tab::Create, "开天").clicked() {
+                    self.tab = Tab::Create;
+                }
+                if ui.selectable_label(self.tab == Tab::Dispatch, "分发").clicked()
+                    && self.tab != Tab::Dispatch
+                {
+                    self.tab = Tab::Dispatch;
+                    // 切到分发页：按当前库路径重新定位源库并读一次清单。
+                    self.dispatch.hr_db = a11::db::hr_db_path(&self.db_path)
+                        .to_string_lossy()
+                        .into_owned();
+                    self.dispatch.it_db = a11::db::resource_db_path(&self.db_path)
+                        .to_string_lossy()
+                        .into_owned();
+                    self.dispatch_refresh();
+                }
+                ui.separator();
+                ui.label(match self.tab {
+                    Tab::Create => "选花名册 → 预览 → 选库位置 → 开天（设备/人事随开天落地）",
+                    Tab::Dispatch => "勾选内容 → 填目标工号 → 上传，等对方设备上线再下发",
+                });
             });
             ui.add_space(6.0);
         });
@@ -626,7 +964,8 @@ impl eframe::App for PanguApp {
             ui.add_space(4.0);
         });
 
-        egui::SidePanel::right("preview").show(ctx, |ui| {
+        if self.tab == Tab::Create {
+            egui::SidePanel::right("preview").show(ctx, |ui| {
             ui.heading("预览");
             ui.separator();
             if self.users.is_empty() && self.skipped.is_empty() {
@@ -665,9 +1004,14 @@ impl eframe::App for PanguApp {
                     }
                 });
             }
-        });
+            });
+        }
 
         egui::CentralPanel::default().show(ctx, |ui| {
+            if self.tab == Tab::Dispatch {
+                self.dispatch_ui(ui);
+                return;
+            }
             egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(8.0);
             // 第 1 步：花名册

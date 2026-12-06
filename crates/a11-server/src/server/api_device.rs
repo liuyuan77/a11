@@ -42,6 +42,11 @@ pub(crate) fn resolve_device(
         if me == ASSET_ANON_ID {
             return Ok(None); // asset 资产报送的匿名通道
         }
+        if me == a11::db::PANGU_ID {
+            // 盘古通道：盘古是起源工具，跑在服务器本机、不受设备准入限制
+            // （用户 2026-12-07 定调）。只用来发起定向分发等起源动作。
+            return Ok(None);
+        }
         bail!("请在女娲客户端内登录：浏览器直连没有设备身份，登录被拒绝");
     }
     if me == ASSET_ANON_ID {

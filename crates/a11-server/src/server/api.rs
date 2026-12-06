@@ -12,6 +12,7 @@ use a11::model::{ClientMsg, ServerMsg};
 
 use crate::api_admin;
 use crate::api_device;
+use crate::api_dispatch;
 use crate::api_terminal;
 use crate::api_auth;
 use crate::api_chat;
@@ -41,7 +42,14 @@ pub(crate) fn handle_msg(
                 .map(|d| d.role == DeviceRole::Pending)
                 .unwrap_or(false);
         let self_revoke = matches!(&msg, ClientMsg::RevokeDeviceUser { .. });
-        if !pending_submit && !self_revoke {
+        // 设备未确认也要能收自己的内容（否则「等内容出现」永远卡住）；
+        // 被授权人（granted）不行——那不是他的机器，收到内容等于越权落地。
+        let pending_ack = matches!(&msg, ClientMsg::AckDispatch { .. })
+            && session
+                .current_device()
+                .map(|d| d.role == DeviceRole::Owner || d.role == DeviceRole::Pending)
+                .unwrap_or(true);
+        if !pending_submit && !self_revoke && !pending_ack {
             session.require_writable()?;
         }
     }
@@ -169,6 +177,18 @@ pub(crate) fn handle_msg(
         }
         ClientMsg::ListDeviceUsers {} => api_device::list_device_users(state, session),
 
+        // 盘古定向分发（0 号通道）：内容定向给某人，等其设备出现再下传。
+        ClientMsg::DispatchContent {
+            scope,
+            target,
+            summary,
+            block,
+        } => api_dispatch::dispatch_content(state, session, &scope, &target, &summary, &block),
+        ClientMsg::ListDispatches {} => api_dispatch::list_dispatches(state, session),
+        ClientMsg::AckDispatch { flow_id } => {
+            api_dispatch::ack_dispatch(state, session, &flow_id)
+        }
+
         // 服务器文档（md）：网页版查看/编辑，需登录
         ClientMsg::MdList {} => api_md::md_list(session),
         ClientMsg::MdRead { path } => api_md::md_read(session, &path),
@@ -212,6 +232,8 @@ fn needs_write(msg: &ClientMsg) -> bool {
             | ClientMsg::BindResource { .. }
             | ClientMsg::GrantDeviceUser { .. }
             | ClientMsg::RevokeDeviceUser { .. }
+            | ClientMsg::DispatchContent { .. }
+            | ClientMsg::AckDispatch { .. }
     )
 }
 

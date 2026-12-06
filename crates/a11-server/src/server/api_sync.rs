@@ -52,7 +52,8 @@ fn ensure_tables(state: &AppState) -> Result<()> {
              block TEXT NOT NULL,\
              device_id TEXT NOT NULL DEFAULT '',\
              uploader TEXT NOT NULL DEFAULT '',\
-             created_at INTEGER NOT NULL\
+             created_at INTEGER NOT NULL,\
+             target_user INTEGER NOT NULL DEFAULT 0\
          );\
          CREATE TABLE IF NOT EXISTS res.{HISTORY_TABLE} (\
              seq INTEGER NOT NULL,\
@@ -62,10 +63,27 @@ fn ensure_tables(state: &AppState) -> Result<()> {
              device_id TEXT NOT NULL DEFAULT '',\
              uploader TEXT NOT NULL DEFAULT '',\
              created_at INTEGER NOT NULL,\
+             target_user INTEGER NOT NULL DEFAULT 0,\
              archived_at INTEGER NOT NULL\
          );"
     ))?;
+    // 老库已建表：补投递目标列（0 = 公开，非 0 = 定向给该工号）。
+    crate::api_resource::ensure_target_column(&db, CHAIN_TABLE)?;
+    crate::api_resource::ensure_target_column(&db, HISTORY_TABLE)?;
     Ok(())
+}
+
+/// 按 scope 准备块链（hr 归本模块，it / identity 归 api_resource）。
+///
+/// 盘古分发只关心 hr / it；这里做一次分派，避免调用方自己判断建表入口。
+pub(crate) fn ensure_chain_for(state: &AppState, scope: &str) -> Result<()> {
+    match scope {
+        crate::api_resource::SCOPE_HR => ensure_tables(state),
+        crate::api_resource::SCOPE_IT | crate::api_resource::SCOPE_IDENTITY => {
+            crate::api_resource::ensure_tables(state)
+        }
+        other => Err(anyhow!("未知的资源大类 scope={other}")),
+    }
 }
 
 /// 设备线核验：`device_id(machine_guid) → terminals(id, owner, state)`。
@@ -259,25 +277,35 @@ pub(crate) fn pull_hr_blocks(
         return Err(anyhow!("无权读取人事资源块"));
     }
     ensure_tables(state)?;
+    let me = to_raw(&session.current_uid()?)?;
     let cursor: i64 = if since.is_empty() { 0 } else { since.parse().unwrap_or(0) };
     let take = (limit.clamp(1, 200) + 1) as i64;
     let rows: Vec<(i64, String)> = {
         let db = state.db.lock().unwrap();
+        // 投递过滤：公开块人人可拉；盘古定向块只给目标本人（等其设备出现再下传）。
         let mut stmt = db.prepare(&format!(
-            "SELECT seq, block FROM res.{CHAIN_TABLE} WHERE seq > ?1 ORDER BY seq LIMIT ?2"
+            "SELECT seq, block FROM res.{CHAIN_TABLE} \
+             WHERE seq > ?1 AND (target_user=0 OR target_user=?2) ORDER BY seq LIMIT ?3"
         ))?;
-        stmt.query_map(params![cursor, take], |r| {
+        stmt.query_map(params![cursor, me, take], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?
     };
     let has_more = rows.len() > limit.clamp(1, 200);
+    // 游标 = 本次最后一块的链序号（定向块会让序号跳号，不能靠计数）。
+    let cursor = rows
+        .iter()
+        .take(limit.clamp(1, 200))
+        .last()
+        .map(|(s, _)| s.to_string())
+        .unwrap_or_default();
     let blocks = rows
         .into_iter()
         .take(limit.clamp(1, 200))
         .filter_map(|(_, json)| serde_json::from_str::<WireBlock>(&json).ok())
         .collect();
-    Ok(vec![ServerMsg::HrBlocks { blocks, has_more }])
+    Ok(vec![ServerMsg::HrBlocks { blocks, has_more, cursor }])
 }
 
 #[cfg(test)]

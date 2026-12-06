@@ -250,6 +250,26 @@ pub enum ClientMsg {
     RevokeDeviceUser { user_id: String },
     /// 列出本机的拥有人与被授权人（本机任意登录用户可读）。
     ListDeviceUsers {},
+    /// ===== 盘古定向分发（0 号通道）=====
+    /// 盘古在本地选好一批人事/IT 内容，**指定给某个人**，打成增量块上传。
+    /// 服务器把块存进对应链（只投给该人）并建一条 `content_dispatch` 流程，
+    /// `holder` = 目标人——目标设备一直不出现，流程就一直挂着；出现后才下发。
+    /// 仅 `0 号 + 无设备会话`（盘古通道）可调用，不参与设备写权校验。
+    DispatchContent {
+        /// 资源大类：hr / it（与块链 scope 同口径）
+        scope: String,
+        /// 目标人工号（线上十进制串；必须是真实用户，不能是 0/1）
+        target: String,
+        /// 人话摘要（流程标题 / 客户端提示用）
+        #[serde(default)]
+        summary: String,
+        /// 增量块（内容本体，客户端拿到后落本地）
+        block: WireBlock,
+    },
+    /// 目标设备上线后查自己的待接收分发（holder=我）。
+    ListDispatches {},
+    /// 目标设备把内容落到本地后回执：流程办结，holder 回发起人（0 号）。
+    AckDispatch { flow_id: String },
     /// ===== 服务器文档（md）：网页版查看/编辑，PC 以女娲本地编辑器为主 =====
     /// 列出服务器 md 文件（登录可用）。
     MdList {},
@@ -344,6 +364,10 @@ pub enum ServerMsg {
     HrBlocks {
         blocks: Vec<WireBlock>,
         has_more: bool,
+        /// 本次最后一块的链序号（客户端落库后用它当游标）。
+        /// 定向分发会跳过别人的块，序号不连续——必须由服务端回传，不能自己数。
+        #[serde(default)]
+        cursor: String,
     },
     /// 人事增量块上传回执：服务端已追加到链、未合并。
     HrBlockPushed {
@@ -455,6 +479,10 @@ pub enum ServerMsg {
         my_role: String,
         users: Vec<DeviceUserView>,
     },
+    /// 一条定向分发（盘古指定的内容，等着目标设备来收）。
+    DispatchState { items: Vec<DispatchView> },
+    /// 目标设备已落本地，流程办结。
+    DispatchAcked { flow_id: String },
 }
 
 /// 设备使用授权的一行（被授权人视角：我能只读用这台机器）。
@@ -469,6 +497,23 @@ pub struct DeviceUserView {
     pub granted_at: String,
     /// 授权人（拥有人工号）
     pub granted_by: String,
+}
+
+/// 一条定向分发（盘古指定给某人、等着目标设备来收的内容）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DispatchView {
+    /// 流程 id（十进制串）
+    pub flow_id: String,
+    /// 资源大类：hr / it
+    pub scope: String,
+    /// 人话摘要
+    pub summary: String,
+    /// 发起人（恒为 0 号盘古）
+    pub sender_id: String,
+    /// active = 还没被目标设备收走；closed = 已落地
+    pub state: String,
+    /// 创建时间（十进制串）
+    pub created_at: String,
 }
 
 /// 登录后绑定的设备上下文：这台机器给谁用、我用什么权限。
