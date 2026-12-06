@@ -332,6 +332,48 @@ pub(crate) fn move_flow(
     Ok(())
 }
 
+/// 作废一条流转中的流程（`state → FLOW_ABANDONED`）。
+///
+/// 驳回 `move_flow` 的单点写权，是**唯一允许非持棒者动手**的处置，原因是分层
+/// 与资源一致：`holder_id` 是「当前执行者」，**发起人是流程的源头拥有者**
+/// （≈ `resources.owner_id`），对自己的东西保留终结权。用户定调的
+/// 「发起人可以抛弃（作废）」即指这条。
+///
+/// 典型用途：同一设备重复提交终端确认时，旧单被新单取代（`note = "superseded"`），
+/// 否则 `flows` 只增不减、`pull_flows` 永远撞 200 条上限。
+pub(crate) fn abandon_flow(state: &AppState, flow_id: i64, by: i64, note: &str) -> Result<()> {
+    let now = a11::util::datetime_i64();
+    let mut db = state.db.lock().unwrap();
+    let tx = db.transaction()?;
+    let (holder, initiator) = tx
+        .query_row(
+            "SELECT holder_id, initiator_id FROM main.flows WHERE id=?1 AND state=?2",
+            params![flow_id, FLOW_ACTIVE],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| anyhow!("流程不存在或已办结，无法作废"))?;
+    if by != holder && by != initiator {
+        return Err(anyhow!("只有持棒者或发起人可以作废该流程"));
+    }
+    let seq: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(seq),0)+1 FROM main.flow_steps WHERE flow_id=?1",
+        params![flow_id],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "UPDATE main.flows SET state=?1, seq=?2, outcome=?3, closed_at=?4 WHERE id=?5",
+        params![FLOW_ABANDONED, seq, note, now, flow_id],
+    )?;
+    tx.execute(
+        "INSERT INTO main.flow_steps (flow_id,seq,from_holder,to_holder,action,note,at) \
+         VALUES (?1,?2,?3,?3,'abandon',?4,?5)",
+        params![flow_id, seq, holder, note, now],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// 关单：写终局状态 + 结论，并追加最后一步（棒回到处置人手里）。
 pub(crate) fn close_flow(
     state: &AppState,
@@ -535,5 +577,106 @@ mod tests {
             [],
         );
         assert!(dup.is_err(), "同群第二份会话资源应被唯一索引拒绝");
+    }
+
+    /// 用瘦身 schema 建真库 + AppState：作废是写操作，必须在带 main 库的真连接上跑。
+    fn slim_state(tag: &str) -> (AppState, std::path::PathBuf) {
+        use a11::model::BeijingTimeId;
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("a11_flow_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("a11_identity.db");
+        let mut ids = BeijingTimeId::new(0);
+        let conn = a11::db::create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
+        let cfg = crate::config::SecurityConfig {
+            tls: false,
+            tls_cert: String::new(),
+            tls_key: String::new(),
+            public_https: false,
+            allowed_origins: Vec::new(),
+            session_ttl: Duration::from_secs(3600),
+            login_max_fail: 5,
+            pangu_login_max_fail: 3,
+            ip_login_max_fail: 20,
+            login_lock: Duration::from_secs(60),
+            audit_log: String::new(),
+        };
+        (AppState::new(conn, ids, cfg, None), dir)
+    }
+
+    fn open_test_flow(st: &AppState, initiator: i64, holder: i64) -> i64 {
+        open_flow(
+            st,
+            &FlowSpec {
+                type_code: "t_abandon".to_string(),
+                type_name: "作废测试".to_string(),
+                initiator,
+                holder,
+                resource_id: 0,
+                correlation_id: 0,
+                payload: "{}".to_string(),
+                action: "submit".to_string(),
+                note: "发起".to_string(),
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn abandon_by_initiator_marks_abandoned() {
+        let (st, dir) = slim_state("abandon_ok");
+        let fid = open_test_flow(&st, 1, 5);
+        abandon_flow(&st, fid, 1, "superseded").unwrap();
+        let db = st.db.lock().unwrap();
+        let (state, outcome): (i64, String) = db
+            .query_row(
+                "SELECT state, outcome FROM main.flows WHERE id=?1",
+                params![fid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(state, FLOW_ABANDONED, "发起人作废后应为抛弃态");
+        assert_eq!(outcome, "superseded");
+        let steps: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM main.flow_steps WHERE flow_id=?1",
+                params![fid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        // 取 seq 最大那一步：MAX(action) 是字典序（"submit" > "abandon"），会取错。
+        let action: String = db
+            .query_row(
+                "SELECT action FROM main.flow_steps WHERE flow_id=?1 ORDER BY seq DESC LIMIT 1",
+                params![fid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(steps, 2, "时间轴应多出一条 abandon（不删历史）");
+        assert_eq!(action, "abandon");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 持棒者也能作废（"到你了你放弃"和"发起人抛弃"都合法），第三者不行。
+    #[test]
+    fn abandon_only_by_holder_or_initiator() {
+        let (st, dir) = slim_state("abandon_guard");
+        let fid = open_test_flow(&st, 1, 5);
+        assert!(abandon_flow(&st, fid, 99, "x").is_err(), "第三者不得作废");
+        abandon_flow(&st, fid, 5, "holder 主动抛弃").unwrap();
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn abandon_after_close_rejected() {
+        let (st, dir) = slim_state("abandon_closed");
+        let fid = open_test_flow(&st, 1, 5);
+        close_flow(&st, fid, FLOW_CLOSED, "办结", 5, 1, "back", "棒回发起人").unwrap();
+        assert!(abandon_flow(&st, fid, 1, "x").is_err(), "已办结不得再作废");
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

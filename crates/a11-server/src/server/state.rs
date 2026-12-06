@@ -94,6 +94,12 @@ pub(crate) struct AppState {
     pub(crate) server_id: Arc<Mutex<Option<i64>>>,
     /// 聊天侧表结构就绪标记（messages.state 列 + msg_cursors 表只建一次）。
     pub(crate) chat_ready: Arc<Mutex<bool>>,
+    /// 三类 scope 资源本体已播种标记（只建不覆盖，成功后本进程不再进库）。
+    ///
+    /// `is_reader` 每读一块都会走这条路径；不加标记就是「每次读都重查三遍
+    /// 资源表 + 类型表」的纯白工。标记只表达「本进程已播种过」，**不缓存 owner**
+    /// ——owner 每次仍从 `resources.owner_id` 现读，移交后立即生效。
+    pub(crate) scope_ready: Arc<Mutex<bool>>,
     /// 审计日志（打开失败时为 None，不影响主流程）
     audit: Option<AuditLog>,
 }
@@ -115,6 +121,7 @@ impl AppState {
             login_fails: Arc::new(Mutex::new(HashMap::new())),
             server_id: Arc::new(Mutex::new(None)),
             chat_ready: Arc::new(Mutex::new(false)),
+            scope_ready: Arc::new(Mutex::new(false)),
             audit,
         }
     }

@@ -58,6 +58,47 @@ fn receiver_of(state: &AppState) -> Result<i64> {
         .ok_or_else(|| anyhow!("身份库没有 IT管理员账号且 IT 资源尚无 owner，无法接收流程"))
 }
 
+/// 把同一设备此前仍在流转的确认流程全部作废（发起人有权作废自己的单）。
+///
+/// 为什么必须做：`asset` 每次采集都会走一遍 `submit_flow`，而确认动作由人（IT
+/// 管理员）在女娲侧做，可能滞后很久。若不去重，每次采集都新开一条 `active`，
+/// `flows` 只增不减、`pull_flows` 永远撞 200 条上限，且同设备的旧快照与最新
+/// 快照混在一起等人确认——「过你了你放弃权利」就成了「过你了还堆着」。
+///
+/// 取代关系只改状态与时间轴，**不删行**（与消息撤回同一哲学：作废是事实，
+/// 不是抹除），审计可回溯「这条是被哪次提交取代的」。
+fn supersede_same_device(state: &AppState, device_id: &str, by: i64) -> Result<usize> {
+    let pending: Vec<(i64, String)> = {
+        let db = state.db.lock().unwrap();
+        let mut stmt = db.prepare(
+            "SELECT f.id, f.payload FROM main.flows f \
+             JOIN main.resource_types t ON t.id=f.type_id \
+             WHERE t.code=?1 AND f.state=?2 ORDER BY f.id DESC LIMIT 500",
+        )?;
+        let rows = stmt.query_map(
+            params![flow_engine::TYPE_IT_ASSET_CONFIRM, flow_engine::FLOW_ACTIVE],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let mut n = 0usize;
+    for (id, raw) in pending {
+        // payload 是流程自带的载体，解析失败只跳过这一条，不影响新单签发。
+        if let Ok(p) = ConfirmPayload::parse(&raw) {
+            if p.device_id == device_id {
+                flow_engine::abandon_flow(
+                    state,
+                    id,
+                    by,
+                    "superseded：同设备重复提交，由最新一条取代",
+                )?;
+                n += 1;
+            }
+        }
+    }
+    Ok(n)
+}
+
 /// 1 号匿名用户提交终端确认流程：开一条流程，第一棒交给 IT 管理员。
 pub(crate) fn submit_flow(
     state: &AppState,
@@ -79,6 +120,8 @@ pub(crate) fn submit_flow(
 
     let receiver = receiver_of(state)?;
     let it_res = crate::api_resource::scope_resource_id(state, crate::api_resource::SCOPE_IT)?;
+    // 同一设备的旧单先作废：只保留最新快照待确认。
+    let superseded = supersede_same_device(state, device_id.trim(), me_raw)?;
     let payload = serde_json::to_string(&ConfirmPayload {
         device_id: device_id.trim().to_string(),
         base: block.id.clone(),
@@ -95,7 +138,15 @@ pub(crate) fn submit_flow(
             correlation_id: 0,
             payload,
             action: "submit".to_string(),
-            note: format!("资产采集提交，待 IT 确认（changes={}）", block.changes.len()),
+            note: if superseded > 0 {
+                format!(
+                    "资产采集提交，待 IT 确认（changes={}，作废旧单 {} 条）",
+                    block.changes.len(),
+                    superseded
+                )
+            } else {
+                format!("资产采集提交，待 IT 确认（changes={}）", block.changes.len())
+            },
         },
     )?;
     state.audit(
@@ -167,9 +218,15 @@ pub(crate) fn pull_flows(
 
 /// 拥有者在其设备完成合并后回写结果：**块进 it 链 + 关单（同一事务）**。
 ///
-/// - 写权走 `check_write_auth(scope=it)`：资源 owner → 唯一设备比对；
-/// - 关单把棒交回发起人（`initiator`）：move 语义下交出即失去写权；
-/// - 关单与写链同事务，避免「链写了但流程仍流转中」导致重复合并。
+/// # 判权（2026-12-06 放宽，与「写资源」分开）
+///
+/// 确认动作由**人**做，人多设备是常态（办公机 + 笔记本），所以这里**不查
+/// 「owner 名下唯一设备」**——那样 IT 管理员一旦有两台设备就永远确认不了。
+/// 安全边界由 `holder_id` 承担：下手查出的 `holder != me` 直接拒绝，
+/// 非持棒者一条都写不进去。`device_id` 只要求非空（记录在哪台机器上确认）。
+///
+/// 资源块的写入（`push_it_block`）仍走 `check_write_auth(scope=it)` 的唯一设备
+/// 比对——那是资源归属的路由，与"谁来确认"是两件事。
 pub(crate) fn resolve_flow(
     state: &AppState,
     session: &Arc<Session>,
@@ -177,8 +234,10 @@ pub(crate) fn resolve_flow(
     device_id: &str,
     block: &WireBlock,
 ) -> Result<Vec<ServerMsg>> {
-    let uploader =
-        crate::api_sync::check_write_auth(state, session, device_id, crate::api_resource::SCOPE_IT)?;
+    let uploader = session.current_uid()?;
+    if device_id.trim().is_empty() {
+        return Err(anyhow!("设备未认可：缺少 device_id"));
+    }
     let me_raw = to_raw(&session.current_uid()?)?;
     let flow_raw = block_id_from_wire(flow_id.trim())
         .ok_or_else(|| anyhow!("流程 id 非法：{flow_id}"))?;

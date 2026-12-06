@@ -452,18 +452,17 @@ fn scope_name(scope: &str) -> &'static str {
 /// 没有则 0 号（PANGU，万物起源）。
 pub(crate) fn scope_resource_id(state: &AppState, scope: &str) -> Result<i64> {
     let name = scope_name(scope);
-    let kind = crate::flow_engine::type_id(
-        state,
-        &format!("res_{scope}"),
-        name,
-        crate::flow_engine::STORAGE_INCREMENTAL,
-    )?;
+    let code = format!("res_{scope}");
+    // 先联表判存在：命中即返回。资源已在库时连类型行都不必再查，
+    // 读路径（is_reader → 这里）就不会每次都白跑一遍 type_id。
     {
         let db = state.db.lock().unwrap();
         let hit: Option<i64> = db
             .query_row(
-                "SELECT id FROM main.resources WHERE kind_id=?1 AND ref_id=0 LIMIT 1",
-                params![kind],
+                "SELECT r.id FROM main.resources r \
+                 JOIN main.resource_types t ON t.id=r.kind_id \
+                 WHERE t.code=?1 AND r.ref_id=0 LIMIT 1",
+                params![code],
                 |r| r.get(0),
             )
             .ok();
@@ -471,6 +470,12 @@ pub(crate) fn scope_resource_id(state: &AppState, scope: &str) -> Result<i64> {
             return Ok(id);
         }
     }
+    let kind = crate::flow_engine::type_id(
+        state,
+        &code,
+        name,
+        crate::flow_engine::STORAGE_INCREMENTAL,
+    )?;
     let owner: i64 = {
         let db = state.db.lock().unwrap();
         db.query_row(
@@ -506,10 +511,18 @@ pub(crate) fn resource_owner(state: &AppState, scope: &str) -> Result<Option<i64
 }
 
 /// 播种三类资源本体（启动时调一次，保证判权与读者名单开箱可用）。
+///
+/// 进程内幂等：`scope_resource_id` 只建不覆盖，成功一次后本进程不再进库。
+/// 读路径（`is_reader`）每次读块都会经过这里，不加标记就是纯白工；
+/// 标记**不缓存 owner**，移交后的归属仍每次从 `resources.owner_id` 现读。
 pub(crate) fn ensure_scope_resources(state: &AppState) -> Result<()> {
+    if *state.scope_ready.lock().unwrap() {
+        return Ok(());
+    }
     for scope in [SCOPE_HR, SCOPE_IT, SCOPE_IDENTITY] {
         scope_resource_id(state, scope)?;
     }
+    *state.scope_ready.lock().unwrap() = true;
     Ok(())
 }
 
