@@ -366,6 +366,7 @@ dependencies = [
  "chrono",
  "eframe",
  "embed-resource",
+ "reqwest",
  "rust_xlsxwriter",
  "serde_json",
 ]

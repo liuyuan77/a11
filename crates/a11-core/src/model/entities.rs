@@ -51,6 +51,14 @@ pub fn block_id_to_wire(raw: i64) -> String {
     b64().encode(raw.to_le_bytes())
 }
 
+/// payload 裸字节 → 线上 base64 串（与块 id 同一编码口径，标准字母表带 padding）。
+///
+/// 客户端（asset 直传、hr_sync）出站时用它编码 `WireChange.payload`；
+/// 服务端 `into_domain` / 各资源 codec 用对应解码还原。
+pub fn payload_to_wire(bytes: &[u8]) -> String {
+    b64().encode(bytes)
+}
+
 /// 线上块 id 字符串 → i64。
 ///
 /// 优先按 base64 解（新协议，8 字节小端）；若为**纯十进制串**则按十进制解——

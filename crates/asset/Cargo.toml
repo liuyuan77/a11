@@ -17,6 +17,8 @@ anyhow.workspace = true
 serde_json.workspace = true
 rust_xlsxwriter.workspace = true
 chrono.workspace = true
+# 直传服务端（女娲补充通道）：hello → login → push_it_block
+reqwest.workspace = true
 # egui 窗口：承接原盘古的「设备信息提取 / 采集样本查看 / 台账只读」
 eframe = "0.31"
 

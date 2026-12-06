@@ -8,14 +8,20 @@
 //! 主机一行，每个外接显示器再占一行；式样与原 `asset.rs` 对齐。
 //!
 //! 用法：
-//!   双击 / asset                 打开 egui 窗口：查看采集样本、导出资产表 / 指纹
+//!   双击 / asset                 打开 egui 窗口：查看采集样本、导出资产表 / 指纹、
+//!                                **上传给 IT 确认**（女娲补充通道，网络可达时首选）
 //!   asset --json                 打印本机资产指纹 JSON（命令行）
 //!   asset --hello                打印可直接 POST /api/cmd 的 `terminal_hello` 报文
 //!   asset --out <文件>           把指纹 JSON 写到文件（UTF-8）
 //!   asset --xlsx <文件>          生成「设备信息登记表.xlsx」到指定路径
+//!   asset --push <地址> --id <工号> [--pw <密码>]
+//!                                直传服务端：hello→login→push_it_block，IT 确认。
+//!                                密码缺省读环境变量 A11_ASSET_PW（避免留在命令行历史）。
 
 // release 作为 Windows GUI 程序发布，双击运行不弹 cmd 窗口（debug 保留控制台便于调试）。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod upload;
 
 use a11::util::{datetime_i64_from_text, datetime_text};
 use a11_terminal::{LocalTerminal, TerminalBrief};
@@ -254,6 +260,7 @@ enum Action {
     ExportXlsx,
     ExportJson,
     ReadLedger,
+    Upload,
 }
 
 #[derive(Default)]
@@ -268,6 +275,13 @@ struct AssetApp {
     logs: Vec<String>,
     last_xlsx: Option<String>,
     last_json: Option<String>,
+    /// 直传服务端（女娲补充通道）表单状态。
+    up_server: String,
+    up_login_id: String,
+    up_password: String,
+    /// 后台上传线程的落点：Some = 已完成（Ok/Err 都在）。
+    upload_result: std::sync::Arc<std::sync::Mutex<Option<Result<String>>>>,
+    uploading: bool,
 }
 
 impl AssetApp {
@@ -275,6 +289,7 @@ impl AssetApp {
         Self {
             db_path: "a11_identity.db".to_string(),
             local: a11_terminal::collect(),
+            up_server: "https://127.0.0.1:42024".to_string(),
             ..Default::default()
         }
     }
@@ -283,7 +298,7 @@ impl AssetApp {
         self.logs.push(line.into());
     }
 
-    fn apply(&mut self, action: Action) {
+    fn apply(&mut self, ctx: &egui::Context, action: Action) {
         match action {
             Action::Refresh => {
                 self.local = a11_terminal::collect();
@@ -325,6 +340,29 @@ impl AssetApp {
                     Err(e) => self.log(format!("[导出] JSON 序列化失败：{e:#}")),
                 }
             }
+            Action::Upload => {
+                if self.uploading {
+                    return; // 已有上传在跑，防重复点击
+                }
+                let params = upload::UploadParams {
+                    server: self.up_server.trim().to_string(),
+                    login_id: self.up_login_id.trim().to_string(),
+                    password: self.up_password.clone(),
+                };
+                if params.server.is_empty() || params.login_id.is_empty() || params.password.is_empty() {
+                    self.log("[上传] 服务器地址 / 工号 / 密码均不能为空");
+                    return;
+                }
+                self.uploading = true;
+                self.log(format!("[上传] 开始直传 {}（hello → login → push_it_block）…", params.server));
+                let result = self.upload_result.clone();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let r = upload::push_local_assets(&params);
+                    *result.lock().unwrap() = Some(r);
+                    ctx.request_repaint();
+                });
+            }
             Action::ReadLedger => {
                 let path = self.db_path.trim().to_string();
                 if !std::path::Path::new(&path).exists() {
@@ -360,6 +398,10 @@ impl eframe::App for AssetApp {
         let last_xlsx = self.last_xlsx.clone();
         let last_json = self.last_json.clone();
         let mut db_path = self.db_path.clone();
+        let mut up_server = self.up_server.clone();
+        let mut up_login_id = self.up_login_id.clone();
+        let mut up_password = self.up_password.clone();
+        let self_uploading = self.uploading;
         let mut actions: Vec<Action> = Vec::new();
 
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
@@ -428,7 +470,30 @@ impl eframe::App for AssetApp {
                     if let Some(p) = &last_json {
                         ui.colored_label(egui::Color32::LIGHT_BLUE, format!("📄 指纹：{p}"));
                     }
-                    ui.label("表落在 exe 同目录；命令行还可用 --xlsx / --json / --out / --hello。");
+                    ui.label("表落在 exe 同目录；命令行还可用 --xlsx / --json / --out / --hello / --push。");
+                });
+
+                ui.add_space(10.0);
+                ui.group(|ui| {
+                    ui.heading("上传给 IT 确认（女娲补充通道）");
+                    ui.label("网络可达时首选：直传服务端落 it_chain 并投影，IT管理员在女娲侧确认。\
+                             机器采集字段自动填，资产编号/部门/责任人/地点/购机日期等人工字段由 IT 确认后补。");
+                    ui.horizontal(|ui| {
+                        ui.label("服务器：");
+                        ui.add_sized([220.0, 20.0], egui::TextEdit::singleline(&mut up_server));
+                        ui.label("工号：");
+                        ui.add_sized([90.0, 20.0], egui::TextEdit::singleline(&mut up_login_id));
+                        ui.label("密码：");
+                        ui.add_sized([110.0, 20.0],
+                            egui::TextEdit::singleline(&mut up_password).password(true));
+                    });
+                    ui.horizontal(|ui| {
+                        let btn = if self_uploading { "上传中…" } else { "上传给 IT 确认" };
+                        if ui.add_enabled(!self_uploading, egui::Button::new(btn)).clicked() {
+                            actions.push(Action::Upload);
+                        }
+                        ui.weak("（登录账号须为 PANGU 或该设备的登记责任人）");
+                    });
                 });
 
                 ui.add_space(10.0);
@@ -466,8 +531,21 @@ impl eframe::App for AssetApp {
         });
 
         self.db_path = db_path;
+        self.up_server = up_server;
+        self.up_login_id = up_login_id;
+        self.up_password = up_password;
+        // 先收割后台线程的上传结果，再处理本轮动作（避免日志顺序错乱）。
+        // 注意先 take 出来再进 if：MutexGuard 临时值在 if-let 里会延长存活期，与 &mut self 冲突。
+        let upload_done = self.upload_result.lock().unwrap().take();
+        if let Some(r) = upload_done {
+            self.uploading = false;
+            match r {
+                Ok(msg) => self.log(format!("[上传] {msg}")),
+                Err(e) => self.log(format!("[上传] 失败：{e:#}（网络不可达可先用「生成设备信息登记表.xlsx」人工报送）")),
+            }
+        }
         for action in actions {
-            self.apply(action);
+            self.apply(ctx, action);
         }
     }
 }
@@ -513,6 +591,33 @@ fn main() -> Result<()> {
         "--xlsx" => {
             let path = args.next().context("--xlsx 缺少文件路径")?;
             save_xlsx(&a11_terminal::collect(), &path)?;
+        }
+        "--push" => {
+            let server = args.next().context("--push 缺少服务端地址（如 https://192.168.1.10:42024）")?;
+            let mut login_id = String::new();
+            let mut password = std::env::var("A11_ASSET_PW").unwrap_or_default();
+            while let Some(flag) = args.next() {
+                match flag.as_str() {
+                    "--id" => login_id = args.next().context("--id 缺少工号")?,
+                    "--pw" => password = args.next().context("--pw 缺少密码")?,
+                    other => anyhow::bail!("--push 未知参数：{other}"),
+                }
+            }
+            if login_id.is_empty() {
+                anyhow::bail!("--push 需要登录工号：--id <工号>");
+            }
+            if password.is_empty() {
+                anyhow::bail!("--push 缺少密码：--pw <密码> 或环境变量 A11_ASSET_PW");
+            }
+            let params = upload::UploadParams { server, login_id, password };
+            match upload::push_local_assets(&params) {
+                Ok(msg) => println!("[asset] {msg}"),
+                Err(e) => {
+                    eprintln!("[asset] 直传失败：{e:#}");
+                    eprintln!("[asset] 网络不可达时请改用：asset --xlsx 设备信息登记表.xlsx（人工报送）");
+                    std::process::exit(1);
+                }
+            }
         }
         "--help" | "-h" => usage(),
         other => anyhow::bail!("未知参数：{other}（用 --help 查看用法）"),
