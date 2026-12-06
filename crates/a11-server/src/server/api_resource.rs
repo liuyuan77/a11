@@ -370,10 +370,51 @@ fn store_projected_assets(state: &AppState, assets: &[ProjectedAsset]) -> Result
     Ok(())
 }
 
+/// 匿名盘古写权（2026-12-06 原则：**没有登录时，盘古身份发数据**）。
+///
+/// 盘古（0 号）是 own=0 阶段的唯一写者——"救世"即开天辟地、先于移交创造数据。
+/// 资产工具未登录时经此通道以盘古身份落块，门槛有二：
+/// ① 设备线核验：device_id 须已由 `terminal_hello` 登记且状态正常（设备即凭证）；
+/// ② 归属核验：该 scope 的 own 仍挂 0 号——移交后盘古不再代写，须由拥有人登录上传。
+/// 返回上传者 `"0"`（线上十进制工号口径）。
+pub(crate) fn check_anon_pangu_write(
+    state: &AppState,
+    scope: &str,
+    device_id: &str,
+) -> Result<String> {
+    let (tid, _owner, _state_bits) = {
+        let db = state.db.lock().unwrap();
+        crate::api_sync::recognized_device(&db, device_id)?
+    };
+    let own = {
+        let db = state.db.lock().unwrap();
+        scope_own_principal(&db, scope)
+    };
+    match own {
+        Some(0) => Ok("0".to_string()),
+        Some(p) => Err(anyhow!(
+            "资源已移交（scope={scope}，own={p}），匿名盘古通道关闭，请登录后上传（terminal={tid}）"
+        )),
+        None => Err(anyhow!("资源无 own 记录，拒绝匿名写入（scope={scope}）")),
+    }
+}
+
+/// 某 scope 的 own 拥有人 principal（None = 无 own 行）。纯 SQL，可单测。
+fn scope_own_principal(conn: &rusqlite::Connection, scope: &str) -> Option<i64> {
+    conn.query_row(
+        "SELECT principal_id FROM res.block_readers WHERE scope=?1 AND role=?2",
+        params![scope, ROLE_OWN],
+        |r| r.get(0),
+    )
+    .ok()
+}
+
 /// IT 资源块上传入口（拥有人设备写权校验 → 存链 → 投影 → 触发身份快照）。
 ///
-/// - 写权：与人事块共用 `check_write_auth`（device_id → machine_guid → owner），
-///   移交前 own=0 仅 PANGU 可写、普通用户需设备 owner = 登录者。
+/// - 写权两条路（2026-12-06 原则：资产工具可有登录界面表明拥有者身份；
+///   **没有登录时，盘古身份发数据**——符合盘古开天辟地、先于移交创造数据的救世身份）：
+///   ① 已登录：`check_write_auth`（登录者 = 0 号放行，否则设备 owner = 登录者）；
+///   ② 未登录：`check_anon_pangu_write`（设备线核验 + it 的 own 仍挂 0 号）。
 /// - 存储与投影：`start=0` 全量包先归档；投影出的资产明细写 `res.it_assets`。
 /// - 触发：服务器作为读者，块落库后立即重投影身份库全量块（见定稿 7.2）。
 pub(crate) fn push_it_block(
@@ -382,7 +423,11 @@ pub(crate) fn push_it_block(
     device_id: &str,
     block: &WireBlock,
 ) -> Result<Vec<ServerMsg>> {
-    let uploader = crate::api_sync::check_write_auth(state, session, device_id)?;
+    let (uploader, anon_pangu) = if session.is_logged_in() {
+        (crate::api_sync::check_write_auth(state, session, device_id)?, false)
+    } else {
+        (check_anon_pangu_write(state, SCOPE_IT, device_id)?, true)
+    };
     ensure_tables(state)?;
 
     let is_full = block.id == "0";
@@ -419,7 +464,13 @@ pub(crate) fn push_it_block(
     state.audit(
         "it_block_projected",
         &uploader,
-        &format!("assets={} block_end={}", assets.len(), block.end),
+        &format!(
+            "assets={} block_end={} device={} {}",
+            assets.len(),
+            block.end,
+            device_id,
+            if anon_pangu { "匿名盘古通道（未登录）" } else { "登录写权" }
+        ),
     );
     // 服务器读者：IT 块落库后重投影身份库全量块（幂等，链上恒 1 块）。
     emit_identity_snapshot(state)?;
@@ -613,5 +664,90 @@ mod tests {
             }],
         };
         assert!(project_it_block(&block).unwrap().is_empty());
+    }
+
+    /// 建一个挂了 res 库的临时连接（含建表 SQL + terminals 骨架）。
+    fn temp_conn(tag: &str) -> (rusqlite::Connection, std::path::PathBuf) {
+        use a11::rusqlite::Connection;
+        let dir = std::env::temp_dir().join(format!(
+            "a11_anon_test_{}_{}_{}",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = Connection::open(dir.join("main.db")).unwrap();
+        c.execute_batch(
+            "CREATE TABLE terminals(id INTEGER PRIMARY KEY, owner INTEGER, state INTEGER, \
+             machine_guid BLOB);",
+        )
+        .unwrap();
+        c.execute(
+            "ATTACH DATABASE ?1 AS res",
+            params![dir.join("res.db").to_string_lossy().as_ref()],
+        )
+        .unwrap();
+        for stmt in schema_statements() {
+            c.execute_batch(&stmt).unwrap();
+        }
+        (c, dir)
+    }
+
+    /// 匿名盘古通道的两个门槛，用真 SQL 实测：
+    /// own=0 → 放行；移交（own=IT管理员）→ 拒绝；无 own 行 → 拒绝。
+    #[test]
+    fn anon_pangu_gate_follows_own_row() {
+        use a11::util::guid_text_to_blob;
+        let (c, dir) = temp_conn("gate");
+        let guid = "11111111-2222-3333-4444-555555555555";
+        c.execute(
+            "INSERT INTO terminals(id, owner, state, machine_guid) VALUES (1, 0, 0, ?1)",
+            params![guid_text_to_blob(guid)],
+        )
+        .unwrap();
+        // 模拟 ensure_tables 的播种：it 的 own 挂 0 号（生产路径在 ensure_tables 里做）
+        c.execute(
+            "INSERT INTO res.block_readers(scope, resource_id, principal_id, role) \
+             VALUES (?1, 0, 0, ?2)",
+            params![SCOPE_IT, ROLE_OWN],
+        )
+        .unwrap();
+
+        // 移交前：own 挂 0 号 → 匿名盘古可写
+        assert_eq!(scope_own_principal(&c, SCOPE_IT), Some(0));
+        // 设备线核验通过（已登记、状态正常）
+        assert_eq!(
+            crate::api_sync::recognized_device(&c, guid).unwrap(),
+            (1, 0, 0)
+        );
+
+        // 移交后：own 改到 IT管理员（示例 id）→ 盘古不再代写
+        c.execute(
+            "UPDATE res.block_readers SET principal_id=?1 WHERE scope=?2 AND role=?3",
+            params![990i64, SCOPE_IT, ROLE_OWN],
+        )
+        .unwrap();
+        assert_eq!(scope_own_principal(&c, SCOPE_IT), Some(990));
+
+        // 异常设备不可写（state bit0 = 核实异常）
+        c.execute(
+            "UPDATE res.block_readers SET principal_id=0 WHERE scope=?1 AND role=?2",
+            params![SCOPE_IT, ROLE_OWN],
+        )
+        .unwrap();
+        c.execute("UPDATE terminals SET state=1 WHERE id=1", []).unwrap();
+        assert!(crate::api_sync::recognized_device(&c, guid).is_err());
+
+        // 未登记 machine_guid、空 device_id 均拒绝
+        assert!(crate::api_sync::recognized_device(&c, "deadbeef-0000").is_err());
+        assert!(crate::api_sync::recognized_device(&c, "  ").is_err());
+
+        // 无 own 行 → 拒绝（防御：播种缺失时不开匿名口子）
+        c.execute("DELETE FROM res.block_readers WHERE scope=?1", params![SCOPE_IT]).unwrap();
+        assert_eq!(scope_own_principal(&c, SCOPE_IT), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

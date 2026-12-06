@@ -68,10 +68,43 @@ fn ensure_tables(state: &AppState) -> Result<()> {
     Ok(())
 }
 
+/// 设备线核验：`device_id(machine_guid) → terminals(id, owner, state)`。
+///
+/// 登录写权与匿名盘古通道共用的底层核验：
+/// - device_id 非空（不再兜底放行）；
+/// - machine_guid 已登记（BLOB(16) 存储）；
+/// - state bit0（核实异常 / 锚点漂移）未置位——异常设备一律不可写。
+pub(crate) fn recognized_device(
+    db: &rusqlite::Connection,
+    device_id: &str,
+) -> Result<(i64, i64, i64)> {
+    if device_id.trim().is_empty() {
+        return Err(anyhow!("设备未认可：缺少 device_id"));
+    }
+    let hit: Option<(i64, i64, i64)> = db
+        .query_row(
+            "SELECT id, owner, state FROM terminals WHERE machine_guid=?1",
+            params![guid_text_to_blob(device_id.trim())],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+        )
+        .ok();
+    let (tid, owner, state_bits) = match hit {
+        Some(v) => v,
+        None => return Err(anyhow!("设备未认可：machine_guid 未登记")),
+    };
+    if state_bits & STATE_ABNORMAL != 0 {
+        return Err(anyhow!("设备未认可：核实异常（terminal={tid}）"));
+    }
+    Ok((tid, owner, state_bits))
+}
+
 /// 校验写权：拥有者设备才可上传。
 ///
-/// 链路：`device_id(machine_guid) → terminals(id, owner, state)`。
+/// 链路：登录态 → `recognized_device` → 设备 owner == 登录者。
 /// 返回上传者（登录 uid，线上十进制串）供审计使用。
+///
+/// 未登录时的写入走 `api_resource::check_anon_pangu_write`（盘古身份匿名通道），
+/// 不经本函数——本函数语义就是"未登录不可写"。
 pub(crate) fn check_write_auth(
     state: &AppState,
     session: &Arc<Session>,
@@ -79,36 +112,19 @@ pub(crate) fn check_write_auth(
 ) -> Result<String> {
     let me = session.current_uid()?; // 未登录不可写
 
-    // device_id 不再兜底放行：空 id 直接拒绝。
-    if device_id.trim().is_empty() {
-        return Err(anyhow!("设备未认可：缺少 device_id"));
-    }
-
     // 0 号（PANGU）是万物起源、移交前的初始拥有人（own=0，仅 0 号可写）：
     // 要求 device_id 非空，但不强制反查设备——移交完成前的系统级写入走此路径。
     if me == "0" {
+        if device_id.trim().is_empty() {
+            return Err(anyhow!("设备未认可：缺少 device_id"));
+        }
         return Ok(me);
     }
 
-    // 按 machine_guid 反查已登记设备（machine_guid 以 BLOB(16) 存储）。
-    let hit: Option<(i64, i64, i64)> = {
+    let (tid, owner, _state_bits) = {
         let db = state.db.lock().unwrap();
-        db.query_row(
-            "SELECT id, owner, state FROM terminals WHERE machine_guid=?1",
-            params![guid_text_to_blob(device_id.trim())],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
-        )
-        .ok()
+        recognized_device(&db, device_id)?
     };
-    let (tid, owner, state_bits) = match hit {
-        Some(v) => v,
-        None => return Err(anyhow!("设备未认可：machine_guid 未登记")),
-    };
-
-    // state bit0 = 核实异常（锚点漂移），定稿要求异常设备不可写。
-    if state_bits & STATE_ABNORMAL != 0 {
-        return Err(anyhow!("设备未认可：核实异常（terminal={tid}）"));
-    }
 
     // 其余登录者要求设备 owner == 登录 uid（均为线上十进制串）。
     let owner_wire = a11::util::to_wire(owner);

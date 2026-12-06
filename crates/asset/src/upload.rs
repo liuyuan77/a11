@@ -1,14 +1,18 @@
-//! 直传服务端（女娲补充通道）：hello → login → push_it_block。
+//! 直传服务端（女娲补充通道）：hello → [可选 login] → push_it_block。
 //!
 //! 定位（2026-12-06 用户定调）：**资产工具是女娲的补充**——网络可达时把本机
 //! 采集数据直接上传服务端，落在 it_chain 并投影进 res.it_assets，由 IT管理员
 //! 在女娲侧确认（人工字段：资产编号/部门/责任人/地点/购机日期等留空待确认）。
 //! 网络不可达时退回 Excel/JSON 导出（人工通道，原有能力不动）。
 //!
+//! 登录语义（2026-12-06 原则）：**可有登录界面表明拥有者身份；没有登录时，
+//! 盘古身份发数据**——工号/密码都填了就以登录者身份上传（移交后须 IT管理员）；
+//! 留空则以盘古（0 号）身份走服务端匿名通道（设备线核验，own=0 阶段可写）。
+//!
 //! 三步全部走现有命令，不新增协议：
 //! ① `terminal_hello`（免登录，设备线①）→ 回执带本机终端 id；
-//! ② `login`（cookie 会话，reqwest cookie_store 自动保持）；
-//! ③ `push_it_block`（写权校验：PANGU 或设备 owner=登录者）→ 存链 + 投影。
+//! ② `login`（可选，cookie 会话，reqwest cookie_store 自动保持）；
+//! ③ `push_it_block`（已登录：写权校验 owner=登录者；未登录：盘古身份）→ 存链 + 投影。
 
 use anyhow::{anyhow, Context, Result};
 use a11::model::{block_id_to_wire, payload_to_wire, BeijingTimeId, WireBlock, WireChange};
@@ -19,9 +23,9 @@ use a11_terminal::LocalTerminal;
 pub struct UploadParams {
     /// 服务端根地址，如 `https://192.168.1.10:42024`（自签证书自动接受）。
     pub server: String,
-    /// 登录工号（十进制串）。
+    /// 登录工号（十进制串）。与密码同时留空 = 盘古身份匿名上传。
     pub login_id: String,
-    /// 登录密码。
+    /// 登录密码。与工号同时留空 = 盘古身份匿名上传。
     pub password: String,
 }
 
@@ -76,7 +80,7 @@ fn ensure_ok(v: &serde_json::Value) -> Result<()> {
     }
 }
 
-/// 直传全流程：采集 → hello → login → push_it_block。
+/// 直传全流程：采集 → hello → [可选 login] → push_it_block。
 /// 成功返回给人看的摘要；任何一步失败都带上下文报错（GUI 日志 / CLI stderr）。
 pub fn push_local_assets(p: &UploadParams) -> Result<String> {
     let d = a11_terminal::collect();
@@ -114,16 +118,20 @@ pub fn push_local_assets(p: &UploadParams) -> Result<String> {
         })
         .ok_or_else(|| anyhow!("hello 回执缺少 terminal_id：{}", v))?;
 
-    // ② login：建立 cookie 会话（后续命令免 token）。
-    let v: serde_json::Value = client
-        .post(&url)
-        .json(&serde_json::json!({
-            "cmd": "login", "id": p.login_id.trim(), "password": p.password
-        }))
-        .send()?
-        .error_for_status()?
-        .json()?;
-    ensure_ok(&v).context("登录失败（工号或密码错误，或触发限流）")?;
+    // ② login（可选）：登录表明拥有者身份（IT管理员）；留空则跳过，
+    //    push_it_block 走服务端"盘古身份匿名通道"（设备线核验，own=0 阶段可写）。
+    let want_login = !p.login_id.trim().is_empty() && !p.password.is_empty();
+    if want_login {
+        let v: serde_json::Value = client
+            .post(&url)
+            .json(&serde_json::json!({
+                "cmd": "login", "id": p.login_id.trim(), "password": p.password
+            }))
+            .send()?
+            .error_for_status()?
+            .json()?;
+        ensure_ok(&v).context("登录失败（工号或密码错误，或触发限流）")?;
+    }
 
     // ③ push_it_block：写权校验 → 存链 → 投影 → 触发身份块重投影。
     let block = build_it_block(terminal_id, &d, a11::util::datetime_i64());
@@ -137,8 +145,13 @@ pub fn push_local_assets(p: &UploadParams) -> Result<String> {
         .json()?;
     ensure_ok(&v)?;
 
+    let identity = if want_login {
+        format!("登录身份 {}", p.login_id.trim())
+    } else {
+        "盘古身份（未登录，own=0 阶段可写）".to_string()
+    };
     Ok(format!(
-        "已上传终端 {terminal_id}（machine_guid={}），资产字段 {} 项，等待 IT 确认",
+        "已上传终端 {terminal_id}（machine_guid={}），资产字段 {} 项，{identity}，等待 IT 确认",
         d.machine_guid,
         block.changes.len()
     ))

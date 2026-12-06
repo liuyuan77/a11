@@ -14,9 +14,11 @@
 //!   asset --hello                打印可直接 POST /api/cmd 的 `terminal_hello` 报文
 //!   asset --out <文件>           把指纹 JSON 写到文件（UTF-8）
 //!   asset --xlsx <文件>          生成「设备信息登记表.xlsx」到指定路径
-//!   asset --push <地址> --id <工号> [--pw <密码>]
-//!                                直传服务端：hello→login→push_it_block，IT 确认。
-//!                                密码缺省读环境变量 A11_ASSET_PW（避免留在命令行历史）。
+//!   asset --push <地址> [--id <工号> --pw <密码>]
+//!                                直传服务端：hello→[可选 login]→push_it_block，IT 确认。
+//!                                登录可选：给工号密码=拥有者身份；都不给=盘古身份
+//!                                （移交前可写，服务端核验设备线）。密码缺省读
+//!                                环境变量 A11_ASSET_PW（避免留在命令行历史）。
 
 // release 作为 Windows GUI 程序发布，双击运行不弹 cmd 窗口（debug 保留控制台便于调试）。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -211,6 +213,9 @@ fn usage() {
            asset --hello            打印 terminal_hello 报文（POST /api/cmd 的请求体）\n\
            asset --out <文件>       把指纹 JSON 写到文件\n\
            asset --xlsx <文件>      生成「设备信息登记表.xlsx」到指定路径\n\
+           asset --push <地址> [--id <工号> --pw <密码>]\n\
+                                    直传服务端；登录可选——给工号密码=拥有者身份，\n\
+                                    都不给=盘古身份（移交前可写，服务端核验设备线）\n\
            asset --help             显示本帮助"
     );
 }
@@ -349,12 +354,20 @@ impl AssetApp {
                     login_id: self.up_login_id.trim().to_string(),
                     password: self.up_password.clone(),
                 };
-                if params.server.is_empty() || params.login_id.is_empty() || params.password.is_empty() {
-                    self.log("[上传] 服务器地址 / 工号 / 密码均不能为空");
+                if params.server.is_empty() {
+                    self.log("[上传] 服务器地址不能为空；工号/密码留空 = 以盘古身份上传（移交前可写，移交后须登录）");
                     return;
                 }
                 self.uploading = true;
-                self.log(format!("[上传] 开始直传 {}（hello → login → push_it_block）…", params.server));
+                let mode = if params.login_id.is_empty() || params.password.is_empty() {
+                    "未登录 → 盘古身份"
+                } else {
+                    "登录 → 拥有者身份"
+                };
+                self.log(format!(
+                    "[上传] 开始直传 {}（hello → {} → push_it_block）…",
+                    params.server, mode
+                ));
                 let result = self.upload_result.clone();
                 let ctx = ctx.clone();
                 std::thread::spawn(move || {
@@ -477,7 +490,8 @@ impl eframe::App for AssetApp {
                 ui.group(|ui| {
                     ui.heading("上传给 IT 确认（女娲补充通道）");
                     ui.label("网络可达时首选：直传服务端落 it_chain 并投影，IT管理员在女娲侧确认。\
-                             机器采集字段自动填，资产编号/部门/责任人/地点/购机日期等人工字段由 IT 确认后补。");
+                             机器采集字段自动填，资产编号/部门/责任人/地点/购机日期等人工字段由 IT 确认后补。\
+                             工号/密码留空 = 以盘古身份上传（移交前可写）。");
                     ui.horizontal(|ui| {
                         ui.label("服务器：");
                         ui.add_sized([220.0, 20.0], egui::TextEdit::singleline(&mut up_server));
@@ -603,11 +617,13 @@ fn main() -> Result<()> {
                     other => anyhow::bail!("--push 未知参数：{other}"),
                 }
             }
-            if login_id.is_empty() {
-                anyhow::bail!("--push 需要登录工号：--id <工号>");
+            // 登录可选：--id + --pw 都给才登录；否则以盘古身份匿名上传
+            // （服务端设备线核验，own=0 阶段可写；移交后须以 IT管理员登录）。
+            if login_id.is_empty() && !password.is_empty() {
+                anyhow::bail!("填了密码但没填工号：--push 需成对给出 --id <工号> --pw <密码>，或都不填走盘古匿名通道");
             }
-            if password.is_empty() {
-                anyhow::bail!("--push 缺少密码：--pw <密码> 或环境变量 A11_ASSET_PW");
+            if !login_id.is_empty() && password.is_empty() {
+                anyhow::bail!("填了工号但没填密码：--pw <密码> 或环境变量 A11_ASSET_PW；也可都不填走盘古匿名通道");
             }
             let params = upload::UploadParams { server, login_id, password };
             match upload::push_local_assets(&params) {
