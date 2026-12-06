@@ -14,6 +14,7 @@ use crate::api_admin;
 use crate::api_terminal;
 use crate::api_auth;
 use crate::api_chat;
+use crate::api_flow;
 use crate::api_sync;
 use crate::api_resource;
 use crate::api_md;
@@ -75,6 +76,19 @@ pub(crate) fn handle_msg(
             api_resource::pull_it_blocks(state, session, &since, limit)
         }
         ClientMsg::PullIdentityBlock {} => api_resource::pull_identity_block_for(state, session),
+
+        // 终端确认流程（1 号发 / IT 拥有者拉 / 拥有者设备合并回写）；服务器只缓存转发
+        ClientMsg::SubmitFlow { device_id, block } => {
+            api_flow::submit_flow(state, session, &device_id, &block)
+        }
+        ClientMsg::PullFlows { since, limit } => {
+            api_flow::pull_flows(state, session, &since, limit)
+        }
+        ClientMsg::ResolveFlow {
+            flow_id,
+            device_id,
+            block,
+        } => api_flow::resolve_flow(state, session, &flow_id, &device_id, &block),
 
         // 服务器文档（md）：网页版查看/编辑，需登录
         ClientMsg::MdList {} => api_md::md_list(session),

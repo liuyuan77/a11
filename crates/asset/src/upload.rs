@@ -1,18 +1,19 @@
-//! 直传服务端（女娲补充通道）：hello → [可选 login] → push_it_block。
+//! 发终端确认流程（女娲补充通道）：hello → login(1号) → submit_flow → logout。
 //!
 //! 定位（2026-12-06 用户定调）：**资产工具是女娲的补充**——网络可达时把本机
-//! 采集数据直接上传服务端，落在 it_chain 并投影进 res.it_assets，由 IT管理员
-//! 在女娲侧确认（人工字段：资产编号/部门/责任人/地点/购机日期等留空待确认）。
+//! 采集数据以"终端确认流程"发给 IT 汇总；服务器只缓存转发不合并，
+//! IT 资源拥有者上线后拉取并在其设备做 Git 式三方合并写回资源。
 //! 网络不可达时退回 Excel/JSON 导出（人工通道，原有能力不动）。
 //!
-//! 登录语义（2026-12-06 原则）：**可有登录界面表明拥有者身份；没有登录时，
-//! 盘古身份发数据**——工号/密码都填了就以登录者身份上传（移交后须 IT管理员）；
-//! 留空则以盘古（0 号）身份走服务端匿名通道（设备线核验，own=0 阶段可写）。
+//! 登录语义（2026-12-06 修正）：1 号是资产工具**专用匿名用户账号**（初始密码 1，
+//! 预填在 GUI 主窗口），**不是资源 owner、没有写权**——只发流程。
+//! asset / nvwa 服务端接口相同，只是 GUI 不同。
 //!
-//! 三步全部走现有命令，不新增协议：
-//! ① `terminal_hello`（免登录，设备线①）→ 回执带本机终端 id；
-//! ② `login`（可选，cookie 会话，reqwest cookie_store 自动保持）；
-//! ③ `push_it_block`（已登录：写权校验 owner=登录者；未登录：盘古身份）→ 存链 + 投影。
+//! 后台四步（前端一个"确定"按钮）：
+//! ① `terminal_hello`（免登录，设备线①，同时判断服务器可达）→ 回执带本机终端 id；
+//! ② `login`（1/1，cookie 会话，reqwest cookie_store 自动保持）；
+//! ③ `submit_flow`（采集块原文，服务器只缓存）；
+//! ④ `logout`（发完即退，GUI 停在流程视图提示成功，人工点退出按钮）。
 
 use anyhow::{anyhow, Context, Result};
 use a11::model::{block_id_to_wire, payload_to_wire, BeijingTimeId, WireBlock, WireChange};
@@ -23,13 +24,13 @@ use a11_terminal::LocalTerminal;
 pub struct UploadParams {
     /// 服务端根地址，如 `https://192.168.1.10:42024`（自签证书自动接受）。
     pub server: String,
-    /// 登录工号（十进制串）。与密码同时留空 = 盘古身份匿名上传。
+    /// 登录工号（十进制串，默认 "1" = 资产工具匿名用户）。
     pub login_id: String,
-    /// 登录密码。与工号同时留空 = 盘古身份匿名上传。
+    /// 登录密码（默认 "1"）。
     pub password: String,
 }
 
-/// 组装 IT 块（纯函数，可单测）。
+/// 组装采集块（纯函数，可单测）。
 ///
 /// - 资源 = 本机终端 id（hello 认定后的 `Terminal` 资源），op = 2（Update：
 ///   终端已由 hello 建档，本块覆盖其资产字段，IT 确认后人工字段再由 IT 补）；
@@ -80,7 +81,18 @@ fn ensure_ok(v: &serde_json::Value) -> Result<()> {
     }
 }
 
-/// 直传全流程：采集 → hello → [可选 login] → push_it_block。
+/// response 中提取首个指定字段的字符串值（hello 回执 / 流程回执通用）。
+fn first_response_field(v: &serde_json::Value, key: &str) -> Option<String> {
+    v["responses"]
+        .as_array()
+        .and_then(|a| {
+            a.iter().find_map(|m| {
+                m.get(key).and_then(|t| t.as_str()).map(|s| s.to_string())
+            })
+        })
+}
+
+/// 发流程全流程：采集 → hello（探活）→ login(1号) → submit_flow → logout。
 /// 成功返回给人看的摘要；任何一步失败都带上下文报错（GUI 日志 / CLI stderr）。
 pub fn push_local_assets(p: &UploadParams) -> Result<String> {
     let d = a11_terminal::collect();
@@ -97,7 +109,7 @@ pub fn push_local_assets(p: &UploadParams) -> Result<String> {
         .context("构建 HTTP 客户端失败")?;
     let url = format!("{}/api/cmd", p.server.trim_end_matches('/'));
 
-    // ① terminal_hello：认定/登记设备，回执带本机终端 id。
+    // ① terminal_hello：判断服务器可达 + 认定/登记设备，回执带本机终端 id。
     let hello_body = serde_json::to_value(d.client_msg()).context("序列化 hello 报文失败")?;
     let v: serde_json::Value = client
         .post(&url)
@@ -107,52 +119,39 @@ pub fn push_local_assets(p: &UploadParams) -> Result<String> {
         .error_for_status()?
         .json()?;
     ensure_ok(&v)?;
-    let terminal_id: i64 = v["responses"]
-        .as_array()
-        .and_then(|a| {
-            a.iter().find_map(|m| {
-                m.get("terminal_id")
-                    .and_then(|t| t.as_str())
-                    .and_then(|s| s.parse::<i64>().ok())
-            })
-        })
+    let terminal_id: i64 = first_response_field(&v, "terminal_id")
+        .and_then(|s| s.parse().ok())
         .ok_or_else(|| anyhow!("hello 回执缺少 terminal_id：{}", v))?;
 
-    // ② login（可选）：登录表明拥有者身份（IT管理员）；留空则跳过，
-    //    push_it_block 走服务端"盘古身份匿名通道"（设备线核验，own=0 阶段可写）。
-    let want_login = !p.login_id.trim().is_empty() && !p.password.is_empty();
-    if want_login {
-        let v: serde_json::Value = client
-            .post(&url)
-            .json(&serde_json::json!({
-                "cmd": "login", "id": p.login_id.trim(), "password": p.password
-            }))
-            .send()?
-            .error_for_status()?
-            .json()?;
-        ensure_ok(&v).context("登录失败（工号或密码错误，或触发限流）")?;
-    }
+    // ② login：1 号匿名用户（GUI 预填 1/1；服务端接口与 nvwa 相同）。
+    let v: serde_json::Value = client
+        .post(&url)
+        .json(&serde_json::json!({
+            "cmd": "login", "id": p.login_id.trim(), "password": p.password
+        }))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    ensure_ok(&v).context("登录失败（1 号匿名用户不可用：请确认盘古已播种 1 号、密码为 1）")?;
 
-    // ③ push_it_block：写权校验 → 存链 → 投影 → 触发身份块重投影。
+    // ③ submit_flow：采集块原文交服务器缓存，服务器不解读、不合并。
     let block = build_it_block(terminal_id, &d, a11::util::datetime_i64());
     let v: serde_json::Value = client
         .post(&url)
         .json(&serde_json::json!({
-            "cmd": "push_it_block", "device_id": d.machine_guid, "block": block
+            "cmd": "submit_flow", "device_id": d.machine_guid, "block": block
         }))
         .send()?
         .error_for_status()?
         .json()?;
     ensure_ok(&v)?;
+    let flow_id = first_response_field(&v, "flow_id").unwrap_or_default();
 
-    let identity = if want_login {
-        format!("登录身份 {}", p.login_id.trim())
-    } else {
-        "盘古身份（未登录，own=0 阶段可写）".to_string()
-    };
+    // ④ logout：发完即退；GUI 停留在流程视图，人工点退出按钮关闭。
+    let _ = client.post(&url).json(&serde_json::json!({ "cmd": "logout" })).send();
+
     Ok(format!(
-        "已上传终端 {terminal_id}（machine_guid={}），资产字段 {} 项，{identity}，等待 IT 确认",
-        d.machine_guid,
+        "终端 {terminal_id} 的确认流程已发出（flow={flow_id}，{} 项采集字段），等待 IT 拥有者合并",
         block.changes.len()
     ))
 }
@@ -208,5 +207,15 @@ mod tests {
         assert_eq!(fields["purchase_date"], 0);
         // 资源编码是 base64（内部句柄口径），不是十进制
         assert!(!block.changes[0].resource.chars().all(|c| c.is_ascii_digit()));
+    }
+
+    #[test]
+    fn first_response_field_reads_flow_id() {
+        let v = serde_json::json!({
+            "ok": true,
+            "responses": [{"evt": "flow_submitted", "flow_id": "abc123", "state": "pending"}]
+        });
+        assert_eq!(first_response_field(&v, "flow_id").as_deref(), Some("abc123"));
+        assert_eq!(first_response_field(&v, "missing"), None);
     }
 }

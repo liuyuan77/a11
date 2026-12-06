@@ -43,6 +43,7 @@ mod api_admin;
 mod api_auth;
 mod api_terminal;
 mod api_chat;
+mod api_flow;
 mod api_resource;
 mod api_sync;
 mod api_md;

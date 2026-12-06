@@ -157,6 +157,23 @@ pub enum ClientMsg {
     },
     /// 拉取身份库全量副本块（服务器投影产物，全体可读）。
     PullIdentityBlock {},
+    /// ===== 流程（Git 式 PR）：1 号资产工具匿名账号发"终端确认流程" =====
+    /// asset / nvwa 共用本接口，只是 GUI 不同。1 号不是资源 owner——只发流程，
+    /// 服务器只缓存转发、不解读不合并；IT 拥有者拉取后在其设备做三方合并。
+    /// `device_id` 为设备线凭据（hello 登记）；`block` 为采集变更块（原文）。
+    SubmitFlow {
+        device_id: String,
+        block: WireBlock,
+    },
+    /// IT 拥有者拉取发给自己的待确认流程（只缓存、不做合并）。
+    PullFlows { since: String, limit: usize },
+    /// 拥有者在其设备完成三方合并后回写结果：服务器只把合并块写回 it 链并关单，
+    /// 不自己合并。`device_id` 须为拥有者设备（与 push_it_block 同一写权）。
+    ResolveFlow {
+        flow_id: String,
+        device_id: String,
+        block: WireBlock,
+    },
     /// ===== 服务器文档（md）：网页版查看/编辑，PC 以女娲本地编辑器为主 =====
     /// 列出服务器 md 文件（登录可用）。
     MdList {},
@@ -297,6 +314,35 @@ pub enum ServerMsg {
         #[serde(default)]
         offline_allowed: bool,
     },
+    /// 终端确认流程提交回执（服务器已缓存，未合并）。
+    FlowSubmitted {
+        flow_id: String,
+        state: String,
+    },
+    /// 待确认流程列表（IT 拥有者拉取；每条含采集块原文）。
+    Flows {
+        flows: Vec<FlowView>,
+        has_more: bool,
+    },
+    /// 流程已由拥有者合并回写、关单。
+    FlowResolved { flow_id: String },
+}
+
+/// 流程视图：一条待确认的终端采集变更（服务器缓存，原文下发）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlowView {
+    /// 流程 id（十进制串，TimeId 生成）
+    pub id: String,
+    /// 发起者工号（线上十进制串，恒为 1 号资产匿名用户）
+    pub sender_id: String,
+    /// 设备 machine_guid（设备线凭据）
+    pub device_id: String,
+    /// 采集变更块（WireBlock 原文，客户端自己做三方合并）
+    pub block: WireBlock,
+    /// 基线游标：发起时的 it 链终点（拥有者据此取 ours）
+    pub base: String,
+    /// 创建时间（十进制串）
+    pub created_at: String,
 }
 
 pub use UserView as UserInfo;

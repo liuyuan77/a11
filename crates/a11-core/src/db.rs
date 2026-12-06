@@ -32,6 +32,12 @@ pub const RESOURCE_DB_FILE: &str = "a11_resource.db";
 pub const APP_LOG_TABLE: &str = "app_log";
 /// 创世种子（见 PANGU 设计文档）：只以 id 识别，只在盘古建库时注入
 pub const PANGU_ID: i64 = 0;
+/// 资产工具匿名用户（id=1）：资产工具上传数据的专用账号，密码固定 "1"。
+/// 这是"匿名用户"的具象化——不需要真人员工身份，仅用于把本机采集数据交给 IT 确认；
+/// 与 0 号（盘古，万物起源）的创世/救世写权分开（见定稿说明决定项 14）。
+pub const ASSET_ANON_ID: i64 = 1;
+/// 资产工具匿名用户初始密码（固定弱口令，专用于匿名上传，非个人账号）。
+pub const ASSET_ANON_PASSWORD: &str = "1";
 
 /// 身份库表结构（仅盘古建库时执行）。所有 id 列均为 INTEGER（领域 Id 的原始 i64）。
 const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
@@ -847,6 +853,22 @@ fn init_db_at(
         println!("[盘古] 已注入创世账号 PANGU（id=0）");
     }
 
+    // 资产工具匿名用户：id=1，初始密码 "1"（argon2 哈希）。
+    // 已存在则不覆盖密码——避免用户改过密码后被建库/更新库重置。
+    let has_asset_anon: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM users WHERE id=?1",
+        params![ASSET_ANON_ID],
+        |r| r.get(0),
+    )?;
+    if has_asset_anon == 0 {
+        let hash = hash_password(ASSET_ANON_PASSWORD)?;
+        conn.execute(
+            "INSERT INTO users (id,password,name) VALUES (?1,?2,'资产工具匿名用户')",
+            params![ASSET_ANON_ID, hash],
+        )?;
+        println!("[盘古] 已注入资产工具匿名用户（id=1，初始密码 1）");
+    }
+
     // 兜底设备 Terminal:0：浏览器与未确认设备共用，不采指纹（用户 2026-11-28 定调）。
     // builtin 身份改由 id 识别（不再写 status）；建档时间编码在 id 低 48 位。
     conn.execute(
@@ -1039,6 +1061,58 @@ mod tests {
             .unwrap();
         assert_eq!(default.parse::<i64>().unwrap(), DEPARTMENT_ROOT_ID);
         assert_ne!(default, "0", "根的高位必须是 Department=0x0004");
+    }
+
+    /// 建库播种的账号：0 号盘古 + 1 号资产工具匿名用户（密码 1 可校验）。
+    #[test]
+    fn db_create_seeds_pangu_and_asset_anonymous_user() {
+        use crate::util::verify_password;
+        let dir = std::env::temp_dir().join(format!(
+            "a11_anon_seed_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join(DB_PATH);
+        let mut ids = crate::model::BeijingTimeId::new(0);
+        let conn = create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
+
+        let rows: Vec<(i64, String, String)> = conn
+            .prepare("SELECT id,password,name FROM users ORDER BY id")
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            })
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 2, "创世账号 + 资产匿名账号");
+        assert_eq!(rows[0].0, PANGU_ID);
+        assert_eq!(rows[1].0, ASSET_ANON_ID);
+        assert_eq!(rows[1].2, "资产工具匿名用户");
+        assert!(
+            verify_password(ASSET_ANON_PASSWORD, &rows[1].1),
+            "1 号初始密码应为 1（argon2 校验）"
+        );
+        assert!(!verify_password("wrong", &rows[1].1));
+
+        // 幂等：重开库不覆盖已改密码
+        conn.execute(
+            "UPDATE users SET password='changed' WHERE id=?1",
+            params![ASSET_ANON_ID],
+        )
+        .unwrap();
+        drop(conn);
+        let mut ids2 = crate::model::BeijingTimeId::new(0);
+        let conn2 = create_db_at_slim(db_path.to_str().unwrap(), &mut ids2).unwrap();
+        let stored: String = conn2
+            .query_row("SELECT password FROM users WHERE id=?1", params![ASSET_ANON_ID], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stored, "changed", "已有 1 号时不得重置密码");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1396,7 +1470,7 @@ mod tests {
         {
             let conn = open_db_at(&path_s).unwrap();
             let n: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0)).unwrap();
-            assert_eq!(n, 1);
+            assert_eq!(n, 2, "盘古 + 资产工具匿名用户");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
