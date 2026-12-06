@@ -370,6 +370,78 @@ fn store_projected_assets(state: &AppState, assets: &[ProjectedAsset]) -> Result
     Ok(())
 }
 
+/// 把 IT 块的字段投影到 IT 源库 `res.terminals`（完整 25 列）。
+///
+/// 身份库 `main.terminals` 只是 11 列副本，服务器日常读写副本；但 IT 资源的完整
+/// 资产字段属于源库（用户 12/06 定调），所以块落库后同步写回源库，再由
+/// `a11::db::project_sources` 把锚点+归属投影进副本（这里只写源库字段）。
+fn store_projected_source_terminals(state: &AppState, block: &WireBlock) -> Result<()> {
+    let domain = block.clone().into_domain().map_err(|e| anyhow!(e))?;
+    let mut writes: Vec<(i64, Vec<(String, String, bool)>)> = Vec::new();
+    for change in &domain.changes {
+        let kind = ((change.resource.as_i64() >> 48) & 0x3FFF) as u16;
+        if IdKind::from_u16(kind) != Some(IdKind::Terminal) {
+            continue;
+        }
+        let id = change.resource.as_i64();
+        let fields: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_slice(&change.payload).unwrap_or_default();
+        // 只取源库可写的列；指纹锚点机器产生，不接受人工块覆盖。
+        let writable = [
+            "cpu_model", "brand_model", "terminal_kind", "memory", "gpu", "os_version",
+            "os_install_time", "no", "asset_no", "department", "owner", "owner_suffix",
+            "security_level", "usage", "location", "usage_state", "purchase_date",
+            "edit_mask", "audit",
+        ];
+        let cols: Vec<(String, String, bool)> = fields
+            .iter()
+            .filter(|(k, _)| writable.contains(&k.as_str()))
+            .map(|(k, v)| {
+                // 第三个分量 = 是否为整数列（i64 毫秒 / 枚举 / id）。
+                let is_int = matches!(
+                    k.as_str(),
+                    "terminal_kind" | "os_install_time" | "no" | "department" | "owner"
+                        | "purchase_date" | "edit_mask"
+                );
+                let s = match v {
+                    serde_json::Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                (k.clone(), s, is_int)
+            })
+            .collect();
+        if !cols.is_empty() {
+            writes.push((id, cols));
+        }
+    }
+    if writes.is_empty() {
+        return Ok(());
+    }
+    let db = state.db.lock().unwrap();
+    for (id, cols) in writes {
+        for (col, val, is_int) in cols {
+            if !IT_ASSET_COLUMNS.contains(&col.as_str())
+                && !["department", "owner", "owner_suffix", "edit_mask", "audit"].contains(&col.as_str())
+            {
+                continue;
+            }
+            if is_int {
+                let n = val.parse::<i64>().unwrap_or(0);
+                db.execute(
+                    &format!("UPDATE res.terminals SET {col}=?1 WHERE id=?2"),
+                    params![n, id],
+                )?;
+            } else {
+                db.execute(
+                    &format!("UPDATE res.terminals SET {col}=?1 WHERE id=?2"),
+                    params![val, id],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 某 scope 的 own 拥有人 principal（None = 无 own 行）。纯 SQL，可单测。
 pub(crate) fn scope_own_principal(conn: &rusqlite::Connection, scope: &str) -> Option<i64> {
     conn.query_row(
@@ -426,6 +498,13 @@ pub(crate) fn push_it_block(
 
     let assets = project_it_block(block)?;
     store_projected_assets(state, &assets)?;
+    // IT 块同时更新 IT 源库的完整字段：资产列进 terminals，锚点/归属/state 同步。
+    store_projected_source_terminals(state, block)?;
+    // 服务器读者：从源库重投影身份副本（锚点+owner+state 进 11 列 terminals）。
+    {
+        let db = state.db.lock().unwrap();
+        a11::db::project_sources(&db)?;
+    }
     state.audit(
         "it_block_projected",
         &uploader,

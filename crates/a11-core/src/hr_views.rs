@@ -59,8 +59,15 @@ pub fn register_hr_functions(conn: &Connection) -> Result<()> {
 }
 
 /// 创建人事派生视图（盘古建库时调用；不依赖 temp 表存在）。
-pub fn create_hr_views(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
+/// `schema` = 视图所在库：`main` 用于内存测试，`hr` 用于独立人事源库。
+pub fn create_hr_views_in(conn: &Connection, schema: &str) -> Result<()> {
+    let q = |sql: &str| -> String {
+        sql.replace(
+            "CREATE VIEW IF NOT EXISTS ",
+            &format!("CREATE VIEW IF NOT EXISTS {schema}."),
+        )
+    };
+    conn.execute_batch(&q(
         // 序号：花名册展示序，按部门 + 用户 id 现场生成
         "CREATE VIEW IF NOT EXISTS v_hr_staff_seq AS
            SELECT user_id, dept_id,
@@ -90,8 +97,13 @@ pub fn create_hr_views(conn: &Connection) -> Result<()> {
            SELECT user_id, dept_id, leave_time, '当年' AS src FROM hr_staff WHERE leave_time<>0
            UNION ALL
            SELECT user_id, dept_id, leave_time, '往年' AS src FROM hr_leave;",
-    )?;
+    ))?;
     Ok(())
+}
+
+/// 兼容旧调用（main schema）。
+pub fn create_hr_views(conn: &Connection) -> Result<()> {
+    create_hr_views_in(conn, "main")
 }
 
 #[cfg(test)]

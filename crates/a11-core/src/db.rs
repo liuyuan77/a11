@@ -19,15 +19,19 @@ use crate::model::{BeijingTimeId, DEPARTMENT_ROOT_ID};
 use crate::util::{hash_password, to_wire};
 
 /// 身份库默认路径；可用环境变量 A11_DB 覆盖（便于独立测试实例）。
-/// 身份库只含 users/departments/department_members/terminals/monitors/terminal_macs/
-/// terminal_disks/app_log，必须由盘古工具创建。
+/// 身份库是**派生副本**：users/departments/terminals(瘦身) 从人事库与 IT 库提取生成，
+/// 由盘古工具创建；服务端拥有它、可读可写副本，但源在人事库 / IT 库。
 pub const DB_PATH: &str = "a11_identity.db";
+/// 人事库（独立源库）：花名册人员/组织 + hr_* 档案表 + 派生视图，盘古先建。
+pub const HR_DB_FILE: &str = "a11_hr.db";
+/// IT 库（独立源库）：完整 terminals（压缩前全部字段）+ 资产附表 + 块链/读者表，盘古先建。
+/// 服务端 `res` 别名指向本文件，资源侧既有 SQL（`res.*`）无需改写。
+pub const IT_DB_FILE: &str = "a11_it.db";
+/// 兼容旧常量名（源码内多处引用）；文件名已改为 IT 库。
+pub const RESOURCE_DB_FILE: &str = IT_DB_FILE;
 /// 会话库固定为身份库同目录 `a11_message.db`，含 groups/relations/messages/offline_queue。
 /// 会话数据与身份数据分文件：身份库不再承载任何聊天/群成员关系。
 pub const MESSAGE_DB_FILE: &str = "a11_message.db";
-/// 资源库固定为身份库同目录 `a11_resource.db`，当前无表（日志已归位到身份库），
-/// 保留文件供后续资源模型落表；仍由盘古建库（建表权只在盘古）。
-pub const RESOURCE_DB_FILE: &str = "a11_resource.db";
 /// 运行日志表名（建在身份库 main：盘古建表并写建库审计，服务端续写，管理口/盘古预览读）。
 pub const APP_LOG_TABLE: &str = "app_log";
 /// 创世种子（见 PANGU 设计文档）：只以 id 识别，只在盘古建库时注入
@@ -132,9 +136,12 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
          CREATE INDEX IF NOT EXISTS idx_terminal_macs_tid ON terminal_macs(terminal_id);
          CREATE INDEX IF NOT EXISTS idx_terminal_disks_tid ON terminal_disks(terminal_id);";
 
-/// 人事库表结构（本地完整库 = 身份表 + 人事表同库，均由盘古建）。
+/// 人事库表结构（独立 db：`a11_hr.db`，盘古先建；身份库的人/部门从中提取）。
 ///
-/// - `hr_staff`：员工档案主表，一人一行，以 `user_id` 为锚（→ users.id），不另发领域 id。
+/// - `users` / `departments` / `department_members`：源库自有的人员与组织表（与身份库
+///   副本同构、同名），花名册直接写源库，再由盘古投影到身份库——
+///   这样 `roster::write_users` / `hr_xlsx::import_hr` 的既有 SQL 无需改写；
+/// - `hr_staff`：员工档案主表，一人一行，以 `user_id` 为锚（→ users.id），不另发领域 id；
 /// - `hr_leave`：往年离职归档，列与 `hr_staff` 完全一致（user_id 主键）；
 ///   花名册主表只留当年离职者，跨年整行从 hr_staff 移到 hr_leave。
 /// - `hr_contract` / `hr_position` / `hr_change` / `hr_certificate`：人事子表，id 为领域 Id
@@ -142,6 +149,23 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
 /// - 所有日期列均为内部 i64 毫秒（const-time 的 BeijingDateTime）；文本日期在导入时归一。
 /// - 性别、序号、离职名单、籍贯/户籍地、身份证原文均由派生视图现场生成，不落列。
 const HR_SCHEMA: &str = "
+         CREATE TABLE IF NOT EXISTS users (
+             id INTEGER PRIMARY KEY,
+             password TEXT NOT NULL,
+             name TEXT NOT NULL DEFAULT '',
+             phone TEXT NOT NULL DEFAULT '',
+             email TEXT DEFAULT ''
+         );
+         CREATE TABLE IF NOT EXISTS departments (
+             id INTEGER PRIMARY KEY,
+             name TEXT NOT NULL DEFAULT '',
+             parent_id INTEGER NOT NULL DEFAULT __DEPT_ROOT__
+         );
+         CREATE TABLE IF NOT EXISTS department_members (
+             user_id INTEGER NOT NULL,
+             dept_id INTEGER NOT NULL,
+             PRIMARY KEY (user_id, dept_id)
+         );
          CREATE TABLE IF NOT EXISTS hr_staff (
              user_id INTEGER PRIMARY KEY,             -- → users.id，员工与用户一一对应
              dept_id INTEGER NOT NULL DEFAULT 0,      -- → departments.id（花名册 B/C/D 取末端）
@@ -391,23 +415,103 @@ const IDENTITY_SCHEMA_SLIM: &str = "PRAGMA journal_mode=WAL;
          CREATE INDEX IF NOT EXISTS idx_terminal_macs_tid ON terminal_macs(terminal_id);
          CREATE INDEX IF NOT EXISTS idx_terminal_disks_tid ON terminal_disks(terminal_id);";
 
+/// IT 源库表结构（`a11_it.db`，盘古先建）：**身份库压缩前的全部字段**。
+/// `terminals` 25 列（认定锚点 + 全部资产参数），`monitors` / macs / disks 为资产附表；
+/// 身份库只从这些表提取 11 列锚点+归属形成瘦身副本。资源侧表（it_assets / 链 /
+/// block_readers / flow_cache）由服务端 `api_resource` / `api_flow` 幂等追加，不在此处。
+pub const IT_SOURCE_SCHEMA: &str = "
+         CREATE TABLE IF NOT EXISTS terminals (
+             id INTEGER PRIMARY KEY,
+             machine_guid BLOB NOT NULL DEFAULT x'',
+             system_uuid BLOB NOT NULL DEFAULT x'',
+             cpu INTEGER NOT NULL DEFAULT 0,
+             cpu_model TEXT NOT NULL DEFAULT '',
+             brand_model TEXT NOT NULL DEFAULT '',
+             terminal_kind INTEGER NOT NULL DEFAULT 0,
+             memory TEXT NOT NULL DEFAULT '',
+             gpu TEXT NOT NULL DEFAULT '',
+             os_version TEXT NOT NULL DEFAULT '',
+             os_install_time INTEGER NOT NULL DEFAULT 0,
+             no INTEGER NOT NULL DEFAULT 0,
+             asset_no TEXT NOT NULL DEFAULT '',
+             department INTEGER NOT NULL DEFAULT 0,
+             owner INTEGER NOT NULL DEFAULT 0,
+             owner_suffix TEXT NOT NULL DEFAULT '',
+             security_level TEXT NOT NULL DEFAULT '',
+             usage TEXT NOT NULL DEFAULT '',
+             location TEXT NOT NULL DEFAULT '',
+             usage_state TEXT NOT NULL DEFAULT '在用',
+             purchase_date INTEGER NOT NULL DEFAULT 0,
+             state INTEGER NOT NULL DEFAULT 0,
+             edit_mask INTEGER NOT NULL DEFAULT 0,
+             last_hello INTEGER NOT NULL DEFAULT 0,
+             audit TEXT NOT NULL DEFAULT '[]'
+         );
+         CREATE TABLE IF NOT EXISTS monitors (
+             id INTEGER PRIMARY KEY,
+             asset_no TEXT NOT NULL DEFAULT '',
+             brand_model TEXT NOT NULL DEFAULT '',
+             department INTEGER NOT NULL DEFAULT 0,
+             owner INTEGER NOT NULL DEFAULT 0,
+             owner_suffix TEXT NOT NULL DEFAULT '',
+             location TEXT NOT NULL DEFAULT '',
+             usage INTEGER NOT NULL DEFAULT 1,
+             purchase_date INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS terminal_macs (
+             id INTEGER PRIMARY KEY,
+             terminal_id INTEGER NOT NULL,
+             mac INTEGER NOT NULL DEFAULT 0,
+             net_type INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS terminal_disks (
+             id INTEGER PRIMARY KEY,
+             terminal_id INTEGER NOT NULL,
+             serial TEXT NOT NULL DEFAULT '',
+             capacity TEXT NOT NULL DEFAULT '',
+             disk_type INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE INDEX IF NOT EXISTS idx_terminals_guid ON terminals(machine_guid) WHERE length(machine_guid)=16;
+         CREATE INDEX IF NOT EXISTS idx_monitors_asset_no ON monitors(asset_no) WHERE asset_no<>'';
+         CREATE INDEX IF NOT EXISTS idx_terminal_macs_tid ON terminal_macs(terminal_id);
+         CREATE INDEX IF NOT EXISTS idx_terminal_disks_tid ON terminal_disks(terminal_id);";
+
 /// 把根节点常量展开到建库 SQL（避免 schema 里出现裸 0）。
 fn identity_schema() -> String {
-    // 本地完整库 = 身份表 + 人事表同库，均由盘古建；服务端只打开既有库，人事表存在但不使用。
-    format!(
-        "{}{}",
-        IDENTITY_SCHEMA.replace("__DEPT_ROOT__", &DEPARTMENT_ROOT_ID.to_string()),
-        HR_SCHEMA
+    // 身份库 = 派生副本（users/departments/terminals 瘦身）；人事表已外迁人事源库。
+    IDENTITY_SCHEMA.replace("__DEPT_ROOT__", &DEPARTMENT_ROOT_ID.to_string())
+}
+
+/// 现行建库 SQL：瘦身身份副本（terminals 11 列、无 monitors、无 hr_*）。
+fn identity_schema_slim() -> String {
+    IDENTITY_SCHEMA_SLIM.replace("__DEPT_ROOT__", &DEPARTMENT_ROOT_ID.to_string())
+}
+
+/// 把 CREATE 语句限定到指定 schema（附加库用）；只匹配本模块固定的 SQL 字面。
+fn qualify_create(sql: &str, schema: &str) -> String {
+    sql.replace(
+        "CREATE TABLE IF NOT EXISTS ",
+        &format!("CREATE TABLE IF NOT EXISTS {schema}."),
+    )
+    .replace(
+        "CREATE INDEX IF NOT EXISTS ",
+        &format!("CREATE INDEX IF NOT EXISTS {schema}."),
+    )
+    .replace(
+        "CREATE VIEW IF NOT EXISTS ",
+        &format!("CREATE VIEW IF NOT EXISTS {schema}."),
     )
 }
 
-/// 瘦身版建库 SQL：身份表（terminals 11 列、无 monitors）+ 人事表同库。
-fn identity_schema_slim() -> String {
-    format!(
-        "{}{}",
-        IDENTITY_SCHEMA_SLIM.replace("__DEPT_ROOT__", &DEPARTMENT_ROOT_ID.to_string()),
-        HR_SCHEMA
-    )
+/// 人事源库建库 SQL（展开根常量，限定到 `hr` schema）。
+pub fn hr_schema() -> String {
+    let raw = HR_SCHEMA.replace("__DEPT_ROOT__", &DEPARTMENT_ROOT_ID.to_string());
+    qualify_create(&raw, "hr")
+}
+
+/// IT 源库建库 SQL（限定到 `res` schema，服务端以 res 别名访问）。
+pub fn it_source_schema() -> String {
+    qualify_create(IT_SOURCE_SCHEMA, "res")
 }
 
 /// 身份库实际路径：环境变量 `A11_DB` 优先，否则当前目录默认文件。
@@ -433,9 +537,14 @@ pub fn message_db_path(identity_path: &str) -> std::path::PathBuf {
     sibling_db_path(identity_path, MESSAGE_DB_FILE)
 }
 
-/// 资源库路径 = 身份库同目录 `a11_resource.db`。
+/// IT 源库路径 = 身份库同目录 `a11_it.db`（服务端 `res` 别名指向它）。
 pub fn resource_db_path(identity_path: &str) -> std::path::PathBuf {
-    sibling_db_path(identity_path, RESOURCE_DB_FILE)
+    sibling_db_path(identity_path, IT_DB_FILE)
+}
+
+/// 人事源库路径 = 身份库同目录 `a11_hr.db`。
+pub fn hr_db_path(identity_path: &str) -> std::path::PathBuf {
+    sibling_db_path(identity_path, HR_DB_FILE)
 }
 
 /// 统计指定 schema（main / msg / res）里的表数量。schema 只传内部常量，无注入风险。
@@ -627,14 +736,11 @@ fn verify_identity(conn: &Connection, slim: bool) -> Result<()> {
         &[
             "users", "terminals", "departments", "department_members", APP_LOG_TABLE,
             "terminal_macs", "terminal_disks",
-            // 人事库表（本地完整库同库）：盘古建库时一并建好；服务端只读不用，但结构必须齐全。
-            "hr_staff", "hr_leave", "hr_contract", "hr_position", "hr_change", "hr_certificate",
         ]
     } else {
         &[
             "users", "terminals", "departments", "department_members", APP_LOG_TABLE,
             "monitors", "terminal_macs", "terminal_disks",
-            "hr_staff", "hr_leave", "hr_contract", "hr_position", "hr_change", "hr_certificate",
         ]
     };
     for table in main_tables {
@@ -642,8 +748,17 @@ fn verify_identity(conn: &Connection, slim: bool) -> Result<()> {
             bail!("身份库缺少必需表 {table}；请先用盘古工具建库");
         }
     }
-    if slim && count_table(conn, "res", "monitors")? == 0 {
-        bail!("资源库缺少外迁表 res.monitors；请用盘古工具（瘦身版）重建库");
+    // 人事源库（独立 hr schema）：六张人事表必须在，服务端只读不用但结构必须齐全。
+    for table in ["hr_staff", "hr_leave", "hr_contract", "hr_position", "hr_change", "hr_certificate"] {
+        if count_table(conn, "hr", table)? == 0 {
+            bail!("人事库缺少必需表 hr.{table}；请先用盘古工具建库");
+        }
+    }
+    // IT 源库（res schema）：完整 terminals + 资产附表；身份副本从这里投影。
+    for table in ["terminals", "monitors", "terminal_macs", "terminal_disks"] {
+        if count_table(conn, "res", table)? == 0 {
+            bail!("IT 源库缺少必需表 res.{table}；请先用盘古工具建库");
+        }
     }
     // 旧库把会话表留在身份库：明确拒绝，要求先迁移到 a11_message.db。
     for table in ["groups", "relations"] {
@@ -824,68 +939,121 @@ fn init_db_at(
     conn.execute_batch(MESSAGE_SCHEMA)
         .context("创建会话库表失败")?;
 
+    // 人事源库（独立文件）：先 ATTACH 再建表；花名册写这里，身份库的人/部门从它投影。
+    let hr_path = hr_db_path(db_path);
+    conn.execute(
+        "ATTACH DATABASE ?1 AS hr",
+        params![hr_path.to_string_lossy().as_ref()],
+    )
+    .context("ATTACH 人事库失败")?;
+    conn.execute_batch("PRAGMA hr.journal_mode=WAL;")
+        .context("人事库开启 WAL 失败")?;
+    conn.execute_batch(&hr_schema())
+        .context("创建人事源库表失败")?;
+    // 人事派生视图（序号/性别/身份证原文/籍贯/离职名单）建在 hr 源库。
+    crate::hr_views::register_hr_functions(&conn)?;
+    crate::hr_views::create_hr_views_in(&conn, "hr")
+        .context("创建人事派生视图失败")?;
+
+    // IT 源库（独立文件 a11_it.db，服务端仍以 res 别名访问）：完整 25 列 terminals 等。
     let res_path = resource_db_path(db_path);
     conn.execute(
         "ATTACH DATABASE ?1 AS res",
         params![res_path.to_string_lossy().as_ref()],
     )
-    .context("ATTACH 资源库失败")?;
+    .context("ATTACH IT 源库失败")?;
     conn.execute_batch("PRAGMA res.journal_mode=WAL;")
-        .context("资源库开启 WAL 失败")?;
+        .context("IT 源库开启 WAL 失败")?;
+    conn.execute_batch(&it_source_schema())
+        .context("创建 IT 源库表失败")?;
     if !res_extra.is_empty() {
         conn.execute_batch(res_extra)
             .context("创建资源库附加表失败")?;
     }
     conn.execute_batch(index).context("创建索引失败")?;
 
-    // 创世种子 PANGU：id=0，硬编码初始密码（存哈希），权限全员一致，无强制改密。
+    // 创世种子 PANGU：id=0（写身份库副本，即服务器拥有的派生库）。
     let has_pangu: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM users WHERE id=?1",
+        "SELECT COUNT(*) FROM main.users WHERE id=?1",
         params![PANGU_ID],
         |r| r.get(0),
     )?;
     if has_pangu == 0 {
         let hash = hash_password("admin123")?;
         conn.execute(
-            "INSERT INTO users (id,password,name) VALUES (?1,?2,'PANGU')",
+            "INSERT INTO main.users (id,password,name) VALUES (?1,?2,'PANGU')",
             params![PANGU_ID, hash],
         )?;
         println!("[盘古] 已注入创世账号 PANGU（id=0）");
     }
 
-    // 资产工具匿名用户：id=1，初始密码 "1"（argon2 哈希）。
-    // 已存在则不覆盖密码——避免用户改过密码后被建库/更新库重置。
+    // 资产工具匿名用户：id=1，初始密码 "1"，只在身份副本（非人员档案）。
     let has_asset_anon: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM users WHERE id=?1",
+        "SELECT COUNT(*) FROM main.users WHERE id=?1",
         params![ASSET_ANON_ID],
         |r| r.get(0),
     )?;
     if has_asset_anon == 0 {
         let hash = hash_password(ASSET_ANON_PASSWORD)?;
         conn.execute(
-            "INSERT INTO users (id,password,name) VALUES (?1,?2,'资产工具匿名用户')",
+            "INSERT INTO main.users (id,password,name) VALUES (?1,?2,'资产工具匿名用户')",
             params![ASSET_ANON_ID, hash],
         )?;
         println!("[盘古] 已注入资产工具匿名用户（id=1，初始密码 1）");
     }
 
-    // 兜底设备 Terminal:0：浏览器与未确认设备共用，不采指纹（用户 2026-11-28 定调）。
-    // builtin 身份改由 id 识别（不再写 status）；建档时间编码在 id 低 48 位。
+    // 兜底设备 Terminal:0：写 IT 源库，再投影进身份副本。
     conn.execute(
-        "INSERT OR IGNORE INTO terminals (id, machine_guid) VALUES (?1, x'')",
+        "INSERT OR IGNORE INTO res.terminals (id, machine_guid) VALUES (?1, x'')",
         params![crate::terminal::TERMINAL_FALLBACK_ID],
     )?;
-
-    // 人事派生视图（序号/性别/身份证原文/籍贯/离职名单，均不落列）：
-    // 注册 SQLite 函数后建视图；视图随库落盘，服务端只读不用。
-    crate::hr_views::register_hr_functions(&conn)?;
-    crate::hr_views::create_hr_views(&conn)?;
+    project_sources(&conn)?;
 
     verify_identity(&conn, slim)?;
     // 建库/更新库留审计：写进身份库 main.app_log（v3.7 归位），服务端日志随后接着写。
     // 这是盘古作为唯一建库入口的第一条记录；结构由本函数建，服务端永不建表。
     write_pangu_audit(&conn, if db_existed { "pangu_db_update" } else { "pangu_db_create" })?;
     Ok(conn)
+}
+
+/// 从人事源库（hr）+ IT 源库（res）投影出身份库派生副本（main）。
+///
+/// 规则（用户 2026-12-06 定调）：身份库是服务器拥有的派生副本，自身不保留源结构；
+/// - users / departments / department_members ← hr 源库（人员与组织）；
+/// - terminals（11 列锚点+归属+审计）← res.terminals 的对应列；
+/// - terminal_macs / terminal_disks ← res 源表（认定锚点副本）。
+/// 投影为幂等全量覆盖（`INSERT OR REPLACE`），种子账号 0/1 不在 hr 源库、不会被覆盖。
+pub fn project_sources(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO main.users (id,password,name,phone,email)
+             SELECT id,password,name,phone,email FROM hr.users;
+         INSERT OR IGNORE INTO main.departments (id,name,parent_id)
+             SELECT id,name,parent_id FROM hr.departments;
+         DELETE FROM main.department_members;
+         INSERT OR IGNORE INTO main.department_members (user_id,dept_id)
+             SELECT user_id,dept_id FROM hr.department_members;
+         -- 设备锚点+归属从 IT 源库覆盖；state/edit_mask/last_hello/audit 是服务器
+         -- 在副本上自行维护的认定/审计状态，不用源库值覆盖（源库相应列可能为默认）。
+         INSERT INTO main.terminals
+             (id,machine_guid,system_uuid,cpu,department,owner,owner_suffix,
+              state,edit_mask,last_hello,audit)
+             SELECT id,machine_guid,system_uuid,cpu,department,owner,owner_suffix,
+                    state,edit_mask,last_hello,audit FROM res.terminals WHERE true
+             ON CONFLICT(id) DO UPDATE SET
+                 machine_guid=excluded.machine_guid, system_uuid=excluded.system_uuid,
+                 cpu=excluded.cpu, department=excluded.department,
+                 owner=excluded.owner, owner_suffix=excluded.owner_suffix;
+         -- 不删除副本中源库没有的设备：设备 hello 直接登记在副本（服务器拥有），
+         -- 源库只保存 IT 拥有者合并的完整资产记录，两者并非全量一致。
+         DELETE FROM main.terminal_macs;
+         INSERT INTO main.terminal_macs (id,terminal_id,mac,net_type)
+             SELECT id,terminal_id,mac,net_type FROM res.terminal_macs;
+         DELETE FROM main.terminal_disks;
+         INSERT INTO main.terminal_disks (id,terminal_id,serial,capacity,disk_type)
+             SELECT id,terminal_id,serial,capacity,disk_type FROM res.terminal_disks;",
+    )
+    .context("投影人事/IT 源库到身份副本失败")?;
+    Ok(())
 }
 
 /// 盘古建库/更新库审计：向 `main.app_log` 写一条 `LogAudit` 记录。
@@ -934,14 +1102,35 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
         }
     }
 
+    // 人事源库必须已存在（由盘古建），服务端只读。
+    let hr_path = hr_db_path(db_path);
+    if !hr_path.exists() {
+        bail!(
+            "人事库不存在：{}\n请用盘古工具重新建库（先建人事库与 IT 库再投影身份库）",
+            hr_path.display()
+        );
+    }
+    conn.execute(
+        "ATTACH DATABASE ?1 AS hr",
+        params![hr_path.to_string_lossy().as_ref()],
+    )
+    .context("ATTACH 人事库失败")?;
+    conn.execute_batch("PRAGMA hr.journal_mode=WAL;")?;
+
     let res_path = resource_db_path(db_path);
+    if !res_path.exists() {
+        bail!(
+            "IT 源库不存在：{}\n请用盘古工具重新建库（先建人事库与 IT 库再投影身份库）",
+            res_path.display()
+        );
+    }
     conn.execute(
         "ATTACH DATABASE ?1 AS res",
         params![res_path.to_string_lossy().as_ref()],
     )
-    .context("ATTACH 资源库失败")?;
+    .context("ATTACH IT 源库失败")?;
     conn.execute_batch("PRAGMA res.journal_mode=WAL;")?;
-    // 身份库校验在 ATTACH 之后：slim 版 monitors 在资源库，校验需要 res 已挂载。
+    // 身份库校验在 ATTACH 之后：人事表在 hr、资产源表在 res，校验需要两库已挂载。
     verify_identity(&conn, is_slim_db(&conn))?;
     Ok(conn)
 }
@@ -1441,13 +1630,26 @@ mod tests {
                 .collect::<std::result::Result<_, _>>()
                 .unwrap();
             assert_eq!(cols, ["id", "level", "source", "event", "subject", "detail"]);
-            // 人事库表（本地完整库同库）由盘古一并建好。
+            // 人事库独立 db（hr schema）：六张人事表由盘古先建；身份副本不保留人事表。
             for table in ["hr_staff", "hr_leave", "hr_contract", "hr_position", "hr_change", "hr_certificate"] {
-                assert_eq!(count_table(&conn, "main", table).unwrap(), 1, "缺少人事表 {table}");
+                assert_eq!(count_table(&conn, "hr", table).unwrap(), 1, "缺少人事表 hr.{table}");
+                assert_eq!(count_table(&conn, "main", table).unwrap(), 0, "人事表不应留在身份副本");
+            }
+            // IT 源库：完整 terminals 25 列（身份副本只投影 11 列）。
+            assert_eq!(count_table(&conn, "res", "terminals").unwrap(), 1);
+            let it_cols: Vec<String> = conn
+                .prepare("PRAGMA res.table_info(terminals)")
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(1))
+                .unwrap()
+                .collect::<std::result::Result<_, _>>()
+                .unwrap();
+            for col in ["cpu_model", "brand_model", "memory", "asset_no", "purchase_date"] {
+                assert!(it_cols.iter().any(|c| c == col), "IT 源库 terminals 缺少列 {col}");
             }
             // hr_staff 与 hr_leave 列必须完全一致（整行归档 + UNION 视图前提）。
             let cols_of = |t: &str| -> Vec<String> {
-                conn.prepare(&format!("PRAGMA main.table_info({t})"))
+                conn.prepare(&format!("PRAGMA hr.table_info({t})"))
                     .unwrap()
                     .query_map([], |r| r.get::<_, String>(1))
                     .unwrap()
@@ -1472,6 +1674,74 @@ mod tests {
             let n: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0)).unwrap();
             assert_eq!(n, 2, "盘古 + 资产工具匿名用户");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 架构回归：源库（hr/it）写入 → 投影 → 身份副本（main）得到人员/部门 + 11 列设备锚点。
+    #[test]
+    fn project_sources_builds_identity_copy_from_hr_and_it() {
+        let dir = std::env::temp_dir().join(format!(
+            "a11_project_sources_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let id_path = dir.join("a11_identity.db");
+        let path_s = id_path.to_string_lossy().to_string();
+        let mut ids = BeijingTimeId::new(0);
+        let conn = create_db_at_slim(&path_s, &mut ids).unwrap();
+
+        // 人事源库写入一名员工 + 一个部门。
+        let uid = ids.next_id(IdKind::User).as_i64();
+        let did = ids.next_id(IdKind::Department).as_i64();
+        conn.execute(
+            "INSERT INTO hr.users (id,password,name) VALUES (?1,'x','张三')",
+            params![uid],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO hr.departments (id,name,parent_id) VALUES (?1,'研发部',?2)",
+            params![did, DEPARTMENT_ROOT_ID],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO hr.department_members (user_id,dept_id) VALUES (?1,?2)",
+            params![uid, did],
+        ).unwrap();
+        // IT 源库写入一台设备（完整 25 列，含资产字段）。
+        let tid = ids.next_id(IdKind::Terminal).as_i64();
+        conn.execute(
+            "INSERT INTO res.terminals (id,cpu_model,brand_model,department,owner) \
+             VALUES (?1,'i7-12700','Dell 7010',?2,?3)",
+            params![tid, did, uid],
+        ).unwrap();
+
+        project_sources(&conn).unwrap();
+
+        // 身份副本得到人员/部门/归属，但不保留资产列。
+        let (name, dept, owner): (String, i64, i64) = conn.query_row(
+            "SELECT u.name, t.department, t.owner FROM main.users u \
+             JOIN main.terminals t ON t.owner=u.id WHERE u.id=?1",
+            params![uid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).unwrap();
+        assert_eq!(name, "张三");
+        assert_eq!(dept, did);
+        assert_eq!(owner, uid);
+        let cols: Vec<String> = conn
+            .prepare("PRAGMA main.table_info(terminals)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert!(!cols.iter().any(|c| c == "cpu_model"), "身份副本不应保留资产列");
+        assert!(cols.iter().any(|c| c == "machine_guid"), "身份副本必须保留认定锚点");
+        // 种子 0/1 不被人事投影覆盖。
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM main.users WHERE id IN (0,1)", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 2);
+        drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

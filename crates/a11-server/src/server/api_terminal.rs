@@ -56,7 +56,77 @@ fn stored_install_time(db: &rusqlite::Connection, tid: i64) -> i64 {
 }
 
 /// 处理 `TerminalHello`：认定或登记设备，返回 `TerminalAck`。
+///
+/// 包装层：先在身份副本上跑认定状态机，再把命中的设备锚点同步回 IT 源库
+/// （用户 12/06 定调：IT 库是设备/资产的源，身份库只是提取后的副本）。
 pub(crate) fn terminal_hello(
+    state: &AppState,
+    msg: &ClientMsg,
+    peer_ip: &str,
+) -> Result<Vec<ServerMsg>> {
+    let out = terminal_hello_inner(state, msg, peer_ip)?;
+    sync_hello_to_it_source(state, msg, &out)?;
+    Ok(out)
+}
+
+/// 把握手命中的设备锚点 upsert 到 IT 源库 `res.terminals`（完整 25 列中的锚点部分）。
+/// 资产参数（cpu_model/brand_model 等）不在此写——它们走 asset 流程 → IT 合并 → 块投影。
+fn sync_hello_to_it_source(
+    state: &AppState,
+    msg: &ClientMsg,
+    out: &[ServerMsg],
+) -> Result<()> {
+    let ClientMsg::TerminalHello {
+        machine_guid, system_uuid, cpu, ..
+    } = msg else { return Ok(()) };
+    let mut ids: Vec<i64> = Vec::new();
+    for m in out {
+        if let ServerMsg::TerminalAck { terminal_id, .. } = m {
+            if let Ok(raw) = terminal_id.parse::<i64>() {
+                ids.push(raw);
+            }
+        }
+    }
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let guid = guid_text_to_blob(machine_guid);
+    let uuid = guid_text_to_blob(system_uuid);
+    let cpu_i = cpu_hex_to_i64(cpu);
+    let db = state.db.lock().unwrap();
+    for id in ids {
+        db.execute(
+            "INSERT INTO res.terminals (id,machine_guid,system_uuid,cpu) \
+             VALUES (?1,?2,?3,?4) \
+             ON CONFLICT(id) DO UPDATE SET machine_guid=excluded.machine_guid, \
+             system_uuid=excluded.system_uuid, cpu=excluded.cpu",
+            params![id, guid, uuid, cpu_i],
+        )?;
+        // macs/disks 从身份副本同步到 IT 源库（id 与行一一对应，保持同构）。
+        db.execute(
+            "DELETE FROM res.terminal_macs WHERE terminal_id=?1",
+            params![id],
+        )?;
+        db.execute(
+            "INSERT INTO res.terminal_macs (id,terminal_id,mac,net_type) \
+             SELECT id,terminal_id,mac,net_type FROM main.terminal_macs WHERE terminal_id=?1",
+            params![id],
+        )?;
+        db.execute(
+            "DELETE FROM res.terminal_disks WHERE terminal_id=?1",
+            params![id],
+        )?;
+        db.execute(
+            "INSERT INTO res.terminal_disks (id,terminal_id,serial,capacity,disk_type) \
+             SELECT id,terminal_id,serial,capacity,disk_type FROM main.terminal_disks \
+             WHERE terminal_id=?1",
+            params![id],
+        )?;
+    }
+    Ok(())
+}
+
+fn terminal_hello_inner(
     state: &AppState,
     msg: &ClientMsg,
     peer_ip: &str,

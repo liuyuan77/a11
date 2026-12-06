@@ -167,21 +167,30 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
 
     let mut ids = BeijingTimeId::new(0);
     let conn = a11::db::create_db_at(db_path, &mut ids).context("建库失败")?;
-    println!("[pangu] 身份库与资源库就绪：{db_path}");
-    match a11_terminal::seed_local_terminal(&conn, &mut ids, "pangu") {
-        Ok(Some(msg)) => println!("[pangu] {msg}"),
-        Ok(None) => println!("[pangu] 本机设备未补录（已存在或无 MachineGuid），其他设备暂不处理"),
-        Err(e) => eprintln!("[pangu] 本机设备补录失败（不影响建库）：{e:#}"),
+    println!("[pangu] 人事库 / IT 源库 / 身份副本就绪：{db_path}");
+    // 本机设备补录写 IT 源库（完整字段），再随投影进入身份副本。
+    let it_path = a11::db::resource_db_path(db_path);
+    if let Ok(it_conn) = a11::rusqlite::Connection::open(&it_path) {
+        match a11_terminal::seed_local_terminal(&it_conn, &mut ids, "pangu") {
+            Ok(Some(msg)) => println!("[pangu] {msg}"),
+            Ok(None) => println!("[pangu] 本机设备未补录（已存在或无 MachineGuid），其他设备暂不处理"),
+            Err(e) => eprintln!("[pangu] 本机设备补录失败（不影响建库）：{e:#}"),
+        }
     }
 
     if let Some(path) = roster_path {
         let bytes = std::fs::read(&path)
             .with_context(|| format!("读取花名册失败：{path}"))?;
         let (users, skipped) = parse_roster(&bytes).context("花名册解析失败")?;
-        let (created, _skipped) = write_users(&conn, &mut ids, &users)?;
-        println!("[pangu] 花名册写入 {created} 人，落选 {} 行", skipped.len());
-        // 人事表导入（导入归盘古）：8 工作表 → hr_* 表 + 离职归档
-        match a11::hr_xlsx::import_hr(&conn, &mut ids, &bytes) {
+        // 花名册写人事源库（独立文件），不直接写身份副本。
+        let hr_path = a11::db::hr_db_path(db_path);
+        let hr_conn = a11::rusqlite::Connection::open(&hr_path)
+            .context("打开人事源库失败")?;
+        a11::hr_views::register_hr_functions(&hr_conn)?;
+        let (created, _skipped) = write_users(&hr_conn, &mut ids, &users)?;
+        println!("[pangu] 花名册写入人事库 {created} 人，落选 {} 行", skipped.len());
+        // 人事表导入（导入归盘古）：8 工作表 → hr_* 表 + 离职归档，均在人事源库。
+        match a11::hr_xlsx::import_hr(&hr_conn, &mut ids, &bytes) {
             Ok(rep) => println!(
                 "[pangu] 人事表导入：hr_staff {} / 变动 {} / 履历 {} / 合同 {} / 证书 {} / 离职归档 {} / 籍贯待确认 {}",
                 rep.staff, rep.change, rep.position, rep.contract, rep.certificate,
@@ -189,6 +198,7 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
             ),
             Err(e) => eprintln!("[pangu] 人事表导入失败（不影响账号建库）：{e:#}"),
         }
+        drop(hr_conn);
         if created > 0 {
             match export_number_csv(&conn, db_path) {
                 Ok(p) => println!("[pangu] 姓名-号码对照表：{p}"),
@@ -196,6 +206,8 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
             }
         }
     }
+    // 人事 / IT 源库导入完成后，统一投影刷新身份副本。
+    a11::db::project_sources(&conn)?;
     drop(conn);
     // 释放运行时三件套到身份库同目录：整目录拷到服务端即为安装包。
     match release_runtime(&install_dir_of(db_path)) {
@@ -265,7 +277,8 @@ fn cli_transfer(args: &[String]) -> anyhow::Result<()> {
     let it = it.ok_or_else(|| anyhow::anyhow!("缺少 --it <IT管理员工号>"))?;
 
     let mut ids = BeijingTimeId::new(0);
-    let conn = a11::db::create_db_at(&db_path, &mut ids)
+    // 只打开既有库校验，不重建结构：create_db_at 会按 full schema 补表、破坏瘦身库。
+    let conn = a11::db::open_db_at(&db_path)
         .with_context(|| format!("打开身份库失败：{db_path}"))?;
     let rep = a11::transfer::transfer_all(&conn, &mut ids, hr, it)?;
     println!(
@@ -481,22 +494,31 @@ impl PanguApp {
                 let mut ids = BeijingTimeId::new(0);
                 let conn = a11::db::create_db_at(&db_path, &mut ids)
                     .context("建库失败")?;
-                send(Progress::Log("[建库] 完成：身份库 + 资源库就绪，创世账号 PANGU 已注入".to_string()));
-                match a11_terminal::seed_local_terminal(&conn, &mut ids, "pangu") {
-                    Ok(Some(msg)) => send(Progress::Log(format!("[设备] {msg}"))),
-                    Ok(None) => send(Progress::Log("[设备] 本机设备未补录（已存在或无 MachineGuid），其他设备暂不处理".to_string())),
-                    Err(e) => send(Progress::Log(format!("[设备] 本机设备补录失败（不影响建库）：{e:#}"))),
+                send(Progress::Log("[建库] 完成：人事库 / IT 源库 / 身份副本就绪，创世账号 PANGU 已注入".to_string()));
+                // 本机设备补录写 IT 源库（完整字段），再随投影进入身份副本。
+                let it_path = a11::db::resource_db_path(&db_path);
+                if let Ok(it_conn) = a11::rusqlite::Connection::open(&it_path) {
+                    match a11_terminal::seed_local_terminal(&it_conn, &mut ids, "pangu") {
+                        Ok(Some(msg)) => send(Progress::Log(format!("[设备] {msg}"))),
+                        Ok(None) => send(Progress::Log("[设备] 本机设备未补录（已存在或无 MachineGuid），其他设备暂不处理".to_string())),
+                        Err(e) => send(Progress::Log(format!("[设备] 本机设备补录失败（不影响建库）：{e:#}"))),
+                    }
                 }
-                let (created, skipped) = write_users(&conn, &mut ids, &users)?;
+                // 花名册写人事源库（独立文件），不直接写身份副本。
+                let hr_path = a11::db::hr_db_path(&db_path);
+                let hr_conn = a11::rusqlite::Connection::open(&hr_path)
+                    .context("打开人事源库失败")?;
+                a11::hr_views::register_hr_functions(&hr_conn)?;
+                let (created, skipped) = write_users(&hr_conn, &mut ids, &users)?;
                 send(Progress::Log(format!(
-                    "[写入] 成功 {created} 人，落选 {} 行（原因见预览表）",
+                    "[写入] 人事库成功 {created} 人，落选 {} 行（原因见预览表）",
                     skipped.len()
                 )));
-                // 人事表导入（导入归盘古）：8 工作表 → hr_* 表 + 离职归档
+                // 人事表导入（导入归盘古）：8 工作表 → hr_* 表 + 离职归档，均在人事源库。
                 if !roster_path.is_empty() {
                     match std::fs::read(&roster_path)
                         .context("重读花名册失败（人事表导入需要原始 xlsx）")
-                        .and_then(|bytes| a11::hr_xlsx::import_hr(&conn, &mut ids, &bytes))
+                        .and_then(|bytes| a11::hr_xlsx::import_hr(&hr_conn, &mut ids, &bytes))
                     {
                         Ok(rep) => send(Progress::Log(format!(
                             "[人事] hr_staff {} / 变动 {} / 履历 {} / 合同 {} / 证书 {} / 离职归档 {} / 籍贯待确认 {}",
@@ -506,6 +528,9 @@ impl PanguApp {
                         Err(e) => send(Progress::Log(format!("[人事] 导入失败（不影响账号建库）：{e:#}"))),
                     }
                 }
+                drop(hr_conn);
+                // 人事 / IT 源库导入完成后，统一投影刷新身份副本。
+                a11::db::project_sources(&conn)?;
                 // 导出「姓名-号码」对照 CSV（供打印 / 工牌，登录改号码直登后的配套）
                 let csv = if created > 0 {
                     match export_number_csv(&conn, &db_path) {
