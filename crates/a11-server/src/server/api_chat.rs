@@ -2,6 +2,20 @@
 //!
 //! 权限约定：私聊（2 人）任何登录用户可建；群聊（≥3 人）仅管理员可建；
 //! 拉历史 / 发消息必须是会话成员。
+//!
+//! # 聊天 = 两段（用户 2026-12-06 定调，取代"一条流程贯穿到回执"）
+//!
+//! | 段 | 发起者 | 起始持有者 | 终态 | 回流 |
+//! |---|---|---|---|---|
+//! | 上行 | 客户端 | 客户端设备 | 服务器收到 → 闭环（**安全发出**） | 不回流 |
+//! | 下行 | 服务器 | 服务器 | 写成**会话资源**的块 | 成员按 read 权限拉取 |
+//!
+//! 下行**不是流程**：不建 n 条流程实例、不需要 correlation 聚合 n 条，
+//! 而是把内容写成一份**会话资源**（owner = `Server:id`），目标集合用读权限
+//! 表达——上游可写、下游只读。送达与否看块游标，`offline_queue` 只作补发兜底。
+//!
+//! 撤回是**第二轮流程**：发起人 → 服务器持棒 → 按送达事实判定三种结局
+//! （认可 / 部分接收 / 全盘否定）→ 回起点。块不可变，撤回只追加"作废"事实。
 
 use std::sync::Arc;
 
@@ -13,9 +27,81 @@ use a11::model::{
     ServerConversation as Conversation, ServerMsg, WireBlock,
 };
 
+use crate::flow_engine::{
+    self, FlowSpec, FLOW_CLOSED, FLOW_REJECTED, TYPE_CHAT_MESSAGE, TYPE_CHAT_RECALL,
+};
 use crate::query::{conversations_snapshot, create_conv, users_snapshot};
 use crate::state::{send_to, AppState, Session};
 use crate::util::{datetime_of_id, now, row_to_message, to_raw, to_wire};
+
+/// 消息 id 的低 48 位是「自 2000-03-01 起的毫秒」，与 `datetime_i64()` 同基准，
+/// 撤回窗口可直接相减。这里写死掩码，避免为取一个常量而多引一层模块。
+const TIME_MASK_48: i64 = (1i64 << 48) - 1;
+
+/// 消息状态：0 正常 / 2 已撤回（作废）。与 `Message.state` 同口径。
+const MSG_OK: i64 = 0;
+const MSG_RECALLED: i64 = 2;
+
+/// 幂等补齐聊天侧表结构（只建一次，进程内缓存标记）。
+///
+/// - `messages.state`：撤回靠它表达作废事实（块不可变，不删行）；
+/// - `msg_cursors`：每用户每会话的已读/已送达游标（撤回判定「送到了哪」）。
+///
+/// 登录补发离线消息也会读 `messages.state`，所以登录路径同样要先调用本函数，
+/// 否则老库缺列会在登录阶段报 `no such column`。
+pub(crate) fn ensure_chat_tables(state: &AppState) -> Result<()> {
+    // 持标记锁到建表结束：并发首登时第二个请求不会重复 ALTER 而报 duplicate column。
+    // 锁序固定为 chat_ready → db，其余路径不得反向取锁。
+    let mut ready = state.chat_ready.lock().unwrap();
+    if *ready {
+        return Ok(());
+    }
+    let db = state.db.lock().unwrap();
+    let has_state = {
+        let mut stmt = db.prepare("PRAGMA msg.table_info(messages)")?;
+        let cols = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        cols.iter().any(|c| c == "state")
+    };
+    if !has_state {
+        db.execute_batch("ALTER TABLE msg.messages ADD COLUMN state INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS msg.msg_cursors (\
+             user_id INTEGER NOT NULL,\
+             conv_id INTEGER NOT NULL,\
+             last_id INTEGER NOT NULL,\
+             updated_at INTEGER NOT NULL,\
+             PRIMARY KEY (user_id,conv_id)\
+         );",
+    )?;
+    *ready = true;
+    Ok(())
+}
+
+/// 推进某用户在某会话的已读/已送达游标（只增不减）。
+fn touch_cursor(state: &AppState, user_raw: i64, conv_raw: i64, last_id: i64) -> Result<()> {
+    let db = state.db.lock().unwrap();
+    db.execute(
+        "INSERT INTO msg.msg_cursors (user_id,conv_id,last_id,updated_at) VALUES (?1,?2,?3,?4) \
+         ON CONFLICT(user_id,conv_id) DO UPDATE SET \
+             last_id=MAX(last_id, excluded.last_id), updated_at=excluded.updated_at",
+        params![user_raw, conv_raw, last_id, a11::util::datetime_i64()],
+    )?;
+    Ok(())
+}
+
+/// 会话显示名（群用 groups.name，私聊留空由前端按成员名拼）。
+fn conv_name_of(state: &AppState, conv_raw: i64) -> Result<String> {
+    let db = state.db.lock().unwrap();
+    Ok(db
+        .query_row("SELECT name FROM groups WHERE id=?1", params![conv_raw], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+        .unwrap_or_default())
+}
 
 /// 全量用户列表（前端通讯录）。
 pub(crate) fn list_users(state: &AppState) -> Result<Vec<ServerMsg>> {
@@ -115,7 +201,11 @@ pub(crate) fn create_conversation(
     Ok(Vec::new())
 }
 
-/// 发消息：在线成员直接推事件，离线成员进 offline_queue 等下次登录补发。
+/// 发消息 = **上行流程**（客户端 → 服务器）。
+///
+/// 服务器一收到即闭环，这一刻就是"安全发出"，与对方读没读无关。
+/// 随后走下行：消息写进**会话资源**的块（owner = `Server:id`），
+/// 成员按读权限拉取——服务器是会话资源的 owner，写权免设备比对。
 pub(crate) fn send_message(
     state: &AppState,
     session: &Arc<Session>,
@@ -129,6 +219,7 @@ pub(crate) fn send_message(
     if content.is_empty() {
         return Err(anyhow!("消息不能为空"));
     }
+    ensure_chat_tables(state)?;
     let (members_raw, sender_name) = {
         let db = state.db.lock().unwrap();
         let in_conv: Option<i64> = db
@@ -156,19 +247,59 @@ pub(crate) fn send_message(
     let id = state.new_id(IdKind::Resource);
     let id_raw = to_raw(&id)?;
     let msg = Message {
-        id,
+        id: id.clone(),
         conv_id: conv_id.to_string(),
-        sender_id: me,
+        sender_id: me.clone(),
         sender_name,
         content,
         created_at: now(),
+        state: MSG_OK,
     };
+
+    // 会话资源：一个群一份，服务器拥有（源在这份会话）。
+    let server = flow_engine::server_id(state)?;
+    let conv_res = flow_engine::ensure_conv_resource(state, conv_raw, &conv_name_of(state, conv_raw)?)?;
+
+    // 上行流程：客户端发起 → 服务器持棒；服务器收到即闭环。
+    let flow_id = flow_engine::open_flow(
+        state,
+        &FlowSpec {
+            type_code: TYPE_CHAT_MESSAGE.to_string(),
+            type_name: "消息上行".to_string(),
+            initiator: me_raw,
+            holder: server,
+            resource_id: conv_res,
+            correlation_id: id_raw,
+            payload: format!("{{\"conv\":\"{conv_id}\",\"message\":\"{id}\"}}"),
+            action: "send".to_string(),
+            note: "客户端上行".to_string(),
+        },
+    )?;
+    flow_engine::close_flow(
+        state,
+        flow_id,
+        FLOW_CLOSED,
+        "sent",
+        server,
+        server,
+        "ack",
+        "服务器收到即安全发出",
+    )?;
+
     {
         let db = state.db.lock().unwrap();
         db.execute(
-            "INSERT INTO messages (id,conv_id,sender_id,sender_name,content,created_at)
-             VALUES (?1,?2,?3,?4,?5,?6)",
-            params![id_raw, conv_raw, to_raw(&msg.sender_id)?, msg.sender_name, msg.content, msg.created_at],
+            "INSERT INTO messages (id,conv_id,sender_id,sender_name,content,created_at,state)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                id_raw,
+                conv_raw,
+                to_raw(&msg.sender_id)?,
+                msg.sender_name,
+                msg.content,
+                msg.created_at,
+                MSG_OK
+            ],
         )?;
     }
 
@@ -200,7 +331,155 @@ pub(crate) fn send_message(
             )?;
         }
     }
-    Ok(Vec::new())
+    state.audit(
+        "chat_upstream_closed",
+        &me,
+        &format!("message={id} flow={} conv={conv_id}", to_wire(flow_id)),
+    );
+    Ok(vec![ServerMsg::MessageAck {
+        message_id: id,
+        flow_id: to_wire(flow_id),
+    }])
+}
+
+/// 撤回消息 = **第二轮流程**：发起人 → 服务器持棒 → 判定 → 回起点。
+///
+/// 为什么这一棒必须交给服务器：只有它知道"这条消息已送达哪些设备"。
+/// 服务器持有送达事实（`msg_cursors`），按它动态决定结局，这正是
+/// "接棒人可用逻辑判断动态决定下一棒"的实例。
+///
+/// 三种结局（回发起人）：
+/// - 认可 `recalled`：窗口内且无人拉到 → 干净撤回；
+/// - 部分接收 `partial`：窗口内但已有人拉到 → 块不可变，只能语义撤回；
+/// - 全盘否定 `rejected`：超过撤回窗口 → 拒绝，第一轮历史不改。
+pub(crate) fn recall_message(
+    state: &AppState,
+    session: &Arc<Session>,
+    conv_id: &str,
+    message_id: &str,
+) -> Result<Vec<ServerMsg>> {
+    let me = session.current_uid()?;
+    let me_raw = to_raw(&me)?;
+    let conv_raw = to_raw(conv_id)?;
+    let msg_raw = to_raw(message_id)?;
+    ensure_chat_tables(state)?;
+
+    let (sender_raw, msg_state) = {
+        let db = state.db.lock().unwrap();
+        let row: Option<(i64, i64)> = db
+            .query_row(
+                "SELECT sender_id, COALESCE(state,0) FROM messages WHERE id=?1 AND conv_id=?2",
+                params![msg_raw, conv_raw],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        row.ok_or_else(|| anyhow!("消息不存在"))?
+    };
+    if sender_raw != me_raw {
+        return Err(anyhow!("只能撤回自己发的消息"));
+    }
+    if msg_state == MSG_RECALLED {
+        return Err(anyhow!("消息已撤回"));
+    }
+
+    let server = flow_engine::server_id(state)?;
+    let conv_res =
+        flow_engine::ensure_conv_resource(state, conv_raw, &conv_name_of(state, conv_raw)?)?;
+    // 第二轮：发起人发起，第一棒交给服务器。
+    let flow_id = flow_engine::open_flow(
+        state,
+        &FlowSpec {
+            type_code: TYPE_CHAT_RECALL.to_string(),
+            type_name: "消息撤回".to_string(),
+            initiator: me_raw,
+            holder: server,
+            resource_id: conv_res,
+            correlation_id: msg_raw,
+            payload: format!("{{\"conv\":\"{conv_id}\",\"message\":\"{message_id}\"}}"),
+            action: "recall".to_string(),
+            note: "发起撤回，交由服务器判定送达范围".to_string(),
+        },
+    )?;
+
+    // 服务器持棒判定：窗口 + 已送达人数（除发送者外，游标已过的成员）。
+    let elapsed_ms = a11::util::datetime_i64() - (msg_raw & TIME_MASK_48);
+    let delivered: i64 = {
+        let db = state.db.lock().unwrap();
+        db.query_row(
+            "SELECT COUNT(*) FROM msg.msg_cursors \
+             WHERE conv_id=?1 AND user_id<>?2 AND last_id>=?3",
+            params![conv_raw, me_raw, msg_raw],
+            |r| r.get(0),
+        )?
+    };
+    let detail;
+    let (verdict, outcome, flow_state) = if elapsed_ms > flow_engine::RECALL_WINDOW_SECS * 1000 {
+        detail = format!(
+            "超过撤回窗口（{} 秒），块可能已被拉走，无法回收",
+            flow_engine::RECALL_WINDOW_SECS
+        );
+        ("rejected", "全盘否定：超时窗口已过", FLOW_REJECTED)
+    } else if delivered > 0 {
+        detail = format!("{delivered} 人已拉到该消息，只能语义撤回");
+        ("partial", "部分接收：已送达不可物理回收", FLOW_CLOSED)
+    } else {
+        detail = "无人拉到，干净撤回".to_string();
+        ("recalled", "认可：干净撤回", FLOW_CLOSED)
+    };
+
+    let action = if verdict == "rejected" { "reject" } else { "back" };
+    flow_engine::close_flow(
+        state, flow_id, flow_state, outcome, server, me_raw, action, &detail,
+    )?;
+    if verdict != "rejected" {
+        // 块不可变：不删行，只把作废事实落到 blocks 内容（拉块者据此显示"已撤回"）。
+        let db = state.db.lock().unwrap();
+        db.execute(
+            "UPDATE messages SET state=?1 WHERE id=?2 AND conv_id=?3",
+            params![MSG_RECALLED, msg_raw, conv_raw],
+        )?;
+    }
+
+    // 广播给其他在线成员（自己拿命令回执，避免同一事件到达两次）。
+    let members: Vec<i64> = {
+        let db = state.db.lock().unwrap();
+        let mut stmt = db.prepare("SELECT id FROM relations WHERE parent=?1")?;
+        stmt.query_map(params![conv_raw], |r| r.get::<_, i64>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let notice = ServerMsg::MessageRecalled {
+        conv_id: conv_id.to_string(),
+        message_id: message_id.to_string(),
+        state: verdict.to_string(),
+        detail: detail.clone(),
+    };
+    for m in &members {
+        if *m == me_raw {
+            continue;
+        }
+        send_to(state, &to_wire(*m), notice.clone());
+    }
+    state.audit(
+        "chat_recall",
+        &me,
+        &format!("message={message_id} verdict={verdict} flow={}", to_wire(flow_id)),
+    );
+    Ok(vec![notice])
+}
+
+/// 流程时间轴：按聚合键（消息 id）或全量拉取，供核对与后续 UI 接入。
+pub(crate) fn list_flows(
+    state: &AppState,
+    correlation_id: &str,
+    limit: usize,
+) -> Result<Vec<ServerMsg>> {
+    let corr = if correlation_id.trim().is_empty() {
+        None
+    } else {
+        Some(to_raw(correlation_id.trim())?)
+    };
+    let (flows, has_more) = flow_engine::list_flows(state, corr, limit)?;
+    Ok(vec![ServerMsg::FlowList { flows, has_more }])
 }
 
 /// 历史消息分页：按 id 倒序取 `limit` 条，多取一条判断 has_more，回正序下发。
@@ -239,7 +518,7 @@ pub(crate) fn list_messages(
         // before 缺省时用 i64::MAX 作上界（所有 id 都小于它），统一占位符避免参数数量不一致
         let upper = before_raw.unwrap_or(i64::MAX);
         let mut stmt = db.prepare(
-            "SELECT id,conv_id,sender_id,sender_name,content,created_at
+            "SELECT id,conv_id,sender_id,sender_name,content,created_at,COALESCE(state,0)
              FROM messages WHERE conv_id=?1 AND id<?2
              ORDER BY id DESC LIMIT ?3",
         )?;
@@ -251,6 +530,12 @@ pub(crate) fn list_messages(
         (page, more)
     };
     rows.reverse(); // 按 id 升序下发，前端直接追加到顶部
+    // 看到即送达：推进本人游标（只增不减），撤回判定据此算"送到了哪"。
+    if let Some(last) = rows.last() {
+        if let Ok(raw) = to_raw(&last.id) {
+            let _ = touch_cursor(state, me_raw, conv_raw, raw);
+        }
+    }
     Ok(vec![ServerMsg::Messages {
         conv_id: conv_id.to_string(),
         messages: rows,
@@ -277,7 +562,8 @@ pub(crate) fn pull_blocks(
     let collected: Vec<Message> = {
         let db = state.db.lock().unwrap();
         let mut stmt = db.prepare(
-            "SELECT m.id,m.conv_id,m.sender_id,m.sender_name,m.content,m.created_at
+            "SELECT m.id,m.conv_id,m.sender_id,m.sender_name,m.content,m.created_at,
+                    COALESCE(m.state,0)
              FROM messages m
              JOIN relations r ON r.parent = m.conv_id AND r.id = ?1
              WHERE m.id > ?2
@@ -291,6 +577,23 @@ pub(crate) fn pull_blocks(
         .into_iter()
         .take(limit.clamp(1, 200))
         .collect::<Vec<_>>();
+    // 块拉走即送达：按会话分别推进本人游标（离线期间的送达事实靠这里补）。
+    {
+        let mut last_of_conv: std::collections::HashMap<String, i64> = Default::default();
+        for m in &page {
+            if let Ok(mid) = to_raw(&m.id) {
+                let e = last_of_conv.entry(m.conv_id.clone()).or_insert(mid);
+                if mid > *e {
+                    *e = mid;
+                }
+            }
+        }
+        for (cid, mid) in last_of_conv {
+            if let Ok(cid_raw) = to_raw(&cid) {
+                let _ = touch_cursor(state, me_raw, cid_raw, mid);
+            }
+        }
+    }
 
     let blocks: Vec<WireBlock> = if page.is_empty() {
         Vec::new()

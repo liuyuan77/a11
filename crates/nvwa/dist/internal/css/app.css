@@ -271,6 +271,30 @@
   text-align: left;
 }
 .msg-time { font-size: 10px; color: #b2b9c6; margin-top: 4px; }
+
+/* 已撤回：块不可变，撤回只追加作废事实——气泡保留但内容置灰 */
+.bubble.recalled {
+  background: transparent;
+  border: 1px dashed #c9cfda;
+  color: #9aa3b2;
+  font-style: italic;
+  font-size: 12px;
+}
+.msg.mine .bubble.recalled {
+  background: transparent;
+  border: 1px dashed #c9cfda;
+  color: #9aa3b2;
+}
+.recall {
+  margin-left: 6px;
+  border: 0;
+  background: none;
+  color: #7b8494;
+  font-size: 10px;
+  cursor: pointer;
+  padding: 0;
+}
+.recall:hover { color: var(--accent, #3b7ddd); text-decoration: underline; }
 .empty { height: 100%; display: grid; place-items: center; color: var(--muted); text-align: center; }
 .empty .big { font-size: 40px; color: #d5dae5; margin-bottom: 10px; }
 .composer {

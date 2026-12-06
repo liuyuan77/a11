@@ -174,6 +174,22 @@ pub enum ClientMsg {
         device_id: String,
         block: WireBlock,
     },
+    /// ===== 聊天撤回（第二轮流程：发起人 → 服务器持棒 → 判定 → 回起点）=====
+    /// 撤回自己发的消息。服务器作为持有者按送达事实判定三种结局：
+    /// 认可（无人拉到，干净撤回）/ 部分接收（已有人拉到，只能语义撤回）/
+    /// 全盘否定（超时窗口已过，拒绝）。不改第一轮已发生的历史，只追加作废事实。
+    RecallMessage {
+        conv_id: String,
+        message_id: String,
+    },
+    /// ===== 流程查询：按聚合键（如消息 id）或全量拉流程时间轴 =====
+    /// `correlation_id` 为空表示不按聚合键过滤（取最近 limit 条）。
+    ListFlows {
+        #[serde(default)]
+        correlation_id: String,
+        #[serde(default)]
+        limit: usize,
+    },
     /// ===== 服务器文档（md）：网页版查看/编辑，PC 以女娲本地编辑器为主 =====
     /// 列出服务器 md 文件（登录可用）。
     MdList {},
@@ -314,6 +330,26 @@ pub enum ServerMsg {
         #[serde(default)]
         offline_allowed: bool,
     },
+    /// 消息上行流程闭环回执：服务器已收到 = **安全发出**（与对方是否已读无关）。
+    /// `flow_id` 是该条上行的流程实例 id，供时间轴追溯。
+    MessageAck {
+        message_id: String,
+        flow_id: String,
+    },
+    /// 撤回判定结果（第二轮流回到发起人）。
+    /// `state`：recalled（认可，干净撤回）/ partial（部分接收）/
+    /// rejected（全盘否定，超时窗口已过或无权撤回）。
+    MessageRecalled {
+        conv_id: String,
+        message_id: String,
+        state: String,
+        detail: String,
+    },
+    /// 流程时间轴列表（含每步流转）。
+    FlowList {
+        flows: Vec<FlowRow>,
+        has_more: bool,
+    },
     /// 终端确认流程提交回执（服务器已缓存，未合并）。
     FlowSubmitted {
         flow_id: String,
@@ -346,3 +382,44 @@ pub struct FlowView {
 }
 
 pub use UserView as UserInfo;
+
+/// 一条流程流转记录（时间轴一步）。
+///
+/// 流程按 Rust move 语义流转：同一时刻只有一个持有者，交出即失去写权，
+/// 原持有者只剩这条历史痕迹。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlowStepRow {
+    pub seq: i64,
+    /// 交出方 principal（用户 / 服务器 / 组）
+    pub from_holder: String,
+    /// 接手方 principal
+    pub to_holder: String,
+    /// 动作：send / recall / approve / handoff / close / reject
+    pub action: String,
+    pub note: String,
+    pub at: String,
+}
+
+/// 流程实例视图（含时间轴）。
+///
+/// `state`：active / closed / back_to_draft / abandoned / rejected。
+/// `outcome` 是终局结论文本（认可 / 部分接收 / 全盘否定 等）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlowRow {
+    pub id: String,
+    /// 流程类型编码（resource_types.code，如 chat_message / chat_recall）
+    pub type_code: String,
+    pub type_name: String,
+    pub initiator_id: String,
+    /// 当前持有者（唯一）
+    pub holder_id: String,
+    /// 聚合键：同一条业务的多段流程共用一个（如群消息的 message id）
+    pub correlation_id: String,
+    pub state: String,
+    pub seq: i64,
+    pub outcome: String,
+    pub payload: String,
+    pub created_at: String,
+    pub closed_at: String,
+    pub steps: Vec<FlowStepRow>,
+}

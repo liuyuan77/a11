@@ -79,14 +79,35 @@ function renderMsgs() {
     // 服务端 sender_name 存的是登录名（手机号），优先按 id 查通讯录真实姓名
     const u = userById(m.sender_id);
     const sender = u ? displayName(u) : (m.sender_name || '?');
+    // state=2 表示已撤回：块不可变，正文不再展示，只留作废痕迹
+    const recalled = m.state === 2;
+    const bubble = recalled
+      ? '<div class="bubble recalled">已撤回</div>'
+      : `<div class="bubble">${esc(m.content)}</div>`;
+    // 只能撤自己的、且未撤回的；窗口判定在服务端（三种结局都会回执）
+    const btn = (mine && !recalled)
+      ? `<button class="recall" data-mid="${m.id}" title="撤回（短时间窗口内）">撤回</button>` : '';
     return `<div class="msg ${mine ? 'mine' : ''}">
       <div class="avatar">${esc(initial(sender))}</div>
       <div class="msg-body"><div class="msg-name">${esc(sender)}</div>
-      <div class="bubble">${esc(m.content)}</div>
-      <div class="msg-time">${esc((m.created_at || '').slice(11))}</div></div>
+      ${bubble}
+      <div class="msg-time">${esc((m.created_at || '').slice(11))}${btn}</div></div>
     </div>`;
   }).join('');
+  box.querySelectorAll('.recall').forEach(el => {
+    el.onclick = () => recall(el.dataset.mid);
+  });
   box.scrollTop = box.scrollHeight;
+}
+
+/** 撤回：第二轮流程（发起人 → 服务器持棒 → 判定 → 回起点）。
+ *  结局由服务端给出（recalled / partial / rejected），界面统一在
+ *  message_recalled 事件里处理，这里只负责发命令。 */
+async function recall(mid) {
+  if (!S.active || !mid) return;
+  try {
+    await invoke('recall_message', { convId: S.active, messageId: mid });
+  } catch (e) { toast(e, 'err'); }
 }
 
 /* ---------- 交互 ----------

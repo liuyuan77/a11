@@ -42,6 +42,23 @@ function handleEvent(e) {
       if (window.Workbench) Workbench.onMessage(m);
       break;
     }
+    case 'message_ack':
+      // 上行流程闭环 = 安全发出。前端不需要额外动作（气泡已由 send 前的
+      // 逻辑或随后的 message 事件渲染），这里只吞掉事件。
+      break;
+    case 'message_recalled': {
+      // 撤回结局：rejected 不改内容；recalled / partial 一律置作废
+      if (e.state === 'rejected') {
+        toast(e.detail || '撤回失败', 'err');
+        break;
+      }
+      const key = e.conv_id;
+      const hit = (S.msgs[key] || []).find(x => x.id === e.message_id);
+      if (hit) hit.state = 2;
+      if (S.active === key) renderMsgs();
+      toast(e.state === 'partial' ? '已撤回（部分人已读）' : '已撤回', 'ok');
+      break;
+    }
     case 'messages': {
       const key = e.conv_id;
       const cur = S.msgs[key] || (S.msgs[key] = []);
@@ -65,7 +82,9 @@ function handleEvent(e) {
           try { m = decodePayload(ch.payload); } catch (_) { continue; }
           const key = m.conv_id;
           const cur = S.msgs[key] || (S.msgs[key] = []);
-          if (!cur.some(x => x.id === m.id)) cur.push(m);
+          const i = cur.findIndex(x => x.id === m.id);
+          if (i < 0) cur.push(m);
+          else if (m.state) cur[i].state = m.state; // 撤回后的作废事实随块下发
         }
         S.blockCursor = b.end;
       }

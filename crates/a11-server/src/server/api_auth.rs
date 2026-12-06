@@ -33,6 +33,9 @@ pub(crate) fn login(
 ) -> Result<Vec<ServerMsg>> {
     use a11::db::{parse_login_number, NUMBER_LIMIT};
 
+    // 登录会读 messages.state 补发离线消息：老库缺列先补齐，否则登录直接报错。
+    crate::api_chat::ensure_chat_tables(state)?;
+
     let input = id.trim();
     let number = parse_login_number(input);
 
@@ -116,7 +119,8 @@ pub(crate) fn login(
     let pending: Vec<Message> = {
         let db = state.db.lock().unwrap();
         let mut stmt = db.prepare(
-            "SELECT m.id, m.conv_id, m.sender_id, m.sender_name, m.content, m.created_at
+            "SELECT m.id, m.conv_id, m.sender_id, m.sender_name, m.content, m.created_at,
+                    COALESCE(m.state,0)
              FROM offline_queue q JOIN messages m ON m.id = q.message_id
              WHERE q.user_id = ?1 ORDER BY m.created_at",
         )?;

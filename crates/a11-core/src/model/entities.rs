@@ -74,6 +74,13 @@ pub fn block_id_from_wire(s: &str) -> Option<i64> {
 }
 
 /// 消息实体。线上的 id / conv_id / sender_id 均为十进制字符串。
+///
+/// `state` 表达消息自身的命运（消息是会话资源的块内容，块不可变，撤回只能
+/// 追加「作废」事实而不是删除行）：
+/// - 0 = 正常
+/// - 2 = 已撤回（内容以"已撤回"呈现，正文不再展示）
+///
+/// 老客户端没有该字段，故 `default`；老库读出来是 0。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
@@ -82,6 +89,8 @@ pub struct Message {
     pub sender_name: String,
     pub content: String,
     pub created_at: String,
+    #[serde(default)]
+    pub state: i64,
 }
 
 /// 服务端下发的会话视图。

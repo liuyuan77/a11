@@ -59,6 +59,16 @@ pub(crate) fn handle_msg(
         ClientMsg::PullBlocks { since, limit } => {
             api_chat::pull_blocks(state, session, &since, limit)
         }
+        // 撤回 = 第二轮流程（发起人 → 服务器持棒 → 判定 → 回起点）
+        ClientMsg::RecallMessage {
+            conv_id,
+            message_id,
+        } => api_chat::recall_message(state, session, &conv_id, &message_id),
+        // 流程时间轴（按聚合键或全量）
+        ClientMsg::ListFlows {
+            correlation_id,
+            limit,
+        } => api_chat::list_flows(state, &correlation_id, limit),
 
         // 人事增量链（拥有者上传 / 读者拉取；服务器只暂存、不合并）
         ClientMsg::PushHrBlock { device_id, block } => {

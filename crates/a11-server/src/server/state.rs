@@ -87,6 +87,13 @@ pub(crate) struct AppState {
     pub(crate) config: SecurityConfig,
     /// 登录失败计数：key = "ip|工号"（另有 num: / ip: 全局键）
     login_fails: Arc<Mutex<HashMap<String, LoginFail>>>,
+    /// 服务器自身的 principal id（`Server:id`，懒加载并缓存）。
+    ///
+    /// 服务器在流程里可能同时是上行终点、会话资源 owner、撤回执行者；
+    /// 它没有设备，判权时跳过设备比对这一环（写的是自己的库）。
+    pub(crate) server_id: Arc<Mutex<Option<i64>>>,
+    /// 聊天侧表结构就绪标记（messages.state 列 + msg_cursors 表只建一次）。
+    pub(crate) chat_ready: Arc<Mutex<bool>>,
     /// 审计日志（打开失败时为 None，不影响主流程）
     audit: Option<AuditLog>,
 }
@@ -106,6 +113,8 @@ impl AppState {
             ids: Arc::new(Mutex::new(ids)),
             config,
             login_fails: Arc::new(Mutex::new(HashMap::new())),
+            server_id: Arc::new(Mutex::new(None)),
+            chat_ready: Arc::new(Mutex::new(false)),
             audit,
         }
     }

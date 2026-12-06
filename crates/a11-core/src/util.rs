@@ -224,6 +224,9 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
 }
 
 /// 把 messages 表的一行映射为线上 Message（调用方已按 SELECT 顺序取列）。
+/// 消息行映射：列序固定为
+/// `id, conv_id, sender_id, sender_name, content, created_at, state`。
+/// 调用方的 SELECT 必须按此顺序取七列（state 可 `COALESCE(x.state,0)` 兜底老库）。
 pub fn row_to_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
     Ok(Message {
         id: to_wire(r.get::<_, i64>(0)?),
@@ -232,6 +235,7 @@ pub fn row_to_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
         sender_name: r.get(3)?,
         content: r.get(4)?,
         created_at: r.get(5)?,
+        state: r.get::<_, i64>(6)?,
     })
 }
 

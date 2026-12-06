@@ -44,6 +44,7 @@ mod api_auth;
 mod api_terminal;
 mod api_chat;
 mod api_flow;
+mod flow_engine;
 mod api_resource;
 mod api_sync;
 mod api_md;
@@ -189,6 +190,15 @@ async fn run() -> Result<()> {
         }
     };
     let state = AppState::new(conn, ids, cfg, audit);
+
+    // 聊天侧表结构（messages.state 列 + 流程/资源登记表）启动即补齐：
+    // 登录补发离线消息、首次发送、撤回判定都要用到，提前建可让错误在启动日志可见。
+    if let Err(e) = api_chat::ensure_chat_tables(&state) {
+        bootlog::log_line(&format!("[警告] 聊天表结构补齐失败：{e:#}"));
+    }
+    if let Err(e) = flow_engine::ensure_tables(&state) {
+        bootlog::log_line(&format!("[警告] 流程/资源登记表补齐失败：{e:#}"));
+    }
 
     // 关停信号：管理口发送 Stop/Restart，业务口与管理口各自监听并优雅退出。
     // 另留一个 receiver 读最终动作，决定进程是直接退出还是拉起新进程。
