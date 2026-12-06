@@ -254,6 +254,10 @@ pub(crate) fn pull_hr_blocks(
     limit: usize,
 ) -> Result<Vec<ServerMsg>> {
     session.current_uid()?; // 读者需登录
+    // 交集读：人事全员可读，但被授权人仍受「设备拥有人可读」约束。
+    if !crate::api_device::can_read_scope(state, session, crate::api_resource::SCOPE_HR)? {
+        return Err(anyhow!("无权读取人事资源块"));
+    }
     ensure_tables(state)?;
     let cursor: i64 = if since.is_empty() { 0 } else { since.parse().unwrap_or(0) };
     let take = (limit.clamp(1, 200) + 1) as i64;

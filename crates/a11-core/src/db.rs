@@ -469,7 +469,21 @@ pub const RESOURCE_MODEL_SCHEMA: &str = "
              audit TEXT NOT NULL DEFAULT '[]'
          );
          CREATE UNIQUE INDEX IF NOT EXISTS idx_term_req_guid
-             ON terminal_requests(machine_guid);";
+             ON terminal_requests(machine_guid);
+         -- 设备使用授权（用户 2026-12-07 定调：非拥有人经拥有人授权可登录使用，
+         -- 按交集权限只保留读取权）。写权唯一属设备拥有人，故本表只表达「可读」。
+         -- 与 resources.terminal_id（资源绑哪台机器）是两件事：这里授权的是「机器给谁用」。
+         CREATE TABLE IF NOT EXISTS device_users (
+             terminal_id INTEGER NOT NULL,   -- 台账终端 id（机器）
+             user_id INTEGER NOT NULL,       -- 被授权人工号
+             granted_by INTEGER NOT NULL,    -- 授权人（本机拥有人）
+             granted_at INTEGER NOT NULL,
+             state INTEGER NOT NULL DEFAULT 0 -- 0 有效 / 2 撤销
+         );
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_device_users_pk
+             ON device_users(terminal_id, user_id);
+         CREATE INDEX IF NOT EXISTS idx_device_users_user
+             ON device_users(user_id, state);";
 
 /// 瘦身版身份库主 schema（阶段二，须盘古重建库，不做在线迁移）。
 ///
@@ -866,14 +880,14 @@ fn verify_identity(conn: &Connection, slim: bool) -> Result<()> {
             "terminal_macs", "terminal_disks",
             // 资源模型（owner / 流程）与 server_info：结构由盘古建，服务端只校验。
             "server_info", "resource_types", "resources", "flows", "flow_steps",
-            "terminal_requests",
+            "terminal_requests", "device_users",
         ]
     } else {
         &[
             "users", "terminals", "departments", "department_members", APP_LOG_TABLE,
             "monitors", "terminal_macs", "terminal_disks",
             "server_info", "resource_types", "resources", "flows", "flow_steps",
-            "terminal_requests",
+            "terminal_requests", "device_users",
         ]
     };
     for table in main_tables {

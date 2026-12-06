@@ -20,9 +20,45 @@ use crate::config::SecurityConfig;
 use crate::query::users_snapshot;
 use crate::util::to_wire;
 
+/// 登录设备与本机的关系（用户 2026-12-07 定调）。
+///
+/// - `Owner`：设备拥有人，完整权限（唯一的写权）；
+/// - `Granted`：经拥有人授权使用本机，按交集权限**只读**；
+/// - `Pending`：设备尚未经 IT 确认，只能登录 + 提交设备确认，其余只读。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DeviceRole {
+    Owner,
+    Granted,
+    Pending,
+}
+
+impl DeviceRole {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            DeviceRole::Owner => "owner",
+            DeviceRole::Granted => "granted",
+            DeviceRole::Pending => "pending",
+        }
+    }
+}
+
+/// 一次登录绑定的设备上下文。
+#[derive(Clone, Debug)]
+pub(crate) struct DeviceCtx {
+    /// 机器 MachineGuid（设备线稳定身份）
+    pub guid: String,
+    /// 台账终端 id；未确认时为暂存表预分配的 id
+    pub terminal_id: i64,
+    /// 设备归属（拥有人 raw id）；未确认时为提交人自荐值，可能为 0
+    pub owner: i64,
+    pub role: DeviceRole,
+}
+
 /// 一个浏览器会话。uid 为 None 表示尚未登录（匿名）。
 pub(crate) struct Session {
     uid: Mutex<Option<String>>,
+    /// 本次登录绑定的设备；1 号匿名通道（asset）没有设备
+    device: Mutex<Option<DeviceCtx>>,
     /// 未被轮询走的服务端事件
     events: Mutex<Vec<ServerMsg>>,
     /// 最近一次活跃时间（用于空闲过期清理）
@@ -33,6 +69,7 @@ impl Default for Session {
     fn default() -> Self {
         Session {
             uid: Mutex::new(None),
+            device: Mutex::new(None),
             events: Mutex::new(Vec::new()),
             last_active: Mutex::new(Instant::now()),
         }
@@ -64,6 +101,37 @@ impl Session {
     }
     pub(crate) fn is_logged_in(&self) -> bool {
         self.uid.lock().unwrap().is_some()
+    }
+    /// 绑定本次登录的设备上下文（登录成功时调用）。
+    pub(crate) fn bind_device(&self, ctx: DeviceCtx) {
+        *self.device.lock().unwrap() = Some(ctx);
+    }
+    /// 清空设备上下文（重新登录 / 登出；防止沿用上一次会话的设备身份）。
+    pub(crate) fn clear_device(&self) {
+        *self.device.lock().unwrap() = None;
+    }
+    /// 当前设备上下文（未登录 / 1 号匿名通道为 None）。
+    pub(crate) fn current_device(&self) -> Option<DeviceCtx> {
+        self.device.lock().unwrap().clone()
+    }
+    /// 写命令的统一闸门：只读会话一律拒绝。
+    ///
+    /// 说明：无设备上下文（1 号 asset 匿名通道）不在此拦——它本来只能走
+    /// `submit_flow`，资源写仍由 `check_write_auth`（要求设备归属）兜住。
+    pub(crate) fn require_writable(&self) -> Result<()> {
+        if let Some(d) = self.device.lock().unwrap().as_ref() {
+            if d.role == DeviceRole::Granted {
+                return Err(anyhow!(
+                    "你在这台设备上只有读取权（拥有人授权使用，交集权限不含写权）"
+                ));
+            }
+            if d.role == DeviceRole::Pending {
+                return Err(anyhow!(
+                    "这台设备尚未经 IT 确认入库，只能提交设备确认与查看，不能修改业务数据"
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -251,6 +319,7 @@ impl AppState {
 
     /// 解除 token 会话与用户的绑定。
     pub(crate) fn unbind_session(&self, token: &str, session: &Arc<Session>) {
+        session.device.lock().unwrap().take();
         if let Some(uid) = session.uid.lock().unwrap().take() {
             let mut online = self.online.lock().unwrap();
             if online.get(&uid).map(String::as_str) == Some(token) {

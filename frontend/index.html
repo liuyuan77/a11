@@ -84,6 +84,13 @@
     </g>
   </symbol>
 
+  <symbol id="ico-device" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="4.5" width="18" height="12" rx="2"/>
+      <path d="M9 20h6M12 16.5V20"/>
+    </g>
+  </symbol>
+
   <symbol id="ico-logout" viewBox="0 0 24 24">
     <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       <path d="M10 4.5H6.5A2.5 2.5 0 0 0 4 7v10a2.5 2.5 0 0 0 2.5 2.5H10"/>
@@ -274,6 +281,10 @@
         <div class="rail-me">
           <span class="me-name" id="me-name"></span>
         </div>
+        <button class="rail-btn" id="btn-device" title="本机设备与授权" aria-label="本机设备与授权">
+          <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-device"/></svg>
+          <span class="rail-txt">设备</span>
+        </button>
         <button class="rail-btn" id="btn-change-pwd" title="修改密码" aria-label="修改密码">
           <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-key"/></svg>
           <span class="rail-txt">改密</span>
@@ -500,14 +511,15 @@
 
 <!-- 脚本：核心层 → 业务模块 → 工作台 → 入口（顺序不可颠倒） -->
 <script src="js/core.js?v=25"></script>
-<script src="js/auth.js?v=25"></script>
+<script src="js/auth.js?v=26"></script>
 <script src="js/chat.js?v=25"></script>
 <script src="js/enroll.js?v=25"></script>
 <script src="js/workbench.js?v=25"></script>
 <script src="js/hr.js?v=25"></script>
 <script src="js/webmd.js?v=26"></script>
-<script src="js/flow.js?v=1"></script>
+<script src="js/flow.js?v=2"></script>
 <script src="js/bind.js?v=1"></script>
-<script src="js/app.js?v=26"></script>
+<script src="js/device.js?v=1"></script>
+<script src="js/app.js?v=27"></script>
 </body>
 </html>

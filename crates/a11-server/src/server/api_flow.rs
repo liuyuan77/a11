@@ -395,6 +395,13 @@ fn decide_owner(
     if owner == 0 {
         return Err(anyhow!("拥有者不能是 0 号（盘古是万物起源，不是设备主人）"));
     }
+    // 1 号是 asset 报送的占位账号（用户 2026-12-07 定调）：
+    // 没有客户端登录权，也就不能成为任何设备的拥有者。
+    if owner == a11::db::ASSET_ANON_ID {
+        return Err(anyhow!(
+            "1 号是占位账号（无客户端登录权），不能作为设备拥有者；请指定一个真实用户"
+        ));
+    }
     let exists: i64 = db.query_row(
         "SELECT COUNT(*) FROM main.users WHERE id=?1",
         params![owner],
@@ -921,6 +928,31 @@ mod tests {
         let p = ConfirmPayload::parse(&raw).unwrap();
         assert_eq!(p.submitter, 0);
         assert_eq!(p.owner_candidate, 0);
+    }
+
+    /// 1 号是占位账号：即使 IT 在确认时手填 1 号，也不许成为设备拥有者。
+    #[test]
+    fn anon_1_cannot_be_device_owner() {
+        let (st, dir) = slim_state("owner_rule");
+        add_user(&st, 100, "张三");
+        let payload = ConfirmPayload {
+            device_id: "g".to_string(),
+            base: "1".to_string(),
+            block: sample_block(),
+            submitter: a11::db::ASSET_ANON_ID,
+            owner_candidate: 0,
+            terminal_id: 1,
+        };
+        let db = st.db.lock().unwrap();
+        let e = decide_owner(&db, Some(a11::db::ASSET_ANON_ID), &payload, a11::db::ASSET_ANON_ID)
+            .unwrap_err();
+        assert!(e.to_string().contains("占位"), "{e}");
+        // 0 号（盘古）同样不行
+        assert!(decide_owner(&db, Some(0), &payload, 0).is_err());
+        // 真实用户可以
+        assert_eq!(decide_owner(&db, Some(100), &payload, 0).unwrap(), 100);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -84,10 +84,16 @@ pub struct ImportSkipped {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum ClientMsg {
-    /// 工号登录：id 为工号十进制串
+    /// 工号登录：id 为工号十进制串。
+    ///
+    /// `device_id`（机器 MachineGuid）是**登录的必要条件**（用户 2026-12-07 定调）：
+    /// 设备身份决定「这台机器给谁用」——拥有人完整权限、被授权人只读交集、
+    /// 未确认设备仅限提交确认。为空只允许 1 号匿名通道（asset 资产报送）。
     Login {
         id: String,
         password: String,
+        #[serde(default)]
+        device_id: String,
     },
     Logout,
     /// 页面刷新后凭现有会话恢复登录态：已登录则重发 Ready，否则静默拒绝。
@@ -235,6 +241,15 @@ pub enum ClientMsg {
         #[serde(default)]
         reason: String,
     },
+    /// ===== 设备使用授权（拥有人把本机开放给他人只读使用）=====
+    /// 授权某人可在**本机**登录使用。按交集权限：设备权限 ∩ 本人权限，
+    /// 写权唯一属于拥有人，交集天然无写 → 被授权人只读（用户 2026-12-07 定调）。
+    /// 只允许本机拥有人发起（当前会话设备已确认且 owner == 登录人）。
+    GrantDeviceUser { user_id: String },
+    /// 撤销本机的使用授权（拥有人可撤；被授权人也可自行退出）。
+    RevokeDeviceUser { user_id: String },
+    /// 列出本机的拥有人与被授权人（本机任意登录用户可读）。
+    ListDeviceUsers {},
     /// ===== 服务器文档（md）：网页版查看/编辑，PC 以女娲本地编辑器为主 =====
     /// 列出服务器 md 文件（登录可用）。
     MdList {},
@@ -292,6 +307,9 @@ pub enum ServerMsg {
         users: Vec<UserView>,
         departments: Vec<DepartmentView>,
         conversations: Vec<ServerConversation>,
+        /// 本次登录绑定的设备上下文（1 号匿名通道为 None）
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceInfo>,
     },
     Ok {
         message: String,
@@ -426,6 +444,47 @@ pub enum ServerMsg {
         to_terminal: String,
         detail: String,
     },
+    /// 本机设备使用名单（拥有人 + 被授权只读使用的人）。
+    DeviceUsers {
+        /// MachineGuid（同一台机器的稳定身份）
+        device_id: String,
+        terminal_id: String,
+        owner_id: String,
+        owner_name: String,
+        /// 当前登录人与本机的关系：owner / granted / pending / stranger
+        my_role: String,
+        users: Vec<DeviceUserView>,
+    },
+}
+
+/// 设备使用授权的一行（被授权人视角：我能只读用这台机器）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceUserView {
+    /// 被授权人工号（线上十进制串）
+    pub user_id: String,
+    pub name: String,
+    /// 固定 "read"：交集权限只保留读取权（写权唯一属拥有人）
+    pub access: String,
+    /// 授权时间（十进制串）
+    pub granted_at: String,
+    /// 授权人（拥有人工号）
+    pub granted_by: String,
+}
+
+/// 登录后绑定的设备上下文：这台机器给谁用、我用什么权限。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DeviceInfo {
+    /// MachineGuid
+    pub device_id: String,
+    /// 台账终端 id；未确认（暂存）时为预分配的 id，`role=pending`
+    pub terminal_id: String,
+    /// 设备归属（拥有人工号）；pending 时为提交人自荐值，可能为空
+    pub owner_id: String,
+    pub owner_name: String,
+    /// owner（完整写权）/ granted（交集只读）/ pending（待 IT 确认，仅可提交确认）
+    pub role: String,
+    /// 是否只读（granted 与 pending 均为 true；owner 为 false）
+    pub read_only: bool,
 }
 
 /// 流程视图：一条待确认的终端采集变更（服务器缓存，原文下发）。

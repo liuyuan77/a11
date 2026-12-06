@@ -149,10 +149,17 @@ fn open_main_url(app: &AppHandle, s: &Settings) -> Result<(), String> {
     }
     let url = Url::parse(&s.server_url)
         .map_err(|e| format!("设置的地址无效（{}）：{e}", s.server_url))?;
+    // 网页版也要有设备身份：每次页面加载/导航都补注入（eval 不跨导航保留），
+    // 否则登录会被服务端当成「浏览器直连」直接拒绝。
+    let guid = local_terminal().machine_guid.clone();
     let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         .title("nvwa · A11 综合通讯平台")
         .inner_size(1180.0, 780.0)
-        .min_inner_size(900.0, 600.0);
+        .min_inner_size(900.0, 600.0)
+        .on_page_load(move |w, _payload| {
+            let lit = serde_json::to_string(&guid).unwrap_or_else(|_| "\"\"".to_string());
+            let _ = w.eval(&format!("window.__A11_DEVICE_ID__ = {lit};"));
+        });
     if s.trust_self_signed {
         // WebView2 启动参数放行自签证书；默认参数一并保留（关闭部分系统 UI 接管）
         builder = builder.additional_browser_args(
@@ -172,11 +179,10 @@ fn enter_internal_mode(app: &AppHandle) -> Result<(), String> {
         let _ = w.set_focus();
     } else {
         let s = Settings::load();
-        // 注入标记 + 本机终端 id：前端 core.js 据此切代码端通道，
-        // 登录后的「资源绑定」也靠它知道绑到哪台机器（浏览器直连没有这个值）。
-        let dev = OfflineGrant::load()
-            .map(|g| g.terminal_id)
-            .unwrap_or_default();
+        // 注入标记 + 本机 MachineGuid：前端 core.js 据此切代码端通道，
+        // 登录、设备确认与资源绑定都用同一个 device_id（浏览器直连没有这个值，
+        // 服务端会直接拒绝登录）。
+        let dev = local_terminal().machine_guid.clone();
         let init = format!(
             "window.__A11_INTERNAL__ = true; window.__A11_DEVICE_ID__ = {};",
             serde_json::to_string(&dev).unwrap_or_else(|_| "\"\"".to_string())
@@ -268,7 +274,7 @@ fn spawn_device_check(app: AppHandle, s: Settings) {
             }
             // 网页版里也要知道本机设备 id：IT 在网页版确认设备、用户勾选资源绑定
             // 都要用它（页面导航会丢全局变量，所以每轮补一次）。
-            inject_device_id(&app, &verdict.terminal_id);
+            inject_device_id(&app, &fp.machine_guid);
             // 未确认：后台提交（pending / builtin 都提交，兜底设备服务端会拒）。
             if tick == 1 || tick % 6 == 0 {
                 submit_device_via_page(&app, fp, &verdict.terminal_id);
@@ -278,10 +284,13 @@ fn spawn_device_check(app: AppHandle, s: Settings) {
     });
 }
 
-/// 把本机终端 id 注入网页版上下文（页面导航后需要重注入）。
-fn inject_device_id(app: &AppHandle, terminal_id: &str) {
+/// 把本机 MachineGuid 注入网页版上下文（页面导航后需要重注入）。
+///
+/// 注入的是 **GUID** 而不是终端 id：登录、设备确认、资源绑定用的是同一个
+/// `device_id`（机器身份），三者必须同口径（用户 2026-12-07 定调）。
+fn inject_device_id(app: &AppHandle, machine_guid: &str) {
     let Some(w) = app.get_webview_window("main") else { return };
-    let lit = serde_json::to_string(terminal_id).unwrap_or_else(|_| "\"\"".to_string());
+    let lit = serde_json::to_string(machine_guid).unwrap_or_else(|_| "\"\"".to_string());
     let _ = w.eval(&format!("window.__A11_DEVICE_ID__ = {lit};"));
 }
 

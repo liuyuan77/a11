@@ -82,7 +82,9 @@ function showFlowPanel(flows) {
   const body = document.createElement('div');
   body.style.cssText = 'overflow:auto;flex:1;display:flex;flex-direction:column;gap:10px;';
 
-  const users = (typeof S !== 'undefined' && S.users) || [];
+  // 0 号（盘古）与 1 号（占位，无客户端登录权）不能成为设备拥有者。
+  const users = ((typeof S !== 'undefined' && S.users) || [])
+    .filter(u => u.id !== '0' && u.id !== '1');
 
   flows.forEach(flow => {
     const row = document.createElement('div');
@@ -118,13 +120,15 @@ function showFlowPanel(flows) {
       o.textContent = u.name + '（' + u.id + '）';
       sel.appendChild(o);
     });
-    sel.value = flow.sender_id;
-    if (sel.value !== flow.sender_id) {
-      const o = document.createElement('option');
-      o.value = flow.sender_id;
-      o.textContent = '提交人 ' + flow.sender_id;
-      sel.appendChild(o);
+    if (users.some(u => u.id === flow.sender_id)) {
       sel.value = flow.sender_id;
+    } else {
+      // 提交人是 1 号（asset 匿名报送）或已离职：不预选，必须显式指定真实拥有者。
+      const ph = document.createElement('option');
+      ph.value = '';
+      ph.textContent = '请选择拥有者（1 号是占位账号）';
+      sel.prepend(ph);
+      sel.value = '';
     }
 
     const ok = document.createElement('button');
@@ -136,6 +140,10 @@ function showFlowPanel(flows) {
       const dev = currentDeviceId();
       if (!dev) {
         toast('请在女娲客户端里确认（需要本机设备身份）', 'err');
+        return;
+      }
+      if (!sel.value) {
+        toast('请先选择这台设备的拥有者（1 号是占位账号，不能作拥有者）', 'err');
         return;
       }
       ok.disabled = true;

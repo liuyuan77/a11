@@ -12,6 +12,7 @@ function handleEvent(e) {
       S.users = e.users;
       S.departments = e.departments || [];
       S.convs = e.conversations;
+      S.device = e.device || null;
       hideBoot();
       $('auth').style.display = 'none';
       enterWorkbench();
@@ -21,6 +22,13 @@ function handleEvent(e) {
       }
       if (typeof maybePromptResourceBinding === 'function') {
         setTimeout(maybePromptResourceBinding, 400);
+      }
+      // 非拥有人：把「为什么只能看」说清楚，避免以为系统坏了。
+      if (S.device && S.device.read_only) {
+        const tip = S.device.role === 'pending'
+          ? '这台设备尚未经 IT 确认：当前只能查看与提交确认，不能修改业务数据'
+          : '你在这台设备上只有读取权（拥有人授权使用，写权唯一属拥有人）';
+        setTimeout(() => toast(tip, 'err'), 700);
       }
       break;
     case 'ok': toast(e.message, 'ok'); break;
@@ -219,3 +227,13 @@ function hideBoot() {
     hideBoot();
   }
 })();
+
+
+/* 设备面板入口：查看本机归属、拥有人授权他人只读使用、被授权人退出。 */
+const deviceBtn = $('btn-device');
+if (deviceBtn) {
+  deviceBtn.onclick = () => {
+    if (!S.me) { toast('请先登录', 'err'); return; }
+    if (typeof openDevicePanel === 'function') openDevicePanel();
+  };
+}

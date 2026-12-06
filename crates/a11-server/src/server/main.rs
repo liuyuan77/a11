@@ -41,6 +41,7 @@
 mod api;
 mod api_admin;
 mod api_auth;
+mod api_device;
 mod api_terminal;
 mod api_chat;
 mod api_flow;

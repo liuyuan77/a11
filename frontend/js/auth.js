@@ -28,9 +28,13 @@ $('btn-login').onclick = async () => {
   try {
     // 应用并持久化折叠区里的服务器地址；留空 = 同源直连当前服务器
     setApiBase($('server').value);
+    // 设备身份是登录的必要条件（用户 2026-12-07 定调）：女娲壳注入 MachineGuid，
+    // 浏览器直连没有这个值，服务端会拒绝登录。
+    const dev = (typeof window !== 'undefined' && window.__A11_DEVICE_ID__) || '';
     await invokeEvents('login', {
       id: $('user').value.replace(/[\s\-]/g, '').trim(),
-      password: $('pass').value
+      password: $('pass').value,
+      deviceId: dev
     });
     // 成功后由 app.js 的 ready 事件切换界面
   } catch (e) {

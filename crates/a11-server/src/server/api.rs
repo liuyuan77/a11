@@ -11,6 +11,7 @@ use anyhow::{anyhow, Result};
 use a11::model::{ClientMsg, ServerMsg};
 
 use crate::api_admin;
+use crate::api_device;
 use crate::api_terminal;
 use crate::api_auth;
 use crate::api_chat;
@@ -20,7 +21,7 @@ use crate::api_sync;
 use crate::api_resource;
 use crate::api_md;
 use crate::query::{conversations_snapshot, departments_snapshot, users_snapshot};
-use crate::state::{AppState, Session};
+use crate::state::{AppState, DeviceRole, Session};
 
 /// 处理单条客户端命令。
 pub(crate) fn handle_msg(
@@ -30,11 +31,27 @@ pub(crate) fn handle_msg(
     msg: ClientMsg,
     peer_ip: &str,
 ) -> Result<Vec<ServerMsg>> {
+    // 只读会话的写闸门（用户 2026-12-07 定调：被授权人按交集权限只保留读取权）。
+    // 两个例外：① 设备未确认时必须能提交确认，否则永远无法入库（死锁）；
+    // ② 被授权人必须能把自己从授权名单里退出。
+    if needs_write(&msg) {
+        let pending_submit = matches!(&msg, ClientMsg::SubmitFlow { .. })
+            && session
+                .current_device()
+                .map(|d| d.role == DeviceRole::Pending)
+                .unwrap_or(false);
+        let self_revoke = matches!(&msg, ClientMsg::RevokeDeviceUser { .. });
+        if !pending_submit && !self_revoke {
+            session.require_writable()?;
+        }
+    }
     match msg {
         // 账号
-        ClientMsg::Login { id, password } => {
-            api_auth::login(state, token, session, &id, &password, peer_ip)
-        }
+        ClientMsg::Login {
+            id,
+            password,
+            device_id,
+        } => api_auth::login(state, token, session, &id, &password, &device_id, peer_ip),
         ClientMsg::Logout => api_auth::logout(state, token, session),
         ClientMsg::Resume => resume(state, session),
         ClientMsg::ChangePassword { old_password, new_password } => {
@@ -143,6 +160,15 @@ pub(crate) fn handle_msg(
             device_id,
         } => api_resource::bind_resource(state, session, &resource_id, &device_id),
 
+        // 设备使用授权（拥有人把本机开放给他人只读使用；交集权限只留读）
+        ClientMsg::GrantDeviceUser { user_id } => {
+            api_device::grant_device_user(state, session, &user_id)
+        }
+        ClientMsg::RevokeDeviceUser { user_id } => {
+            api_device::revoke_device_user(state, session, &user_id)
+        }
+        ClientMsg::ListDeviceUsers {} => api_device::list_device_users(state, session),
+
         // 服务器文档（md）：网页版查看/编辑，需登录
         ClientMsg::MdList {} => api_md::md_list(session),
         ClientMsg::MdRead { path } => api_md::md_read(session, &path),
@@ -159,6 +185,34 @@ pub(crate) fn handle_msg(
         // 单人信息录入：网页端没有 Excel 导入，一个人一个人新建并检查严密
         ClientMsg::CreateUser { .. } => api_admin::create_user(state, session, &msg),
     }
+}
+
+/// 写命令清单：只读会话（被授权人 / 设备未确认）的写一律拦在这里。
+///
+/// 不在此列的都是只读或账号自身动作：登录/登出/恢复/改自己密码、通讯录与会话读取、
+/// 各类块拉取、流程查询、资源与设备名单查询。
+fn needs_write(msg: &ClientMsg) -> bool {
+    matches!(
+        msg,
+        ClientMsg::SendMessage { .. }
+            | ClientMsg::CreateConversation { .. }
+            | ClientMsg::RecallMessage { .. }
+            | ClientMsg::MdWrite { .. }
+            | ClientMsg::MdDelete { .. }
+            | ClientMsg::CreateUser { .. }
+            | ClientMsg::BeginMigration { .. }
+            | ClientMsg::SealMigration { .. }
+            | ClientMsg::ConfirmMigration { .. }
+            | ClientMsg::CommitMigration { .. }
+            | ClientMsg::CancelMigration { .. }
+            | ClientMsg::PushHrBlock { .. }
+            | ClientMsg::PushItBlock { .. }
+            | ClientMsg::SubmitFlow { .. }
+            | ClientMsg::ResolveFlow { .. }
+            | ClientMsg::BindResource { .. }
+            | ClientMsg::GrantDeviceUser { .. }
+            | ClientMsg::RevokeDeviceUser { .. }
+    )
 }
 
 /// 页面刷新后的会话恢复：凭 Cookie 对应的会话判断登录态。
@@ -184,5 +238,9 @@ fn resume(state: &AppState, session: &Arc<Session>) -> Result<Vec<ServerMsg>> {
         users,
         departments,
         conversations,
+        device: session
+            .current_device()
+            .as_ref()
+            .map(|d| api_device::device_info(state, d)),
     }])
 }

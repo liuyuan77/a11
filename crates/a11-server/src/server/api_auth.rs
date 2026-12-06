@@ -29,6 +29,7 @@ pub(crate) fn login(
     session: &Arc<Session>,
     id: &str,
     password: &str,
+    device_id: &str,
     peer_ip: &str,
 ) -> Result<Vec<ServerMsg>> {
     use a11::db::{parse_login_number, NUMBER_LIMIT};
@@ -94,10 +95,31 @@ pub(crate) fn login(
     for (key, _) in &fail_keys {
         state.clear_login_failure(key);
     }
+    // 设备身份是登录的必要条件（用户 2026-12-07 定调）：拥有人完整权限、
+    // 被授权人按交集只读、未确认设备只放行「提交确认」。1 号仅保留 asset 匿名通道。
+    let device = match crate::api_device::resolve_device(state, id_raw, device_id) {
+        Ok(d) => d,
+        Err(e) => {
+            state.audit(
+                "login_device_denied",
+                peer_ip,
+                &format!("登录被拒（设备）：工号 {input}：{e}"),
+            );
+            return Err(e);
+        }
+    };
     state.audit("login_ok", peer_ip, &format!("登录成功：工号 {input}"));
     let id = to_wire(id_raw);
 
+    // 换人登录时先丢掉上一次的设备身份，再按本次解析结果重新绑定。
+    session.clear_device();
+    if let Some(d) = &device {
+        session.bind_device(d.clone());
+    }
     state.bind_session(token, session, id.clone());
+    let device_info = device
+        .as_ref()
+        .map(|d| crate::api_device::device_info(state, d));
 
     let users = users_snapshot(state)?;
     let conversations = conversations_snapshot(state, &id)?;
@@ -113,6 +135,7 @@ pub(crate) fn login(
         users,
         departments,
         conversations,
+        device: device_info,
     });
 
     // 未读补发：按**游标差集**取（不再有离线队列）。
