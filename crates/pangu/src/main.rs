@@ -175,7 +175,9 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
     if let Ok(it_conn) = a11::rusqlite::Connection::open(&it_path) {
         match a11_terminal::seed_local_terminal(&it_conn, &mut ids, "pangu") {
             Ok(Some(msg)) => println!("[pangu] {msg}"),
-            Ok(None) => println!("[pangu] 本机设备未补录（已存在或无 MachineGuid），其他设备暂不处理"),
+            Ok(None) => println!(
+                "[pangu] 本机设备未补录（已存在或无 MachineGuid）；不影响移交——盘古通道不依赖终端信息"
+            ),
             Err(e) => eprintln!("[pangu] 本机设备补录失败（不影响建库）：{e:#}"),
         }
     }
@@ -234,13 +236,16 @@ fn cli_init_slim(args: &[String]) -> anyhow::Result<()> {
     let mut ids = BeijingTimeId::new(0);
     let conn = a11::db::create_db_at_slim(db_path, &mut ids)
         .with_context(|| format!("瘦身建库失败：{db_path}"))?;
-    // 盘古实际是有终端的（用户 2026-12-07 定调）：开天即采集本机数据、自动配发
-    // 给 0 号，写 IT 源库后随投影进入身份副本。移交时就不必再假设「0 号无设备」。
+    // 盘古工具**不保存终端信息**也是合法状态（用户 2026-12-07 定调）：这里只是
+    // 「采得到就顺手登记给 0 号」，采不到（无 MachineGuid / WMI 不可用）不影响建库，
+    // 也不影响后续移交——盘古通道按「无终端」处理（from_terminal=0）。
     let it_path = a11::db::resource_db_path(db_path);
     if let Ok(it_conn) = a11::rusqlite::Connection::open(&it_path) {
         match a11_terminal::seed_local_terminal(&it_conn, &mut ids, "pangu") {
             Ok(Some(msg)) => println!("[pangu] {msg}"),
-            Ok(None) => println!("[pangu] 本机设备未补录（未取到 MachineGuid）"),
+            Ok(None) => println!(
+                "[pangu] 本机设备未补录（未取到 MachineGuid）；不影响移交——盘古通道不依赖终端信息"
+            ),
             Err(e) => eprintln!("[pangu] 本机设备补录失败（不影响建库）：{e:#}"),
         }
         let _ = it_conn.close();
@@ -651,7 +656,7 @@ impl PanguApp {
                 if let Ok(it_conn) = a11::rusqlite::Connection::open(&it_path) {
                     match a11_terminal::seed_local_terminal(&it_conn, &mut ids, "pangu") {
                         Ok(Some(msg)) => send(Progress::Log(format!("[设备] {msg}"))),
-                        Ok(None) => send(Progress::Log("[设备] 本机设备未补录（已存在或无 MachineGuid），其他设备暂不处理".to_string())),
+                        Ok(None) => send(Progress::Log("[设备] 本机设备未补录（已存在或无 MachineGuid）；不影响移交——盘古通道不依赖终端信息".to_string())),
                         Err(e) => send(Progress::Log(format!("[设备] 本机设备补录失败（不影响建库）：{e:#}"))),
                     }
                 }

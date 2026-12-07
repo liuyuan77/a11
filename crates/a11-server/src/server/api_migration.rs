@@ -808,9 +808,17 @@ pub(crate) fn seal_migration(
             stage_text(mig.stage)
         ));
     }
-    if mig.from_terminal == 0 {
-        // 老拥有者是 0 号（盘古/服务器本机）：没有设备，封存走起源通道。
+    // 封存的判权是「老终端」，但**盘古工具不保存终端信息**（用户 2026-12-07 定调）：
+    // 0 号从盘古通道登录、没有设备身份时一律按起源通道放行，不要求
+    // `from_terminal` 命中某台设备——终端信息只作记录，不作必要条件。
+    // 反过来，非盘古通道且单据没记老终端时不能瞎封存，必须补终端再走。
+    let pangu = session.current_device().is_none() && to_raw(&me)? == a11::db::PANGU_ID;
+    if pangu {
         crate::api_dispatch::require_pangu_channel(state, session)?;
+    } else if mig.from_terminal == 0 {
+        return Err(anyhow!(
+            "该移交单未记录老终端，只能由盘古通道封存；请让老拥有者在其修改终端上封存"
+        ));
     } else {
         require_device(state, device_id, mig.from_terminal)?;
     }
@@ -1683,6 +1691,64 @@ mod tests {
                 .unwrap();
             assert_eq!(revive_count, 1);
         }
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 盘古工具**不保存终端信息**（用户 2026-12-07 定调）：即使 0 号名下恰好
+    /// 记了终端、`from_terminal` 非 0，盘古通道（无设备身份）也要能封存——
+    /// 终端信息只作记录，不作封存的必要条件。
+    #[test]
+    fn pangu_seal_ignores_terminal_info() {
+        let (st, dir) = slim_state("pangu_no_term");
+        add_user(&st, 500, "IT管理员");
+        // 0 号名下登记一台终端，让 `from_terminal` 真的非 0（复现「有终端信息」的情形）。
+        add_terminal(&st, 1001, "11111111-1111-1111-1111-111111111111", 0);
+        add_terminal(&st, 1002, "22222222-2222-2222-2222-222222222222", 500);
+        add_resource(&st, 2003, "res_it");
+        let pangu = session_of(&st, "0");
+
+        let out = propose_migration(&st, &pangu, &to_wire(2003), "500", "", "", "").unwrap();
+        let mig = mig_id_of(&out);
+        {
+            let db = st.db.lock().unwrap();
+            let from_term: i64 = db
+                .query_row(
+                    "SELECT from_terminal FROM main.resource_migrations WHERE id=?1",
+                    params![mig],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(from_term, 1001, "前置：应记录到 0 号名下终端，非 0");
+        }
+
+        let receiver = session_of(&st, "500");
+        let guid = "22222222-2222-2222-2222-222222222222";
+        accept_migration(&st, &receiver, &to_wire(mig), guid).unwrap();
+
+        // 关键断言：不带设备身份、走盘古通道，封存必须成功。
+        let out = seal_migration(&st, &pangu, &to_wire(mig), "", &block("301"))
+            .expect("盘古通道封存不得要求设备身份");
+        let ServerMsg::MigrationState { stage, .. } = &out[0] else {
+            panic!("回执类型错误");
+        };
+        assert_eq!(stage, "snapshot");
+
+        // 反向守护：非盘古通道、单据没有老终端时不许封存。
+        {
+            let db = st.db.lock().unwrap();
+            db.execute(
+                "UPDATE main.resource_migrations SET from_terminal=0, stage=1 WHERE id=?1",
+                params![mig],
+            )
+            .unwrap();
+        }
+        let err = seal_migration(&st, &receiver, &to_wire(mig), guid, &block("302")).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("未记录老终端"),
+            "非盘古通道缺终端应被拒：{err:#}"
+        );
+
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
     }
