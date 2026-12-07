@@ -87,7 +87,7 @@ pub enum ClientMsg {
     /// 工号登录：id 为工号十进制串。
     ///
     /// `device_id`（机器 MachineGuid）是**登录的必要条件**（用户 2026-12-07 定调）：
-    /// 设备身份决定「这台机器给谁用」——拥有人完整权限、被授权人只读交集、
+    /// 设备身份决定「这台机器给谁用」——拥有人完整权限、被授权人只读、
     /// 未确认设备仅限提交确认。为空只允许 1 号匿名通道（asset 资产报送）。
     Login {
         id: String,
@@ -274,8 +274,8 @@ pub enum ClientMsg {
     /// 列出与我相关的移交单：我提出的、我被指定接收的；盘古通道看全量。
     ListMigrations {},
     /// ===== 设备使用授权（拥有人把本机开放给他人只读使用）=====
-    /// 授权某人可在**本机**登录使用。按交集权限：设备权限 ∩ 本人权限，
-    /// 写权唯一属于拥有人，交集天然无写 → 被授权人只读（用户 2026-12-07 定调）。
+    /// 授权某人可在**本机**登录使用：只给读，写权唯一属于拥有人、不随授权转移
+    /// （用户 2026-12-07 定调）。人的读范围仍按本人权限执行，客户端不另算交集。
     /// 只允许本机拥有人发起（当前会话设备已确认且 owner == 登录人）。
     GrantDeviceUser { user_id: String },
     /// 撤销本机的使用授权（拥有人可撤；被授权人也可自行退出）。
@@ -533,7 +533,7 @@ pub struct DeviceUserView {
     /// 被授权人工号（线上十进制串）
     pub user_id: String,
     pub name: String,
-    /// 固定 "read"：交集权限只保留读取权（写权唯一属拥有人）
+    /// 固定 "read"：授权只保留读取权（写权唯一属拥有人）
     pub access: String,
     /// 授权时间（十进制串）
     pub granted_at: String,
@@ -568,13 +568,13 @@ pub struct DeviceInfo {
     /// 设备归属（拥有人工号）；pending 时为提交人自荐值，可能为空
     pub owner_id: String,
     pub owner_name: String,
-    /// owner（完整写权）/ granted（交集只读）/ pending（待 IT 确认，仅可提交确认）
+    /// owner（完整写权）/ granted（只读）/ pending（待 IT 确认，仅可提交确认）
     pub role: String,
     /// 是否只读（granted 与 pending 均为 true；owner 为 false）
     pub read_only: bool,
     /// **设备可读的 scope 清单**（设备拥有人可读哪些资源）。
-    /// 权限分工（2026-12-07）：服务器只判设备这一层，客户端拿它与登录人
-    /// 自己的 `read_scopes` 求交集，决定拉取与展示。
+    /// 权限分工（2026-12-07）：服务器判这一层；登录人自己的范围另由
+    /// `Ready.read_scopes` 下发，客户端照它执行，**两边不取交集**。
     #[serde(default)]
     pub scopes: Vec<String>,
 }

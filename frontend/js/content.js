@@ -13,8 +13,10 @@ async function syncContent() {
   const tauri = window.__TAURI__.core;
 
   for (const scope of ['hr', 'it']) {
-    // 客户端这一环：按登录用户权限 ∩ 设备权限决定拉什么（服务器只判设备）。
+    // 客户端只执行登录人权限，不算交集；设备这一维由服务器判。
     if (typeof scopeAllowed === 'function' && !scopeAllowed(scope)) continue;
+    // 服务器已拒绝过的 scope 不再重试（判无权限就停止）。
+    if (S.deniedScopes && S.deniedScopes[scope]) continue;
     try {
       const cur = await tauri.invoke('content_cursor', { scope });
       const resp = await invokeEvents(
@@ -30,7 +32,15 @@ async function syncContent() {
       });
       console.log('[content]', scope, '落本地', n, '块');
     } catch (e) {
-      console.warn('[content]', scope, '同步失败', e);
+      const msg = typeof e === 'string' ? e : (e && e.message) || '';
+      if (/无权|拒绝|权限/.test(msg)) {
+        // 服务器判无权限 → 停止该 scope，记下来不重试。
+        S.deniedScopes = S.deniedScopes || {};
+        S.deniedScopes[scope] = true;
+        console.warn('[content]', scope, '服务器拒绝，停止拉取：', msg);
+      } else {
+        console.warn('[content]', scope, '同步失败', e);
+      }
     }
   }
 

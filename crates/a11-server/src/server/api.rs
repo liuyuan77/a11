@@ -32,7 +32,7 @@ pub(crate) fn handle_msg(
     msg: ClientMsg,
     peer_ip: &str,
 ) -> Result<Vec<ServerMsg>> {
-    // 只读会话的写闸门（用户 2026-12-07 定调：被授权人按交集权限只保留读取权）。
+    // 只读会话的写闸门（用户 2026-12-07 定调：被授权使用只给读，写权唯一属设备拥有人）。
     // 两个例外：① 设备未确认时必须能提交确认，否则永远无法入库（死锁）；
     // ② 被授权人必须能把自己从授权名单里退出。
     if needs_write(&msg) {
@@ -184,7 +184,7 @@ pub(crate) fn handle_msg(
             device_id,
         } => api_resource::bind_resource(state, session, &resource_id, &device_id),
 
-        // 设备使用授权（拥有人把本机开放给他人只读使用；交集权限只留读）
+        // 设备使用授权（拥有人把本机开放给他人只读使用；授权不转移写权）
         ClientMsg::GrantDeviceUser { user_id } => {
             api_device::grant_device_user(state, session, &user_id)
         }
@@ -274,7 +274,7 @@ fn resume(state: &AppState, session: &Arc<Session>) -> Result<Vec<ServerMsg>> {
     let conversations = conversations_snapshot(state, &uid)?;
     let departments = departments_snapshot(state)?;
 
-    // 与人登录时同一口径：设备范围 + 本人范围都交客户端，由它求交集。
+    // 与人登录时同一口径：只下发本人可读范围，客户端照单执行，不取交集。
     let read_scopes = a11::util::to_raw(&uid)
         .map(|raw| api_device::readable_scopes(state, raw).unwrap_or_default())
         .unwrap_or_default();

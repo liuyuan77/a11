@@ -689,7 +689,7 @@ pub(crate) fn pull_it_blocks(
     limit: usize,
 ) -> Result<Vec<ServerMsg>> {
     session.current_uid()?;
-    // 交集读：设备权限 ∩ 本人权限（被授权人只保留读取权）。
+    // 设备这一维（服务器判）：设备已确认且其拥有人可读；人的范围由客户端执行。
     if !crate::api_device::can_read_scope(state, session, SCOPE_IT)? {
         return Err(anyhow!("无权读取 IT 资源块"));
     }
@@ -703,7 +703,7 @@ pub(crate) fn pull_identity_block_for(
     session: &Arc<Session>,
 ) -> Result<Vec<ServerMsg>> {
     session.current_uid()?;
-    // 交集读：身份副本全员可读，但被授权人仍受「设备拥有人可读」约束。
+    // 设备这一维（服务器判）：身份副本全员可读，但设备必须确认且其拥有人可读。
     if !crate::api_device::can_read_scope(state, session, SCOPE_IDENTITY)? {
         return Err(anyhow!("无权读取身份副本块"));
     }

@@ -277,7 +277,7 @@ pub(crate) fn pull_hr_blocks(
     limit: usize,
 ) -> Result<Vec<ServerMsg>> {
     session.current_uid()?; // 读者需登录
-    // 交集读：人事全员可读，但被授权人仍受「设备拥有人可读」约束。
+    // 设备这一维（服务器判）：人事全员可读，但设备必须确认且其拥有人可读。
     if !crate::api_device::can_read_scope(state, session, crate::api_resource::SCOPE_HR)? {
         return Err(anyhow!("无权读取人事资源块"));
     }

@@ -482,7 +482,7 @@ pub const RESOURCE_MODEL_SCHEMA: &str = "
          CREATE UNIQUE INDEX IF NOT EXISTS idx_term_req_guid
              ON terminal_requests(machine_guid);
          -- 设备使用授权（用户 2026-12-07 定调：非拥有人经拥有人授权可登录使用，
-         -- 按交集权限只保留读取权）。写权唯一属设备拥有人，故本表只表达「可读」。
+         -- 但只读——写权唯一属设备拥有人、不随授权转移）。故本表只表达「可读」。
          -- 与 resources.terminal_id（资源绑哪台机器）是两件事：这里授权的是「机器给谁用」。
          CREATE TABLE IF NOT EXISTS device_users (
              terminal_id INTEGER NOT NULL,   -- 台账终端 id（机器）

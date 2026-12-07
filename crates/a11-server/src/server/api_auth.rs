@@ -96,7 +96,7 @@ pub(crate) fn login(
         state.clear_login_failure(key);
     }
     // 设备身份是登录的必要条件（用户 2026-12-07 定调）：拥有人完整权限、
-    // 被授权人按交集只读、未确认设备只放行「提交确认」。1 号仅保留 asset 匿名通道。
+    // 被授权人只读（写权不随授权转移）、未确认设备只放行「提交确认」。1 号仅保留 asset 匿名通道。
     let device = match crate::api_device::resolve_device(state, id_raw, device_id) {
         Ok(d) => d,
         Err(e) => {
@@ -120,9 +120,10 @@ pub(crate) fn login(
     let device_info = device
         .as_ref()
         .map(|d| crate::api_device::device_info(state, d));
-    // 权限分工（用户 2026-12-07 定调）：服务器只判设备，人的读写范围交给客户端。
-    // 这里把**登录人自己**的可读 scope 如实交给客户端，由它与 `device.scopes`
-    // 求交集后决定拉取、展示与推送；服务器不据此拒人。
+    // 权限分工（用户 2026-12-07 定调，当日修正）：服务器判设备，客户端只执行登录人权限。
+    // 这里把**登录人自己**的可读 scope 如实交给客户端，它照单执行（不再与
+    // `device.scopes` 求交集）；设备这一维由各入口的 `can_read_scope` 判，
+    // 判无权限即拒，客户端收到拒绝就停。服务器不据此拒人。
     let read_scopes = crate::api_device::readable_scopes(state, id_raw).unwrap_or_default();
 
     let users = users_snapshot(state)?;

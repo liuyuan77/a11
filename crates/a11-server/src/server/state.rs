@@ -23,7 +23,7 @@ use crate::util::to_wire;
 /// 登录设备与本机的关系（用户 2026-12-07 定调）。
 ///
 /// - `Owner`：设备拥有人，完整权限（唯一的写权）；
-/// - `Granted`：经拥有人授权使用本机，按交集权限**只读**；
+/// - `Granted`：经拥有人授权使用本机，**只读**（写权不随授权转移）；
 /// - `Pending`：设备尚未经 IT 确认，只能登录 + 提交设备确认，其余只读。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum DeviceRole {

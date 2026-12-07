@@ -5,17 +5,17 @@
 //! 1. **设备身份是登录的必要条件**：`Login.device_id` 携带机器 MachineGuid，
 //!    浏览器直连拿不到设备指纹 → 拒绝登录，必须在女娲内。
 //! 2. **写权唯一属设备拥有人**（`terminals.owner`）。非拥有人要在这台机器上登录，
-//!    必须由拥有人授权；授权后按「设备权限 ∩ 本人权限」取交集——写权唯一，
-//!    交集天然不含写，所以**只剩读取权**。
+//!    必须由拥有人授权；授权只给「读」，写权不随授权转移（与人的读范围无关）。
 //! 3. **设备未确认（暂存 `terminal_requests`）可以登录**，否则新机永远无法提交
 //!    IT 确认、死锁。但此时只读，且只放行「提交设备确认」这一件事。
 //! 4. **1 号是占位账号**：没有客户端登录权，也不能被指定为设备拥有者；
 //!    只保留 asset 工具的无设备匿名通道（报送用）。
 //!
-//! # 交集权限怎么算
+//! # 设备这一维怎么判
 //!
-//! `can_read_scope(scope) = is_reader(登录人, scope) && is_reader(设备拥有人, scope)`
-//! （拥有人本人与未确认设备退化为 `is_reader(登录人)`）。
+//! `can_read_scope(scope) = is_reader(设备拥有人, scope)`——只看这台机器的
+//! 拥有人能不能读（未确认设备直接拒）。**不替登录人做判断**：登录人自己的
+//! 读范围由服务器在 `Ready.read_scopes` 如实下发，客户端照单执行，双方不取交集。
 //! `is_reader` 的既有语义：资源拥有人或 `block_readers` 的 read 行。
 
 use anyhow::{anyhow, bail, Result};
@@ -166,6 +166,7 @@ fn scope_readable(state: &AppState, scope: &str, principal: i64) -> Result<bool>
 }
 
 /// 某个主体可读的 scope 清单（服务器只负责如实列出，判不判由调用方决定）。
+/// 这个「调用方」是客户端：`Ready.read_scopes` 就是这份清单，客户端照它执行。
 pub(crate) fn readable_scopes(state: &AppState, principal: i64) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for scope in [
@@ -180,16 +181,17 @@ pub(crate) fn readable_scopes(state: &AppState, principal: i64) -> Result<Vec<St
     Ok(out)
 }
 
-/// 权限分工（用户 2026-12-07 定调）：**服务器只判设备**，人由客户端判。
+/// 权限分工（用户 2026-12-07 定调，当日修正）：**服务器判设备，客户端只执行登录人权限**。
 ///
 /// 服务器这一环只看「这台设备可不可读这个 scope」——即设备拥有人是否可读；
-/// 登录用户自己的读写范围（以及与设备范围的交集）由客户端按登录用户权限算。
+/// 登录人自己的读范围由 `Ready.read_scopes` 如实下发，客户端照单执行，
+/// **双方不取交集**，服务器判无权限即拒、客户端收到拒绝就停。
 /// 服务器不替人做业务判断，但设备边界必须守：给了谁机器，就等于给了那台机器
 /// 所能承载的数据。
 pub(crate) fn can_read_scope(state: &AppState, session: &Session, scope: &str) -> Result<bool> {
-    // 权限分工（用户 2026-12-07 定调）：**服务器只判设备**，人由客户端判。
+    // 权限分工（用户 2026-12-07 定调，当日修正）：**服务器判设备，客户端只执行登录人权限**。
     // 服务器这一环只看「这台设备可不可读这个 scope」——即设备拥有人是否可读；
-    // 登录用户自己的读写范围（以及与设备范围的交集）由客户端按登录用户权限算。
+    // 登录人自己的读范围由 `Ready.read_scopes` 如实下发，客户端照单执行，不取交集。
     // 服务器不替人做业务判断，但设备边界必须守：给了谁机器，就等于给了那台机器
     // 所能承载的数据。
     match session.current_device() {
@@ -509,8 +511,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 权限分工（2026-12-07）：**服务器只判设备**——只看「设备拥有人可不可读」，
-    /// 登录人自己的范围由客户端与设备范围求交集，服务器不据此放行或拒绝。
+    /// 权限分工（2026-12-07，当日修正）：**服务器只判设备**——只看「设备拥有人可不可读」；
+    /// 登录人自己的范围如实下发（`read_scopes`），客户端照单执行，双方不取交集。
     #[test]
     fn server_gates_device_only_user_side_goes_to_client() {
         let (st, dir) = test_state("device_gate");
@@ -559,13 +561,13 @@ mod tests {
             can_read_scope(&st, &s100, crate::api_resource::SCOPE_IT).unwrap(),
             "服务器只判设备：拥有人可读即放行"
         );
-        // 客户端据此算交集：本人清单里没有 it → 这个人看不到。
+        // 客户端只看本人清单：他自己没有 it → 这个人不拉（设备能不能给是另一回事）。
         let mine = readable_scopes(&st, 100).unwrap();
         let dev = readable_scopes(&st, 200).unwrap();
         assert!(!mine.contains(&crate::api_resource::SCOPE_IT.to_string()));
         assert!(dev.contains(&crate::api_resource::SCOPE_IT.to_string()));
 
-        // ④ 双方都可读：设备放行 + 客户端交集也成立
+        // ④ 双方都可读：设备放行 + 本人清单也有 it
         {
             let db = st.db.lock().unwrap();
             db.execute(
