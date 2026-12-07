@@ -13,11 +13,8 @@ async function syncContent() {
   const tauri = window.__TAURI__.core;
 
   for (const scope of ['hr', 'it']) {
-    // 客户端只执行登录人权限，不算交集；设备这一维由服务器判。
+    // 比对依据只有一份：登录人的可读清单（离线时比的是本地副本，不另存「被拒」状态）。
     if (typeof scopeAllowed === 'function' && !scopeAllowed(scope)) continue;
-    // 服务器已拒绝过的 scope 不再重试（判无权限就停止）。
-    // 拒绝记在设备名下：同一台机器换人登录结论不变，设备变了由 ready 清空。
-    if (S.deniedScopes && S.deniedScopes[scope]) continue;
     try {
       const cur = await tauri.invoke('content_cursor', { scope });
       const resp = await invokeEvents(
@@ -33,15 +30,8 @@ async function syncContent() {
       });
       console.log('[content]', scope, '落本地', n, '块');
     } catch (e) {
-      const msg = typeof e === 'string' ? e : (e && e.message) || '';
-      if (/无权|拒绝|权限/.test(msg)) {
-        // 服务器判无权限 → 停止该 scope，记下来不重试。
-        S.deniedScopes = S.deniedScopes || {};
-        S.deniedScopes[scope] = true;
-        console.warn('[content]', scope, '服务器拒绝，停止拉取：', msg);
-      } else {
-        console.warn('[content]', scope, '同步失败', e);
-      }
+      // 服务器判无权限 → 本机拿不到这个 scope，按现状收手即可（清单本身已说明）。
+      console.warn('[content]', scope, '未取到（服务器拒绝或无发布）', e);
     }
   }
 

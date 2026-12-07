@@ -17,28 +17,11 @@ function scopeAllowed(scope) {
 }
 
 /** 写这一环的本地粗筛：**你是不是这台机器的登记主人**（`device.role`）。
- *  这不是权限判定，只是少走一次注定被拒的往返；最终以服务器为准，
- *  服务器拒绝即停止、改动留在本机。 */
+ *  非拥有者登录本身就没有修改权（被授权=只读、未确认=只读），所以这里不是
+ *  权限判定，只是不给入口；最终以服务器为准，服务器拒绝则改动留本机。 */
 function canWrite() {
   if (!S.device) return true;
   return S.device.role === 'owner';
-}
-
-/** 「被拒不重试」记在**设备**名下，不记在人名下（用户 2026-12-07 定调）。
- *
- *  服务器判的是设备这一维，所以同一台机器换人登录，结论不变——换人不清。
- *  只有设备这一维真的变了才作废：换主人、终端重登记、可读 scope 变了。
- *  键取这四项，任一变化即视为「另一台设备的授权状态」。
- */
-function deviceDenyKey() {
-  const d = S.device;
-  if (!d) return 'no-device';
-  return [
-    d.device_id || '',
-    d.terminal_id || '',
-    d.owner_id || '',
-    (d.scopes || []).join(',')
-  ].join('|');
 }
 
 function handleEvent(e) {
@@ -50,13 +33,8 @@ function handleEvent(e) {
       S.departments = e.departments || [];
       S.convs = e.conversations;
       S.device = e.device || null;
+      // 可读清单就是比对依据（离线时比的是本地副本）：不记「被拒」，不另做缓存。
       S.readScopes = e.read_scopes || [];
-      // 拒绝记录按设备维度保存：同一台机器换人不重判，设备变了才重判。
-      const dk = deviceDenyKey();
-      if (S.deniedKey !== dk) {
-        S.deniedScopes = {};
-        S.deniedKey = dk;
-      }
       hideBoot();
       $('auth').style.display = 'none';
       enterWorkbench();
