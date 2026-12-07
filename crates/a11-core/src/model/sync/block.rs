@@ -43,7 +43,8 @@ pub struct Block<const OFFSET_MS: i64> {
 }
 
 /// 北京时间块
-pub type BeijingBlock = Block<{ crate::time::BEIJING_OFFSET_MS }>;
+// 权威定义在 `crate::system`。
+pub use crate::system::SystemBlock;
 
 impl<const OFFSET_MS: i64> Block<OFFSET_MS> {
     // ============================================================
@@ -221,9 +222,9 @@ mod tests {
     use super::*;
     use crate::principal::ResourceId;
     use crate::sync::{Changes, RawChange};
-    use crate::time::{TimeId, BEIJING_OFFSET_MS};
+    use crate::time::{TimeId, SYSTEM_TZ_OFFSET_MS};
 
-    const U: i64 = BEIJING_OFFSET_MS;
+    const U: i64 = SYSTEM_TZ_OFFSET_MS;
 
     fn tid(v: i64) -> TimeId<U> {
         TimeId::new(v)

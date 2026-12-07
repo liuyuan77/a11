@@ -591,13 +591,13 @@ mod tests {
 
     /// 用瘦身 schema 建真库 + AppState：作废是写操作，必须在带 main 库的真连接上跑。
     fn slim_state(tag: &str) -> (AppState, std::path::PathBuf) {
-        use a11::model::BeijingTimeId;
+        use a11::model::SystemTimeId;
         use std::time::Duration;
         let dir = std::env::temp_dir().join(format!("a11_flow_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("a11_identity.db");
-        let mut ids = BeijingTimeId::new(0);
+        let mut ids = SystemTimeId::new(0);
         let conn = a11::db::create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
         let cfg = crate::config::SecurityConfig {
             tls: false,

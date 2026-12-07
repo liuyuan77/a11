@@ -21,12 +21,12 @@ pub fn to_raw(s: &str) -> Result<i64> {
 
 /// 领域原始 i64 → 线上 id（十进制字符串）。
 pub fn to_wire(raw: i64) -> String {
-    id_string(crate::model::Id::<{ crate::model::Timezone::BEIJING }>::from_raw(raw))
+    id_string(crate::model::Id::<{ crate::system::SYSTEM_TZ_OFFSET_MS }>::from_raw(raw))
 }
 
 /// 当前北京时间戳字符串 `YYYY-MM-DD HH:MM:SS`（用项目自有 DateTime，不引 chrono）。
 pub fn now() -> String {
-    let dt = crate::model::BeijingDateTime::now();
+    let dt = crate::model::SystemDateTime::now();
     let (y, mo, d, h, mi, s, _) = dt.ymd_hms();
     format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
 }
@@ -34,7 +34,7 @@ pub fn now() -> String {
 /// 当前北京时间的项目内部 i64（自 2000-03-01 起的毫秒数）。
 /// 设备表等需要「存 i64、显示时再格式化」的时间列统一用这个值。
 pub fn datetime_i64() -> i64 {
-    crate::model::BeijingDateTime::now()
+    crate::model::SystemDateTime::now()
         .as_duration()
         .as_millis()
 }
@@ -44,8 +44,8 @@ pub fn datetime_text(raw: i64) -> String {
     if raw == 0 {
         return String::new();
     }
-    use crate::model::{BeijingDateTime, Duration};
-    let dt = BeijingDateTime::from_duration(Duration::from_millis(raw));
+    use crate::model::{SystemDateTime, Duration};
+    let dt = SystemDateTime::from_duration(Duration::from_millis(raw));
     let (y, mo, d, h, mi, s, _) = dt.ymd_hms();
     format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
 }
@@ -68,8 +68,8 @@ pub fn datetime_i64_from_text(text: &str) -> i64 {
     else {
         return 0;
     };
-    use crate::model::BeijingDateTime;
-    BeijingDateTime::from_ymd(y, mo, d)
+    use crate::model::SystemDateTime;
+    SystemDateTime::from_ymd(y, mo, d)
         .h(h)
         .min(mi)
         .s(s)
@@ -197,9 +197,9 @@ pub fn guid_hex_from_value(v: &crate::rusqlite::types::Value) -> String {
 /// 从领域 Id 的 48 位时间戳还原 `YYYY-MM-DD HH:MM:SS`（与 [`now`] 同格式）。
 /// 用于已去掉 `created_at` 列的表（如 `groups`），协议层继续输出时间。
 pub fn datetime_of_id(raw: i64) -> String {
-    use crate::model::{BeijingDateTime, Duration, Id, Timezone};
-    let id = Id::<{ Timezone::BEIJING }>::from_raw(raw);
-    let dt = BeijingDateTime::from_duration(Duration::from_millis(id.time_bits()));
+    use crate::model::{SystemDateTime, Duration, Id};
+    let id = Id::<{ crate::system::SYSTEM_TZ_OFFSET_MS }>::from_raw(raw);
+    let dt = SystemDateTime::from_duration(Duration::from_millis(id.time_bits()));
     let (y, mo, d, h, mi, s, _) = dt.ymd_hms();
     format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
 }
@@ -245,8 +245,8 @@ mod tests {
 
     #[test]
     fn datetime_text_from_internal_i64() {
-        use crate::model::BeijingDateTime;
-        let raw = BeijingDateTime::from_ymd(2026, 11, 30)
+        use crate::model::SystemDateTime;
+        let raw = SystemDateTime::from_ymd(2026, 11, 30)
             .h(0)
             .min(43)
             .s(10)

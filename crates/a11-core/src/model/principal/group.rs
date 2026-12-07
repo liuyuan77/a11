@@ -7,14 +7,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::Id;
-use crate::time::Timezone;
 
 // ============================================================
 // 北京时间别名
 // ============================================================
 
 /// 北京时间组
-pub type BeijingGroup = Group<{ Timezone::BEIJING }>;
+pub use crate::system::SystemGroup;
 
 // ============================================================
 // Group
@@ -55,7 +54,7 @@ mod tests {
     use super::*;
     use crate::id::{IdKind, TimeId};
 
-    const U: i64 = Timezone::BEIJING;
+    const U: i64 = crate::system::SYSTEM_TZ_OFFSET_MS;
 
     fn make_group(time: i64, name: &str) -> Group<U> {
         let id = TimeId::<U>::new(time).to_id(IdKind::Group);
@@ -73,7 +72,7 @@ mod tests {
     #[test]
     fn test_beijing_alias() {
         let id = TimeId::<U>::new(1000).to_id(IdKind::Group);
-        let a: BeijingGroup = BeijingGroup::new(id, "技术部".to_string());
+        let a: SystemGroup = SystemGroup::new(id, "技术部".to_string());
         let b: Group<U> = Group::new(id, "技术部".to_string());
         assert_eq!(a, b);
     }

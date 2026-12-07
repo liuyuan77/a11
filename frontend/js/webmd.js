@@ -73,7 +73,7 @@ const WebMd = {
     list.innerHTML = this.files.map((f) => {
       const active = f.name === this.path ? ' active' : '';
       const size = f.size < 1024 ? f.size + ' B' : (f.size / 1024).toFixed(1) + ' KB';
-      const time = f.modified ? new Date(f.modified).toLocaleDateString('zh-CN') : '';
+      const time = f.modified ? new Date(f.modified).toLocaleDateString('zh-CN', { timeZone: SYSTEM_TZ }) : '';
       return `<div class="md-item${active}" data-md-name="${esc(f.name)}">
         <div class="md-item-name">${esc(f.name)}</div>
         <div class="md-item-meta">${time} · ${size}</div>

@@ -28,7 +28,7 @@
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection};
 
-use crate::model::{BeijingTimeId, IdKind};
+use crate::model::{SystemTimeId, IdKind};
 
 /// 资源大类（与资源库 `block_readers.scope` 同口径）。
 pub const SCOPE_HR: &str = "hr";
@@ -85,7 +85,7 @@ pub fn ensure_block_readers(conn: &Connection) -> Result<()> {
 }
 
 /// 生成新的 `Server:id`（`IdKind::Server` + 当前时间毫秒）。
-pub fn next_server_id(ids: &mut BeijingTimeId) -> i64 {
+pub fn next_server_id(ids: &mut SystemTimeId) -> i64 {
     ids.next_id(IdKind::Server).as_i64()
 }
 
@@ -144,7 +144,7 @@ fn require_user(conn: &Connection, uid: i64, label: &str) -> Result<()> {
 /// 报错而安全停止，不会重复移交）。
 pub fn transfer_all(
     conn: &Connection,
-    ids: &mut BeijingTimeId,
+    ids: &mut SystemTimeId,
     hr_owner: i64,
     it_owner: i64,
 ) -> Result<TransferReport> {
@@ -179,7 +179,7 @@ pub fn current_owner(conn: &Connection, scope: &str) -> Result<i64> {
 
 /// 移交审计：`main.app_log` 写一条 `LogAudit`（id 低 48 位即移交时间）。
 fn write_transfer_audit(conn: &Connection, rep: &TransferReport) -> Result<()> {
-    let mut ids = BeijingTimeId::new(0);
+    let mut ids = SystemTimeId::new(0);
     let id = ids.next_id(IdKind::LogAudit).as_i64();
     let detail = format!(
         "盘古移交模块：own 从 0 号传承——身份库→Server:{}、HR→{}、IT→{}",
@@ -214,7 +214,7 @@ mod tests {
             ));
             std::fs::create_dir_all(&dir).unwrap();
             let db = dir.join("a11_identity.db");
-            let mut ids = BeijingTimeId::new(0);
+            let mut ids = SystemTimeId::new(0);
             let conn = create_db_at(db.to_string_lossy().as_ref(), &mut ids).unwrap();
             // 造两个真实拥有人账号（移交目标必须 users.id 存在）。
             conn.execute(
@@ -246,7 +246,7 @@ mod tests {
         let res = resource_db_path(&tmp.path());
         assert!(res.exists(), "盘古建库应同时建资源库文件：{}", res.display());
 
-        let mut ids = BeijingTimeId::new(0);
+        let mut ids = SystemTimeId::new(0);
         let rep = transfer_all(&conn, &mut ids, 101, 102).unwrap();
 
         // Server:id 的 kind 必须是 Server（高 14 位 = 0x0010）。
@@ -271,7 +271,7 @@ mod tests {
     fn transfer_is_idempotent_guarded() {
         let tmp = TempDb::new("once");
         let conn = crate::db::open_db_at(&tmp.path()).unwrap();
-        let mut ids = BeijingTimeId::new(0);
+        let mut ids = SystemTimeId::new(0);
         transfer_all(&conn, &mut ids, 101, 102).unwrap();
         // 第二次移交：own=0 行已不在，必须报错而非静默覆盖。
         let err = transfer_all(&conn, &mut ids, 101, 102).unwrap_err();
@@ -287,7 +287,7 @@ mod tests {
     fn transfer_rejects_unknown_scope_and_missing_user() {
         let tmp = TempDb::new("guard");
         let conn = crate::db::open_db_at(&tmp.path()).unwrap();
-        let mut ids = BeijingTimeId::new(0);
+        let mut ids = SystemTimeId::new(0);
         // 未知 scope。
         let e = transfer_own(&conn, "msg", 1).unwrap_err();
         assert!(e.to_string().contains("未知"), "{e:#}");

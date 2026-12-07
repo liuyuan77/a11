@@ -272,7 +272,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    use a11::model::{block_id_to_wire, BeijingTimeId};
+    use a11::model::{block_id_to_wire, SystemTimeId};
     use a11::util::to_raw;
 
     fn test_state(tag: &str) -> (AppState, std::path::PathBuf) {
@@ -280,7 +280,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("a11_identity.db");
-        let mut ids = BeijingTimeId::new(0);
+        let mut ids = SystemTimeId::new(0);
         let conn = a11::db::create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
         let cfg = crate::config::SecurityConfig {
             tls: false,

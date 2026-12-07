@@ -17,7 +17,6 @@
 use serde::{Deserialize, Serialize};
 
 use super::{IdKind, TimeId};
-use crate::time::Timezone;
 
 // ============================================================
 // 常量
@@ -65,7 +64,8 @@ pub struct Id<const OFFSET_MS: i64> {
 }
 
 /// 北京时间 ID
-pub type BeijingId = Id<{ Timezone::BEIJING }>;
+// 权威定义在 `crate::system`，这里重导出保持旧路径可用。
+pub use crate::system::SystemId;
 
 impl<const OFFSET_MS: i64> Id<OFFSET_MS> {
     /// PANGU（raw = 0，kind = User，time = 0）
@@ -190,9 +190,8 @@ impl<const OFFSET_MS: i64> std::fmt::Display for Id<OFFSET_MS> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time::Timezone;
 
-    const U: i64 = Timezone::BEIJING;
+    const U: i64 = crate::system::SYSTEM_TZ_OFFSET_MS;
 
     type TestId = Id<U>;
 
@@ -264,7 +263,7 @@ mod tests {
     #[test]
     fn test_beijing_alias() {
         let raw = ((IdKind::User as i64) << 48) | 1000;
-        let a: BeijingId = BeijingId::from_raw(raw);
+        let a: SystemId = SystemId::from_raw(raw);
         let b: Id<U> = Id::from_raw(raw);
         assert_eq!(a, b);
     }

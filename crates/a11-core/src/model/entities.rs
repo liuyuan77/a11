@@ -22,7 +22,6 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 use crate::id::Id;
-use crate::time::Timezone;
 
 /// 线上 payload 使用的 base64 引擎（标准字母表，带 padding）。
 fn b64() -> base64::engine::general_purpose::GeneralPurpose {
@@ -30,12 +29,12 @@ fn b64() -> base64::engine::general_purpose::GeneralPurpose {
 }
 
 /// 领域 Id → 线上字符串（**十进制**；用于工号 / 消息 / 部门等全站句柄）
-pub fn id_string(id: Id<{ Timezone::BEIJING }>) -> String {
+pub fn id_string(id: Id<{ crate::system::SYSTEM_TZ_OFFSET_MS }>) -> String {
     id.as_i64().to_string()
 }
 
 /// 线上字符串 → 领域 Id（**十进制**；非法串返回 None）
-pub fn parse_id(s: &str) -> Option<Id<{ Timezone::BEIJING }>> {
+pub fn parse_id(s: &str) -> Option<Id<{ crate::system::SYSTEM_TZ_OFFSET_MS }>> {
     s.parse::<i64>().ok().map(Id::from_raw)
 }
 
@@ -135,7 +134,7 @@ pub struct WireBlock {
 
 impl WireBlock {
     /// 领域块 → 线上块。块 id/end/resource 以 base64 承载，payload 转 base64。
-    pub fn from_domain(block: &crate::sync::BeijingBlock) -> Self {
+    pub fn from_domain(block: &crate::sync::SystemBlock) -> Self {
         Self {
             id: block_id_to_wire(block.id.as_i64()),
             end: block_id_to_wire(block.end.as_i64()),
@@ -155,7 +154,7 @@ impl WireBlock {
     ///
     /// 校验：op ∈ 1..=4、resource id 合法、区间非空（end > id）、payload base64 合法；
     /// 同一 resource 的重复 change 由 [`Changes::from_vec`] 去重（后者覆盖）。
-    pub fn into_domain(&self) -> Result<crate::sync::BeijingBlock, String> {
+    pub fn into_domain(&self) -> Result<crate::sync::SystemBlock, String> {
         use crate::model::{ResourceId, TimeId};
         use crate::sync::{Block, ChangeOp, Changes, RawChange};
 
@@ -179,13 +178,13 @@ impl WireBlock {
             let payload = b64()
                 .decode(&c.payload)
                 .map_err(|_| format!("payload base64 非法：{}", c.resource))?;
-            let resource = ResourceId::new(TimeId::<{ Timezone::BEIJING }>::new(res_raw));
+            let resource = ResourceId::new(TimeId::<{ crate::system::SYSTEM_TZ_OFFSET_MS }>::new(res_raw));
             changes.push(RawChange { op, resource, payload });
         }
 
         Ok(Block::new(
-            TimeId::<{ Timezone::BEIJING }>::new(id_raw),
-            TimeId::<{ Timezone::BEIJING }>::new(end_raw),
+            TimeId::<{ crate::system::SYSTEM_TZ_OFFSET_MS }>::new(id_raw),
+            TimeId::<{ crate::system::SYSTEM_TZ_OFFSET_MS }>::new(end_raw),
             Changes::from_vec(changes),
         ))
     }
@@ -200,7 +199,7 @@ mod tests {
 
     #[test]
     fn test_id_roundtrip() {
-        let id = TimeId::<{ Timezone::BEIJING }>::new(12345).to_id(IdKind::Group);
+        let id = TimeId::<{ crate::system::SYSTEM_TZ_OFFSET_MS }>::new(12345).to_id(IdKind::Group);
         let s = id_string(id);
         assert_eq!(parse_id(&s), Some(id));
         assert_eq!(parse_id("not-a-number"), None);
@@ -208,7 +207,7 @@ mod tests {
 
     #[test]
     fn test_wire_block_from_domain_base64_and_roundtrip() {
-        use crate::time::BEIJING_OFFSET_MS as U;
+        use crate::time::SYSTEM_TZ_OFFSET_MS as U;
         let start = TimeId::<U>::new(100);
         let end = TimeId::<U>::new(200);
         let rid = ResourceId::new(TimeId::<U>::new(150));
@@ -271,7 +270,7 @@ mod tests {
 
     #[test]
     fn test_wire_change_delete_has_op_and_positive_id() {
-        use crate::time::BEIJING_OFFSET_MS as U;
+        use crate::time::SYSTEM_TZ_OFFSET_MS as U;
         let rid = ResourceId::new(TimeId::<U>::new(150));
         let change = RawChange::delete(rid);
         assert_eq!(change.op, crate::sync::ChangeOp::Delete);
@@ -282,7 +281,7 @@ mod tests {
 
     #[test]
     fn test_wire_block_carries_op() {
-        use crate::time::BEIJING_OFFSET_MS as U;
+        use crate::time::SYSTEM_TZ_OFFSET_MS as U;
         let start = TimeId::<U>::new(100);
         let end = TimeId::<U>::new(200);
         let changes = Changes::from_vec(vec![

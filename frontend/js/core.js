@@ -11,6 +11,15 @@
    cookie 由 Rust cookie jar 维护。外链网页壳该标记为 false，行为完全不变。 */
 const INTERNAL = typeof window !== 'undefined' && window.__A11_INTERNAL__ === true;
 
+/* ---------- 系统时区（前端唯一来源）----------
+   与 Rust 侧 `a11::system::SYSTEM_TZ_OFFSET_MS` 一个口径：北京时间 UTC+8。
+   规则：**凡是对本机时间做格式化（toLocale*），必须显式带 timeZone**。
+   不传 timeZone 就按浏览器所在时区显示——同一份数据换台机器就变成另一个时间，
+   这是最难排查的错。服务端下发的时间本身已是按系统时区格式化好的字符串，
+   前端直接显示即可，不要再用 Date 二次换算。 */
+const SYSTEM_TZ = 'Asia/Shanghai';
+const SYSTEM_TZ_LABEL = '北京时间（UTC+8）';
+
 /* ---------- 服务器地址（登录页可折叠的高级设置） ----------
    留空 = 与登录页同源（浏览器直连的默认方式）；
    填写完整地址（如 http://127.0.0.1:42024）= 所有 API 请求改走该实例。

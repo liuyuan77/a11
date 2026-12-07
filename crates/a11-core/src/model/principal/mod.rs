@@ -10,11 +10,11 @@ mod user;
 mod relation_set;
 mod terminal;
 
-pub use group::{Group, BeijingGroup};
-pub use relation::{Relation, BeijingRelation, RelationKind};
-pub use user::{User, BeijingUser};
-pub use relation_set::{RelationSet, BeijingRelationSet};
-pub use terminal::{Terminal, BeijingTerminal};
+pub use group::{Group, SystemGroup};
+pub use relation::{Relation, SystemRelation, RelationKind};
+pub use user::{User, SystemUser};
+pub use relation_set::{RelationSet, SystemRelationSet};
+pub use terminal::{Terminal, SystemTerminal};
 
 /// 旧内核 sync 模块以 `crate::principal::ResourceId` 引用，这里从 resource 重导出。
 pub use crate::resource::ResourceId;

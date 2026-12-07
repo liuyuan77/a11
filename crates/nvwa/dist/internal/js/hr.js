@@ -90,7 +90,7 @@ const HrPanel = {
     const line = document.createElement('div');
     line.className = 'hr-log-line';
     const d = new Date();
-    line.textContent = `[${d.toLocaleTimeString()}] ${msg}`;
+    line.textContent = `[${d.toLocaleTimeString('zh-CN', { timeZone: SYSTEM_TZ })}] ${msg}`;
     box.insertBefore(line, box.firstChild);
     while (box.children.length > 30) box.removeChild(box.lastChild);
   },

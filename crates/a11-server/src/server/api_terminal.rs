@@ -515,7 +515,7 @@ fn to_raw_id(wire: &str) -> Result<i64> {
 mod tests {
     use super::*;
     use crate::state::AppState;
-    use a11::model::{BeijingTimeId, ClientMsg};
+    use a11::model::{SystemTimeId, ClientMsg};
     use std::time::Duration;
 
     /// 用瘦身 schema 建真库 + AppState（不落审计文件）。
@@ -524,7 +524,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("a11_identity.db");
-        let mut ids = BeijingTimeId::new(0);
+        let mut ids = SystemTimeId::new(0);
         let conn = a11::db::create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
         let cfg = crate::config::SecurityConfig {
             tls: false,

@@ -24,14 +24,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::{Id,IdKind};
-use crate::time::Timezone;
 
 // ============================================================
 // 北京时间别名
 // ============================================================
 
 /// 北京时间层级关系
-pub type BeijingRelation = Relation<{ Timezone::BEIJING }>;
+pub use crate::system::SystemRelation;
 
 // ============================================================
 // Relation
@@ -108,7 +107,7 @@ mod tests {
     use super::*;
     use crate::id::TimeId;
 
-    const U: i64 = Timezone::BEIJING;
+    const U: i64 = crate::system::SYSTEM_TZ_OFFSET_MS;
 
     fn user(time: i64) -> Id<U> {
         TimeId::<U>::new(time).to_id(IdKind::User)
@@ -163,7 +162,7 @@ mod tests {
 
     #[test]
     fn test_beijing_alias() {
-        let a: BeijingRelation = BeijingRelation::new(user(1000), group(2000));
+        let a: SystemRelation = SystemRelation::new(user(1000), group(2000));
         let b: Relation<U> = Relation::new(user(1000), group(2000));
         assert_eq!(a, b);
     }

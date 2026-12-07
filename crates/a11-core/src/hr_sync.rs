@@ -17,7 +17,7 @@
 use serde_json::{Map, Value};
 
 use crate::model::{
-    block_id_to_wire, parse_id, BeijingTimeId, RawChange, ResourceId, WireBlock, WireChange, Changes,
+    block_id_to_wire, parse_id, SystemTimeId, RawChange, ResourceId, WireBlock, WireChange, Changes,
 };
 use crate::sync::ChangeOp;
 
@@ -132,7 +132,7 @@ pub fn encode_action(action: &HrAction) -> Result<RawChange, String> {
     if raw <= 0 {
         return Err(format!("资源 id 必须为正：{}", action.resource));
     }
-    let resource = ResourceId::new(BeijingTimeId::new(raw));
+    let resource = ResourceId::new(SystemTimeId::new(raw));
     let payload = if action.op.carries_snapshot() {
         encode_payload(raw, &action.fields)
     } else {
@@ -201,7 +201,7 @@ mod tests {
     use serde_json::json;
 
     fn rid(time: i64, kind: IdKind) -> String {
-        TimeId::<{ crate::time::BEIJING_OFFSET_MS }>::new(time)
+        TimeId::<{ crate::time::SYSTEM_TZ_OFFSET_MS }>::new(time)
             .to_id(kind)
             .as_i64()
             .to_string()

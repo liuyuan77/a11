@@ -455,7 +455,7 @@ fn id_time_text(v: Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use a11::model::BeijingTimeId;
+    use a11::model::SystemTimeId;
 
     fn temp_db() -> (String, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!(
@@ -469,7 +469,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a11_identity.db");
         let path_s = path.to_string_lossy().to_string();
-        let mut ids = BeijingTimeId::new(1);
+        let mut ids = SystemTimeId::new(1);
         drop(a11::db::create_db_at(&path_s, &mut ids).unwrap());
         (path_s, dir)
     }

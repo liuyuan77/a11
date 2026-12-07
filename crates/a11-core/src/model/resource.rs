@@ -7,7 +7,6 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::{Id, IdKind, TimeId};
-use crate::time::Timezone;
 
 /// 资源统一标识：包装 TimeId，供 sync::RawChange 使用。
 ///
@@ -16,11 +15,11 @@ use crate::time::Timezone;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ResourceId {
-    pub time_id: TimeId<{ Timezone::BEIJING }>,
+    pub time_id: TimeId<{ crate::system::SYSTEM_TZ_OFFSET_MS }>,
 }
 
 impl ResourceId {
-    pub const fn new(time_id: TimeId<{ Timezone::BEIJING }>) -> Self {
+    pub const fn new(time_id: TimeId<{ crate::system::SYSTEM_TZ_OFFSET_MS }>) -> Self {
         Self { time_id }
     }
 
@@ -37,8 +36,8 @@ impl ResourceId {
     }
 }
 
-impl From<TimeId<{ Timezone::BEIJING }>> for ResourceId {
-    fn from(t: TimeId<{ Timezone::BEIJING }>) -> Self {
+impl From<TimeId<{ crate::system::SYSTEM_TZ_OFFSET_MS }>> for ResourceId {
+    fn from(t: TimeId<{ crate::system::SYSTEM_TZ_OFFSET_MS }>) -> Self {
         Self::new(t)
     }
 }
@@ -49,7 +48,7 @@ impl From<TimeId<{ Timezone::BEIJING }>> for ResourceId {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceKind {
     /// 主键（kind = ResourceKind）
-    pub id: Id<{ Timezone::BEIJING }>,
+    pub id: Id<{ crate::system::SYSTEM_TZ_OFFSET_MS }>,
     /// 类型名（如「通讯录」「请假流程」「文档」）
     pub name: String,
     /// 解码器标识（决定 payload 如何解释）
@@ -63,7 +62,7 @@ impl ResourceKind {
         decoder: impl Into<String>,
     ) -> Self {
         Self {
-            id: TimeId::<{ Timezone::BEIJING }>::new(time).to_id(IdKind::ResourceKind),
+            id: TimeId::<{ crate::system::SYSTEM_TZ_OFFSET_MS }>::new(time).to_id(IdKind::ResourceKind),
             name: name.into(),
             decoder: decoder.into(),
         }
@@ -77,19 +76,19 @@ impl ResourceKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Resource {
     /// 主键（kind = Resource）
-    pub id: Id<{ Timezone::BEIJING }>,
+    pub id: Id<{ crate::system::SYSTEM_TZ_OFFSET_MS }>,
     /// 资源类型定义的 id
-    pub kind_id: Id<{ Timezone::BEIJING }>,
+    pub kind_id: Id<{ crate::system::SYSTEM_TZ_OFFSET_MS }>,
     /// 归属（组或用户），缺省表示顶层
-    pub parent_id: Option<Id<{ Timezone::BEIJING }>>,
+    pub parent_id: Option<Id<{ crate::system::SYSTEM_TZ_OFFSET_MS }>>,
     /// 数据载荷（格式由 ResourceKind.decoder 决定）
     pub payload: Vec<u8>,
 }
 
 impl Resource {
     pub fn new(
-        id: Id<{ Timezone::BEIJING }>,
-        kind_id: Id<{ Timezone::BEIJING }>,
+        id: Id<{ crate::system::SYSTEM_TZ_OFFSET_MS }>,
+        kind_id: Id<{ crate::system::SYSTEM_TZ_OFFSET_MS }>,
         payload: Vec<u8>,
     ) -> Self {
         Self {
@@ -100,7 +99,7 @@ impl Resource {
         }
     }
 
-    pub fn owned_by(mut self, parent: Id<{ Timezone::BEIJING }>) -> Self {
+    pub fn owned_by(mut self, parent: Id<{ crate::system::SYSTEM_TZ_OFFSET_MS }>) -> Self {
         self.parent_id = Some(parent);
         self
     }
@@ -112,7 +111,7 @@ mod tests {
 
     #[test]
     fn test_resource_id_delete() {
-        let rid = ResourceId::new(TimeId::<{ Timezone::BEIJING }>::new(100));
+        let rid = ResourceId::new(TimeId::<{ crate::system::SYSTEM_TZ_OFFSET_MS }>::new(100));
         assert!(!rid.is_delete());
         assert_eq!(rid.abs(), 100);
         let del = ResourceId::new(rid.time_id.to_delete());

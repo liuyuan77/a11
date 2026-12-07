@@ -505,7 +505,7 @@ pub enum ServerMsg {
         to_owner: String,
         from_terminal: String,
         to_terminal: String,
-        /// 封存保留截止（复活窗口，0 = 未提交）
+        /// 封存保留截止（复活窗口），按系统时区格式化为 `YYYY-MM-DD HH:MM:SS`，空 = 未提交
         #[serde(default)]
         sealed_until: String,
         detail: String,
@@ -629,7 +629,7 @@ pub struct MigrationView {
     /// proposed / frozen / drained / sealed / snapshot / confirmed / committed
     /// / rejected / expired / cancelled / revived
     pub stage: String,
-    /// 封存保留截止（毫秒时间戳串；0/空 = 未提交）
+    /// 封存保留截止，按系统时区格式化（`YYYY-MM-DD HH:MM:SS`），空 = 未提交
     pub sealed_until: String,
     /// 我在这一单里的身份：pangu / from / to / other
     pub my_role: String,

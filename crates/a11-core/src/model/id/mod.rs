@@ -9,9 +9,9 @@ mod kind;
 mod time_id;
 
 pub use id::{
-    Id, BeijingId,
+    Id, SystemId,
     COMPRESS_BIT, DEPARTMENT_ROOT_ID, KIND_BITS, KIND_MASK, KIND_SHIFT,
     SIGN_BIT, TIME_BITS, TIME_MASK, is_department_root,
 };
 pub use kind::IdKind;
-pub use time_id::{TimeId, BeijingTimeId, BEIJING_OFFSET_MS};
+pub use time_id::{TimeId, SystemTimeId, SYSTEM_TZ_OFFSET_MS};

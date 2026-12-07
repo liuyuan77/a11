@@ -29,7 +29,7 @@ mod changes;
 mod merge3;
 mod raw_change;
 
-pub use block::{BeijingBlock, Block};
+pub use block::{SystemBlock, Block};
 pub use change_op::ChangeOp;
 pub use changes::Changes;
 pub use merge3::{merge3, MergeConflict, MergeResult};

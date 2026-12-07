@@ -25,14 +25,13 @@ use std::collections::{HashMap, HashSet};
 
 use crate::id::{Id, IdKind};
 use super::relation::{Relation, RelationKind};
-use crate::time::Timezone;
 
 // ============================================================
 // 北京时间别名
 // ============================================================
 
 /// 北京时间关系集合
-pub type BeijingRelationSet = RelationSet<{ Timezone::BEIJING }>;
+pub use crate::system::SystemRelationSet;
 
 // ============================================================
 // RelationSet
@@ -369,9 +368,8 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
 mod tests {
     use super::*;
     use crate::id::TimeId;
-    use crate::time::Timezone;
 
-    const U: i64 = Timezone::BEIJING;
+    const U: i64 = crate::system::SYSTEM_TZ_OFFSET_MS;
 
     fn user(t: i64) -> Id<U> {
         TimeId::<U>::new(t).to_id(IdKind::User)

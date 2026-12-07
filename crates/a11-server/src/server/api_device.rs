@@ -347,14 +347,14 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use a11::model::BeijingTimeId;
+    use a11::model::SystemTimeId;
 
     fn test_state(tag: &str) -> (AppState, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("a11_dev_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("a11_identity.db");
-        let mut ids = BeijingTimeId::new(0);
+        let mut ids = SystemTimeId::new(0);
         let conn = a11::db::create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
         let cfg = crate::config::SecurityConfig {
             tls: false,

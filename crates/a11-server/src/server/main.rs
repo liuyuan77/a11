@@ -68,7 +68,7 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-use a11::model::BeijingTimeId;
+use a11::model::SystemTimeId;
 
 use crate::db::open_db;
 use crate::manage::{ManageState, ShutdownAction};
@@ -177,7 +177,7 @@ async fn run() -> Result<()> {
     let manage_addr = format!("127.0.0.1:{manage_port}");
 
     // 时间 id 生成器：next_id 每次读时钟并保证单调，初始值 0 即可
-    let ids = BeijingTimeId::new(0);
+    let ids = SystemTimeId::new(0);
     // 只打开盘古建好的库：库不存在 / 结构不符直接报错退出，不自建、不迁移。
     let conn = open_db()?;
     // 日志结构化入库：v3.7 起 app_log 归位身份库，注册独立连接往盘古建好的

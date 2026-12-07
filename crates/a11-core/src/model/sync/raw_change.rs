@@ -87,9 +87,9 @@ impl RawChange {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time::{TimeId, BEIJING_OFFSET_MS};
+    use crate::time::{TimeId, SYSTEM_TZ_OFFSET_MS};
 
-    const U: i64 = BEIJING_OFFSET_MS;
+    const U: i64 = SYSTEM_TZ_OFFSET_MS;
 
     fn rid(v: i64) -> ResourceId {
         ResourceId::new(TimeId::<U>::new(v))

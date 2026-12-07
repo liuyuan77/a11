@@ -15,14 +15,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::Id;
-use crate::time::Timezone;
 
 // ============================================================
 // 北京时间别名
 // ============================================================
 
 /// 北京时间用户
-pub type BeijingUser = User<{ Timezone::BEIJING }>;
+pub use crate::system::SystemUser;
 
 // ============================================================
 // User
@@ -72,7 +71,7 @@ mod tests {
     use super::*;
     use crate::id::{IdKind, TimeId};
 
-    const U: i64 = Timezone::BEIJING;
+    const U: i64 = crate::system::SYSTEM_TZ_OFFSET_MS;
 
     fn make_user(time: i64, name: &str) -> User<U> {
         let id = TimeId::<U>::new(time).to_id(IdKind::User);
@@ -97,8 +96,8 @@ mod tests {
     #[test]
     fn test_beijing_alias() {
         let id = TimeId::<U>::new(1000).to_id(IdKind::User);
-        let a: BeijingUser =
-            BeijingUser::new(id, "张三".into(), "1".into(), "a@b.com".into());
+        let a: SystemUser =
+            SystemUser::new(id, "张三".into(), "1".into(), "a@b.com".into());
         let b: User<U> =
             User::new(id, "张三".into(), "1".into(), "a@b.com".into());
         assert_eq!(a, b);

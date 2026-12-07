@@ -36,7 +36,7 @@ use anyhow::{anyhow, Result};
 use rusqlite::{params, OptionalExtension};
 
 use a11::model::{block_id_from_wire, ServerMsg, WireBlock};
-use a11::util::{to_raw, to_wire};
+use a11::util::{datetime_text, to_raw, to_wire};
 
 use crate::flow_engine::{self, FlowSpec};
 use crate::state::{AppState, Session};
@@ -265,12 +265,15 @@ fn scope_of_resource(state: &AppState, resource_id: i64) -> Option<String> {
 fn reply(state: &AppState, mig: &MigrationRow, detail: &str) -> Vec<ServerMsg> {
     let _ = state;
     // 已提交的单子把「封存谁、封存在哪台、保留到什么时候」一并带回，前端可直显。
+    // 保留期按**系统时区**（北京时间）格式化后下发：库内是内部 i64 毫秒，
+    // 直接给前端会被当成 Unix 毫秒（显示成 1970 年），所以统一在服务端转成
+    // `YYYY-MM-DD HH:MM:SS`——时间口径只由 `a11::system` 一处决定。
     let detail = if mig.sealed_until != 0 {
         format!(
             "{detail}（封存：{} / 终端 {}，保留至 {}）",
             to_wire(mig.sealed_owner),
             to_wire(mig.sealed_terminal),
-            mig.sealed_until
+            datetime_text(mig.sealed_until)
         )
     } else {
         detail.to_string()
@@ -283,11 +286,7 @@ fn reply(state: &AppState, mig: &MigrationRow, detail: &str) -> Vec<ServerMsg> {
         to_owner: to_wire(mig.to_owner),
         from_terminal: to_wire(mig.from_terminal),
         to_terminal: to_wire(mig.to_terminal),
-        sealed_until: if mig.sealed_until == 0 {
-            String::new()
-        } else {
-            mig.sealed_until.to_string()
-        },
+        sealed_until: datetime_text(mig.sealed_until),
         detail: detail.to_string(),
     }]
 }
@@ -1384,12 +1383,12 @@ mod tests {
 
     /// 用瘦身 schema 建真库：移交是写操作，必须在带 main 库的真连接上跑。
     fn slim_state(tag: &str) -> (AppState, std::path::PathBuf) {
-        use a11::model::BeijingTimeId;
+        use a11::model::SystemTimeId;
         let dir = std::env::temp_dir().join(format!("a11_mig_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("a11_identity.db");
-        let mut ids = BeijingTimeId::new(0);
+        let mut ids = SystemTimeId::new(0);
         let conn = a11::db::create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
         let cfg = crate::config::SecurityConfig {
             tls: false,

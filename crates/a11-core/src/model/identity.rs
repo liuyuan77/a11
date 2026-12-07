@@ -15,7 +15,7 @@
 //! # IdCard 压缩
 //!
 //! 移植旧版 `readxlsx::id_card` 的 **62 位位布局**（压缩值与旧内核兼容），
-//! 天数换算改用本 crate 的 `BeijingDateTime`（基准同为 2000-03-01）。
+//! 天数换算改用本 crate 的 `SystemDateTime`（基准同为 2000-03-01）。
 //! 校验码不入库，解码时按 GB11643 重算；港澳台地址码按旧规则归一化。
 //!
 //! ```text
@@ -29,7 +29,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::time::{BeijingDateTime, Duration};
+use super::time::{SystemDateTime, Duration};
 
 // ============================================================
 // 位布局常量（与旧版 readxlsx::id_card 完全一致）
@@ -200,7 +200,7 @@ impl IdCard {
             return None;
         }
 
-        let days = BeijingDateTime::from_ymd(year, month, day)
+        let days = SystemDateTime::from_ymd(year, month, day)
             .as_duration()
             .as_days();
         let date_code = (days + DATE_BIAS) as u64;
@@ -231,7 +231,7 @@ impl IdCard {
         Self::decode_addr(&mut out, prov_high, prov_low, city, district);
 
         let days = date_code - DATE_BIAS;
-        let (year, month, day) = BeijingDateTime::from_duration(Duration::from_days(days)).ymd();
+        let (year, month, day) = SystemDateTime::from_duration(Duration::from_days(days)).ymd();
         let _ = put_dec(&mut out, 6, 4, year); // YYYY
         let _ = put_dec(&mut out, 10, 2, month); // MM
         let _ = put_dec(&mut out, 12, 2, day); // DD
@@ -371,7 +371,7 @@ mod tests {
 
         let date_code = (v >> SHIFT_DATE) & DATE_MASK;
         let days = date_code as i64 - DATE_BIAS;
-        let (y, m, d) = BeijingDateTime::from_duration(Duration::from_days(days)).ymd();
+        let (y, m, d) = SystemDateTime::from_duration(Duration::from_days(days)).ymd();
         assert_eq!((y, m, d), (1990, 3, 7));
     }
 

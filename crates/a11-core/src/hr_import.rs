@@ -17,7 +17,7 @@ pub const DATA_YEAR: i64 = 2026;
 
 /// Excel 序列号纪元：1900 系统的 1899-12-30（序列号 1 = 1900-01-01）。
 fn excel_epoch_i64() -> i64 {
-    crate::model::BeijingDateTime::from_ymd(1899, 12, 30)
+    crate::model::SystemDateTime::from_ymd(1899, 12, 30)
         .as_duration()
         .as_millis()
 }
@@ -76,7 +76,7 @@ pub fn normalize_date(raw: &str) -> Option<i64> {
 }
 
 fn ymd_ms(y: i64, mo: i64, d: i64) -> i64 {
-    crate::model::BeijingDateTime::from_ymd(y, mo, d)
+    crate::model::SystemDateTime::from_ymd(y, mo, d)
         .as_duration()
         .as_millis()
 }
@@ -98,7 +98,7 @@ mod tests {
     fn normalize_excel_serial() {
         // 37438 应落在 2002 年附近；只用非零 + 可还原验证，精确值由 const-time 保证
         let ms = normalize_date("37438").unwrap();
-        let (y, _, _) = crate::model::BeijingDateTime::from_duration(
+        let (y, _, _) = crate::model::SystemDateTime::from_duration(
             crate::model::Duration::from_millis(ms),
         )
         .ymd();
@@ -109,21 +109,21 @@ mod tests {
     fn normalize_dot_dates() {
         // YYYY.MM.DD
         let ms = normalize_date("2021.09.17").unwrap();
-        let (y, mo, d) = crate::model::BeijingDateTime::from_duration(
+        let (y, mo, d) = crate::model::SystemDateTime::from_duration(
             crate::model::Duration::from_millis(ms),
         )
         .ymd();
         assert_eq!((y, mo, d), (2021, 9, 17));
         // 年.月 → 补 1 日
         let ms = normalize_date("2010.05").unwrap();
-        let (y, mo, d) = crate::model::BeijingDateTime::from_duration(
+        let (y, mo, d) = crate::model::SystemDateTime::from_duration(
             crate::model::Duration::from_millis(ms),
         )
         .ymd();
         assert_eq!((y, mo, d), (2010, 5, 1));
         // 月.日 → 补数据年度
         let ms = normalize_date("1.31").unwrap();
-        let (y, mo, d) = crate::model::BeijingDateTime::from_duration(
+        let (y, mo, d) = crate::model::SystemDateTime::from_duration(
             crate::model::Duration::from_millis(ms),
         )
         .ymd();

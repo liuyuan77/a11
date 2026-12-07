@@ -6,6 +6,9 @@
 
 pub mod model;
 
+// 系统级常量（时区）= 全项目唯一权威，业务代码只用这里的 SYSTEM_TZ_* 与 System*
+pub mod system;
+
 pub mod db;
 pub mod transfer;
 pub mod terminal;

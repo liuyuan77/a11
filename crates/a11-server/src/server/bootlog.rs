@@ -27,7 +27,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use a11::model::{BeijingTimeId, IdKind, TimeId};
+use a11::model::{SystemTimeId, IdKind, TimeId};
 use rusqlite::{params, Connection};
 
 use crate::util::now;
@@ -37,7 +37,7 @@ static LOG: Mutex<()> = Mutex::new(());
 /// 结构化日志库连接（资源库文件，独立连接，注册后双写）。
 static LOG_DB: Mutex<Option<Connection>> = Mutex::new(None);
 /// 日志 id 的单调时间生成器：低 48 位取当前时间，同毫秒递增，避免主键冲突。
-static LOG_IDS: Mutex<TimeId<{ a11::model::Timezone::BEIJING }>> = Mutex::new(BeijingTimeId::new(0));
+static LOG_IDS: Mutex<TimeId<{ a11::system::SYSTEM_TZ_OFFSET_MS }>> = Mutex::new(SystemTimeId::new(0));
 
 /// 日志文件路径：exe 同目录 `server.log`；取不到 exe 路径时退回当前目录。
 fn log_path() -> PathBuf {
@@ -148,8 +148,8 @@ mod tests {
     fn log_id_encodes_kind_and_time() {
         let boot = next_log_id("boot");
         let audit = next_log_id("audit");
-        let pb = a11::model::BeijingId::from_raw(boot);
-        let pa = a11::model::BeijingId::from_raw(audit);
+        let pb = a11::model::SystemId::from_raw(boot);
+        let pa = a11::model::SystemId::from_raw(audit);
         assert_eq!(pb.kind(), Some(IdKind::LogBoot), "启动日志高 14 位 = LogBoot");
         assert_eq!(pa.kind(), Some(IdKind::LogAudit), "审计日志高 14 位 = LogAudit");
         assert!(pb.is_log_kind(), "两类都属于日志 kind");
@@ -166,8 +166,8 @@ mod tests {
         let b = next_log_id("boot");
         assert!(b > a, "单调生成器保证同毫秒也不撞主键");
         assert_eq!(
-            a11::model::BeijingId::from_raw(a).kind(),
-            a11::model::BeijingId::from_raw(b).kind()
+            a11::model::SystemId::from_raw(a).kind(),
+            a11::model::SystemId::from_raw(b).kind()
         );
     }
 

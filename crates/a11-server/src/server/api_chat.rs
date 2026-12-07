@@ -23,7 +23,7 @@ use anyhow::{anyhow, Result};
 use rusqlite::{params, OptionalExtension};
 
 use a11::model::{
-    BeijingTimeId, Block, Changes, IdKind, Message, RawChange, ResourceId,
+    SystemTimeId, Block, Changes, IdKind, Message, RawChange, ResourceId,
     ServerConversation as Conversation, ServerMsg, WireBlock,
 };
 
@@ -584,14 +584,14 @@ pub(crate) fn pull_blocks(
     let blocks: Vec<WireBlock> = if page.is_empty() {
         Vec::new()
     } else {
-        let start = BeijingTimeId::new(since_raw);
+        let start = SystemTimeId::new(since_raw);
         let end_raw = to_raw(&page.last().unwrap().id)?;
-        let end = BeijingTimeId::new(end_raw);
+        let end = SystemTimeId::new(end_raw);
         let changes = Changes::from_vec(
             page.iter()
                 .map(|m| {
                     let raw = to_raw(&m.id)?;
-                    let rid = ResourceId::new(BeijingTimeId::new(raw));
+                    let rid = ResourceId::new(SystemTimeId::new(raw));
                     let payload = serde_json::to_vec(m)?;
                     Ok(RawChange::alive(rid, payload))
                 })

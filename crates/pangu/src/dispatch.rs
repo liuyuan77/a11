@@ -21,7 +21,7 @@ use anyhow::{anyhow, Context, Result};
 use a11::rusqlite::types::ValueRef;
 use a11::rusqlite::{params, Connection, Params};
 
-use a11::model::{block_id_to_wire, payload_to_wire, BeijingTimeId, WireBlock, WireChange};
+use a11::model::{block_id_to_wire, payload_to_wire, SystemTimeId, WireBlock, WireChange};
 
 /// 一条可分发的人事记录（界面列表用）。
 #[derive(Debug, Clone, PartialEq)]
@@ -230,7 +230,7 @@ fn change_of(resource: i64, payload: &serde_json::Value) -> WireChange {
 }
 
 fn block_of(changes: Vec<WireChange>, now: i64) -> WireBlock {
-    let end = BeijingTimeId::new(now);
+    let end = SystemTimeId::new(now);
     WireBlock {
         // 最小区间：end 必须严格大于 id；`now-1` 与资产块同一约定。
         id: (now - 1).to_string(),

@@ -13,7 +13,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use rusqlite::Connection;
 
-use a11::model::{BeijingTimeId, IdKind, ServerMsg};
+use a11::model::{SystemTimeId, IdKind, ServerMsg};
 
 use crate::audit::AuditLog;
 use crate::config::SecurityConfig;
@@ -149,7 +149,7 @@ pub(crate) struct AppState {
     /// 线上 id 字符串 → token（在线用户索引）
     pub(crate) online: Arc<Mutex<HashMap<String, String>>>,
     /// 全局时间 id 生成器（单调，读时钟）
-    pub(crate) ids: Arc<Mutex<BeijingTimeId>>,
+    pub(crate) ids: Arc<Mutex<SystemTimeId>>,
     /// 安全配置（环境变量）
     pub(crate) config: SecurityConfig,
     /// 登录失败计数：key = "ip|工号"（另有 num: / ip: 全局键）
@@ -175,7 +175,7 @@ impl AppState {
     /// 组装全局状态：数据库连接 + 空会话表 + 时间 id 生成器 + 安全配置 + 审计。
     pub(crate) fn new(
         conn: Connection,
-        ids: BeijingTimeId,
+        ids: SystemTimeId,
         config: SecurityConfig,
         audit: Option<AuditLog>,
     ) -> Self {

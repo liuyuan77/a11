@@ -29,7 +29,7 @@ use anyhow::Context as _;
 use eframe::egui;
 use rfd::FileDialog;
 
-use a11::model::BeijingTimeId;
+use a11::model::SystemTimeId;
 use a11::roster::{parse_roster, write_users, ImportSkipped, RosterUser};
 
 mod db_preview;
@@ -167,7 +167,7 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         }
     }
 
-    let mut ids = BeijingTimeId::new(0);
+    let mut ids = SystemTimeId::new(0);
     let conn = a11::db::create_db_at(db_path, &mut ids).context("建库失败")?;
     println!("[pangu] 人事库 / IT 源库 / 身份副本就绪：{db_path}");
     // 本机设备补录写 IT 源库（完整字段），再随投影进入身份副本。
@@ -233,7 +233,7 @@ fn cli_init_slim(args: &[String]) -> anyhow::Result<()> {
     if args.len() > 1 {
         anyhow::bail!("未知参数：{}（--init-slim 只建空库结构，不带花名册）", args[1]);
     }
-    let mut ids = BeijingTimeId::new(0);
+    let mut ids = SystemTimeId::new(0);
     let conn = a11::db::create_db_at_slim(db_path, &mut ids)
         .with_context(|| format!("瘦身建库失败：{db_path}"))?;
     // 盘古工具**不保存终端信息**也是合法状态（用户 2026-12-07 定调）：这里只是
@@ -295,7 +295,7 @@ fn cli_transfer(args: &[String]) -> anyhow::Result<()> {
     let hr = hr.ok_or_else(|| anyhow::anyhow!("缺少 --hr <HR拥有者工号>"))?;
     let it = it.ok_or_else(|| anyhow::anyhow!("缺少 --it <IT管理员工号>"))?;
 
-    let mut ids = BeijingTimeId::new(0);
+    let mut ids = SystemTimeId::new(0);
     // 只打开既有库校验，不重建结构：create_db_at 会按 full schema 补表、破坏瘦身库。
     let conn = a11::db::open_db_at(&db_path)
         .with_context(|| format!("打开身份库失败：{db_path}"))?;
@@ -323,7 +323,7 @@ fn csv_field(s: &str) -> String {
 /// 列：姓名 / 号码（纯数字）/ 分组显示（4 位一组）。PANGU（0 号）是系统账号不列入。
 fn export_number_csv(conn: &a11::rusqlite::Connection, db_path: &str) -> anyhow::Result<String> {
     use a11::db::group_digits;
-    use a11::model::BeijingDateTime;
+    use a11::model::SystemDateTime;
     use std::fmt::Write as _;
 
     let mut stmt = conn.prepare(
@@ -335,7 +335,7 @@ fn export_number_csv(conn: &a11::rusqlite::Connection, db_path: &str) -> anyhow:
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
 
-    let now = BeijingDateTime::now();
+    let now = SystemDateTime::now();
     let stem = std::path::Path::new(db_path)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -647,7 +647,7 @@ impl PanguApp {
                 if std::path::Path::new(&db_path).exists() {
                     send(Progress::Log(format!("[警告] 目标库已存在，将被打开复用（不删除已有数据）：{db_path}")));
                 }
-                let mut ids = BeijingTimeId::new(0);
+                let mut ids = SystemTimeId::new(0);
                 let conn = a11::db::create_db_at(&db_path, &mut ids)
                     .context("建库失败")?;
                 send(Progress::Log("[建库] 完成：人事库 / IT 源库 / 身份副本就绪，创世账号 PANGU 已注入".to_string()));

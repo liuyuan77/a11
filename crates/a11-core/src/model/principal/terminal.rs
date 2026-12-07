@@ -6,10 +6,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::{Id, IdKind};
-use crate::time::{DateTime, Timezone};
+use crate::time::DateTime;
 
 /// 北京时间设备
-pub type BeijingTerminal = Terminal<{ Timezone::BEIJING }>;
+pub use crate::system::SystemTerminal;
 
 /// 设备（终端）实体
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -50,16 +50,16 @@ mod tests {
     use crate::id::TimeId;
 
     /// 测试辅助：用时间值构造设备 id
-    fn dev_id(time: i64) -> Id<{ Timezone::BEIJING }> {
-        TimeId::<{ Timezone::BEIJING }>::new(time).to_id(IdKind::Terminal)
+    fn dev_id(time: i64) -> Id<{ crate::system::SYSTEM_TZ_OFFSET_MS }> {
+        TimeId::<{ crate::system::SYSTEM_TZ_OFFSET_MS }>::new(time).to_id(IdKind::Terminal)
     }
 
     #[test]
     fn test_terminal_kind() {
-        let d = BeijingTerminal::new(
+        let d = SystemTerminal::new(
             dev_id(1000),
             "PC-01".into(),
-            TimeId::<{ Timezone::BEIJING }>::new(1).to_id(IdKind::User),
+            TimeId::<{ crate::system::SYSTEM_TZ_OFFSET_MS }>::new(1).to_id(IdKind::User),
         );
         assert!(d.is_terminal());
         assert_eq!(d.name, "PC-01");

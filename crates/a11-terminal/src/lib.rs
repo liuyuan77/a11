@@ -22,7 +22,7 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-use a11::model::{BeijingTimeId, ClientMsg, IdKind};
+use a11::model::{SystemTimeId, ClientMsg, IdKind};
 use a11::rusqlite::{params, Connection};
 use a11::terminal::terminal_kind_code_from_text;
 
@@ -320,7 +320,7 @@ impl LocalTerminal {
     ///   人工确认字段一律留空 / 0——机器采集的字段机器填，人工字段 IT 填；
     /// - `id` / `end` = 当前北京时间 time-id（非全量包 `"0"`，不触发归档）。
     pub fn asset_block(&self, terminal_id: i64, now: i64) -> a11::model::WireBlock {
-        use a11::model::{block_id_to_wire, payload_to_wire, BeijingTimeId, WireBlock, WireChange};
+        use a11::model::{block_id_to_wire, payload_to_wire, SystemTimeId, WireBlock, WireChange};
         let payload = serde_json::json!({
             "terminal_id": terminal_id,
             "cpu_model": self.cpu_model,
@@ -339,7 +339,7 @@ impl LocalTerminal {
             "usage_state": "",
             "purchase_date": 0,
         });
-        let end = BeijingTimeId::new(now);
+        let end = SystemTimeId::new(now);
         WireBlock {
             // 单条变更的最小区间：end 必须严格大于 id（into_domain 校验块区间）。
             id: (now - 1).to_string(),
@@ -427,7 +427,7 @@ fn push_audit(existing: &str, event: serde_json::Value) -> String {
 /// - 全新机器：新建 `confirmed` 记录。
 pub fn seed_local_terminal(
     conn: &Connection,
-    ids: &mut BeijingTimeId,
+    ids: &mut SystemTimeId,
     source: &str,
 ) -> Result<Option<String>> {
     seed_local_terminal_with(conn, ids, source, &collect())
@@ -436,7 +436,7 @@ pub fn seed_local_terminal(
 /// 可注入指纹的补录/刷新实现（`seed_local_terminal` 的包壳，便于单测）。
 pub fn seed_local_terminal_with(
     conn: &Connection,
-    ids: &mut BeijingTimeId,
+    ids: &mut SystemTimeId,
     source: &str,
     d: &LocalTerminal,
 ) -> Result<Option<String>> {
@@ -800,7 +800,7 @@ mod tests {
     #[test]
     fn seed_then_refresh_updates_check_fields_without_duplicate() {
         let c = test_conn();
-        let mut ids = BeijingTimeId::new(0);
+        let mut ids = SystemTimeId::new(0);
         let d = dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "0000000000000001");
         assert!(seed_local_terminal_with(&c, &mut ids, "test", &d)
             .unwrap()
@@ -829,7 +829,7 @@ mod tests {
     #[test]
     fn anchor_change_marks_review_and_keeps_old_anchor() {
         let c = test_conn();
-        let mut ids = BeijingTimeId::new(0);
+        let mut ids = SystemTimeId::new(0);
         let d = dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "0000000000000001");
         seed_local_terminal_with(&c, &mut ids, "test", &d).unwrap();
         let mut d2 = d.clone();
@@ -852,7 +852,7 @@ mod tests {
     #[test]
     fn changed_guid_same_machine_reuses_row() {
         let c = test_conn();
-        let mut ids = BeijingTimeId::new(0);
+        let mut ids = SystemTimeId::new(0);
         let d = dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "0000000000000001");
         seed_local_terminal_with(&c, &mut ids, "test", &d).unwrap();
         let d2 = dev("22222222-2222-2222-2222-222222222222", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "0000000000000001");
@@ -879,7 +879,7 @@ mod tests {
     #[test]
     fn different_machine_inserts_new_row() {
         let c = test_conn();
-        let mut ids = BeijingTimeId::new(0);
+        let mut ids = SystemTimeId::new(0);
         seed_local_terminal_with(&c, &mut ids, "test", &dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "0000000000000001")).unwrap();
         let msg = seed_local_terminal_with(&c, &mut ids, "test", &dev("33333333-3333-3333-3333-333333333333", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "0000000000000003"))
             .unwrap()
@@ -895,7 +895,7 @@ mod tests {
     #[test]
     fn time_columns_store_internal_i64() {
         let c = test_conn();
-        let mut ids = BeijingTimeId::new(0);
+        let mut ids = SystemTimeId::new(0);
         seed_local_terminal_with(&c, &mut ids, "test", &dev(
             "11111111-1111-1111-1111-111111111111",
             "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
@@ -926,7 +926,7 @@ mod tests {
     #[test]
     fn cpu_stored_as_i64_and_cpu_model_persisted() {
         let c = test_conn();
-        let mut ids = BeijingTimeId::new(0);
+        let mut ids = SystemTimeId::new(0);
         let mut d = dev(
             "11111111-1111-1111-1111-111111111111",
             "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
@@ -952,7 +952,7 @@ mod tests {
     #[test]
     fn guids_stored_as_blob_and_roundtrip_via_list() {
         let c = test_conn();
-        let mut ids = BeijingTimeId::new(0);
+        let mut ids = SystemTimeId::new(0);
         let d = dev(
             "0ea3ea04-b02a-4155-a749-0e34802eca66",
             "abcdef01-2222-3333-4444-555566667777",
@@ -979,7 +979,7 @@ mod tests {
     #[test]
     fn macs_and_disks_stored_in_separate_tables() {
         let c = test_conn();
-        let mut ids = BeijingTimeId::new(0);
+        let mut ids = SystemTimeId::new(0);
         let mut d = dev(
             "11111111-1111-1111-1111-111111111111",
             "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",

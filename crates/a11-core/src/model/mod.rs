@@ -24,23 +24,23 @@ pub mod entities;
 pub use primitives::{Marked, MarkedStr, Rgba8, SignalStatus};
 
 pub use id::{
-    BeijingId, BeijingTimeId, DEPARTMENT_ROOT_ID, Id, IdKind, TimeId, is_department_root,
+    SystemId, SystemTimeId, DEPARTMENT_ROOT_ID, Id, IdKind, TimeId, is_department_root,
 };
 
 pub use time::{
-    BeijingDateTime, BeijingTimeRange, DateTime, Duration, Period, TimeRange, Timezone,
+    SystemDateTime, SystemTimeRange, DateTime, Duration, Period, TimeRange, Timezone,
     UtcDateTime,
 };
 
 pub use principal::{
-    BeijingGroup, BeijingRelation, BeijingRelationSet, BeijingUser, Terminal, Group, Relation,
+    SystemGroup, SystemRelation, SystemRelationSet, SystemUser, Terminal, Group, Relation,
     RelationKind, RelationSet, User,
 };
 
 pub use resource::{Resource, ResourceId, ResourceKind};
 
 pub use sync::{
-    merge3, AdvanceError, BeijingBlock, Block, Changes, MergeConflict, MergeError, MergeResult,
+    merge3, AdvanceError, SystemBlock, Block, Changes, MergeConflict, MergeError, MergeResult,
     RawChange,
 };
 

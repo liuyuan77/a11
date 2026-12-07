@@ -392,7 +392,7 @@ mod tests {
 /// 不用裸 `0`（裸 0 的 kind 是 User/PANGU）。用户归属另写 department_members。
 fn ensure_dept_path(
     conn: &rusqlite::Connection,
-    ids: &mut crate::model::BeijingTimeId,
+    ids: &mut crate::model::SystemTimeId,
     path: &str,
 ) -> Result<Option<i64>> {
     use crate::model::{IdKind, DEPARTMENT_ROOT_ID};
@@ -431,11 +431,11 @@ fn ensure_dept_path(
 ///
 /// 部门路径不再写 users.dept，而是建 departments 层级 + department_members 成员关系。
 ///
-/// 用户 ID 由 `BeijingTimeId` 批量生成（首个校时、后续纯递增，严格单调）；
+/// 用户 ID 由 `SystemTimeId` 批量生成（首个校时、后续纯递增，严格单调）；
 /// 密码走 argon2 随机盐哈希，与 server 建号格式完全一致，导完即可登录。
 pub fn write_users(
     conn: &rusqlite::Connection,
-    ids: &mut crate::model::BeijingTimeId,
+    ids: &mut crate::model::SystemTimeId,
     users: &[RosterUser],
 ) -> Result<(usize, Vec<ImportSkipped>)> {
     use rusqlite::params;
@@ -534,7 +534,7 @@ mod dept_tests {
             warning: "".into(),
         };
         let users = vec![mk("张三", "13800000001"), mk("李四", "13800000002")];
-        let mut ids = crate::model::BeijingTimeId::new(0);
+        let mut ids = crate::model::SystemTimeId::new(0);
         let (created, skipped) = write_users(&conn, &mut ids, &users).unwrap();
         assert_eq!(created, 2);
         assert!(skipped.is_empty(), "{skipped:?}");

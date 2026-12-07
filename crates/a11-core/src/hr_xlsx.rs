@@ -16,7 +16,7 @@ use calamine::{open_workbook_from_rs, Data, Range, Reader, Xlsx};
 use rusqlite::{params, Connection};
 
 use crate::hr_import::{idcard_i64, normalize_date};
-use crate::model::{BeijingTimeId, IdKind};
+use crate::model::{SystemTimeId, IdKind};
 
 /// 导入统计（盘古打印用）。
 #[derive(Debug, Default, Clone)]
@@ -58,7 +58,7 @@ fn name_to_uid(conn: &Connection) -> Result<HashMap<String, i64>> {
 }
 
 /// 姓名找不到 user 时补建一个不可登录的 user（离职档案也需要 user_id 锚点）。
-fn ensure_user(conn: &Connection, ids: &mut BeijingTimeId, name: &str, map: &mut HashMap<String, i64>) -> Result<i64> {
+fn ensure_user(conn: &Connection, ids: &mut SystemTimeId, name: &str, map: &mut HashMap<String, i64>) -> Result<i64> {
     if let Some(&id) = map.get(name) {
         return Ok(id);
     }
@@ -82,7 +82,7 @@ fn dept_of(conn: &Connection, uid: i64) -> i64 {
 }
 
 /// 从花名册 xlsx 导入全部人事表。前置：write_users 已建 users/departments。
-pub fn import_hr(conn: &Connection, ids: &mut BeijingTimeId, bytes: &[u8]) -> Result<HrImportReport> {
+pub fn import_hr(conn: &Connection, ids: &mut SystemTimeId, bytes: &[u8]) -> Result<HrImportReport> {
     let mut wb: Xlsx<Cursor<Vec<u8>>> =
         open_workbook_from_rs(Cursor::new(bytes.to_vec())).context("打开花名册失败")?;
     let mut report = HrImportReport::default();
@@ -192,7 +192,7 @@ fn import_staff(
 fn import_retire(
     wb: &mut Xlsx<Cursor<Vec<u8>>>,
     conn: &Connection,
-    ids: &mut BeijingTimeId,
+    ids: &mut SystemTimeId,
     uid_map: &mut HashMap<String, i64>,
     report: &mut HrImportReport,
 ) -> Result<()> {
@@ -239,7 +239,7 @@ fn import_change(
         "INSERT INTO hr_change (id,user_id,change_type,major,tech_title,in_date,change_date,id_card,remark)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
     )?;
-    let mut ids_local = BeijingTimeId::new(crate::model::BeijingTimeId::new(0).as_i64());
+    let mut ids_local = SystemTimeId::new(crate::model::SystemTimeId::new(0).as_i64());
     // 识别两个表头行（col1 == 姓名），第一段=新增，第二段=减少
     let headers: Vec<usize> = (0..range.height())
         .filter(|&r| cell(&range, r, 1) == "姓名")
@@ -283,7 +283,7 @@ fn import_change(
 fn import_position(
     wb: &mut Xlsx<Cursor<Vec<u8>>>,
     conn: &Connection,
-    ids: &mut BeijingTimeId,
+    ids: &mut SystemTimeId,
     uid_map: &HashMap<String, i64>,
     report: &mut HrImportReport,
 ) -> Result<()> {
@@ -317,7 +317,7 @@ fn import_position(
 fn import_contract(
     wb: &mut Xlsx<Cursor<Vec<u8>>>,
     conn: &Connection,
-    ids: &mut BeijingTimeId,
+    ids: &mut SystemTimeId,
     uid_map: &mut HashMap<String, i64>,
     formal: bool,
     report: &mut HrImportReport,
@@ -385,7 +385,7 @@ fn import_contract(
 fn import_certificate(
     wb: &mut Xlsx<Cursor<Vec<u8>>>,
     conn: &Connection,
-    ids: &mut BeijingTimeId,
+    ids: &mut SystemTimeId,
     uid_map: &HashMap<String, i64>,
     report: &mut HrImportReport,
 ) -> Result<()> {

@@ -14,7 +14,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::{params, Connection, OpenFlags};
 
-use crate::model::{BeijingTimeId, DEPARTMENT_ROOT_ID};
+use crate::model::{SystemTimeId, DEPARTMENT_ROOT_ID};
 
 use crate::util::{hash_password, to_wire};
 
@@ -146,7 +146,7 @@ const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
 ///   花名册主表只留当年离职者，跨年整行从 hr_staff 移到 hr_leave。
 /// - `hr_contract` / `hr_position` / `hr_change` / `hr_certificate`：人事子表，id 为领域 Id
 ///   （kind = Contract/Position/Change/Certificate，0x000C～0x000F）。
-/// - 所有日期列均为内部 i64 毫秒（const-time 的 BeijingDateTime）；文本日期在导入时归一。
+/// - 所有日期列均为内部 i64 毫秒（const-time 的 SystemDateTime）；文本日期在导入时归一。
 /// - 性别、序号、离职名单、籍贯/户籍地、身份证原文均由派生视图现场生成，不落列。
 const HR_SCHEMA: &str = "
          CREATE TABLE IF NOT EXISTS users (
@@ -1040,7 +1040,7 @@ fn verify_identity(conn: &Connection, slim: bool) -> Result<()> {
 /// - 已存在库：打开复用（不删数据），仅补建缺失的表/索引；
 /// - 注入 PANGU 创世账号与兜底终端 Terminal:0（仅此路径有写身份数据能力）。
 /// `ids` 保留在签名里供调用方在返回的连接上继续分配领域 id（批量导入）。
-pub fn create_db_at(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connection> {
+pub fn create_db_at(db_path: &str, _ids: &mut SystemTimeId) -> Result<Connection> {
     init_db_at(db_path, &identity_schema(), INDEX_SCHEMA, "", false)
 }
 
@@ -1049,7 +1049,7 @@ pub fn create_db_at(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connectio
 /// 结构见 [`IDENTITY_SCHEMA_SLIM`] / [`RESOURCE_SCHEMA_SLIM`]。**须盘古重建库、
 /// 不做在线迁移**（定稿 4.3）——现行库仍走 [`create_db_at`]，两版并存、互不影响；
 /// 重建前须先停服并由用户确认（涉及生产库替换）。
-pub fn create_db_at_slim(db_path: &str, _ids: &mut BeijingTimeId) -> Result<Connection> {
+pub fn create_db_at_slim(db_path: &str, _ids: &mut SystemTimeId) -> Result<Connection> {
     init_db_at(
         db_path,
         &identity_schema_slim(),
@@ -1221,7 +1221,7 @@ pub fn project_sources(conn: &Connection) -> Result<()> {
 /// id 用领域 Id（高 14 位 kind=LogAudit，低 48 位时间毫秒），与服务端口径一致。
 fn write_pangu_audit(conn: &Connection, event: &str) -> Result<()> {
     use crate::model::IdKind;
-    let mut ids = BeijingTimeId::new(0);
+    let mut ids = SystemTimeId::new(0);
     let id = ids.next_id(IdKind::LogAudit).as_i64();
     let detail = format!("盘古建库工具：{event}");
     conn.execute(
@@ -1427,7 +1427,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join(DB_PATH);
-        let mut ids = crate::model::BeijingTimeId::new(0);
+        let mut ids = crate::model::SystemTimeId::new(0);
         let conn = create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
 
         let rows: Vec<(i64, String, String)> = conn
@@ -1456,7 +1456,7 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        let mut ids2 = crate::model::BeijingTimeId::new(0);
+        let mut ids2 = crate::model::SystemTimeId::new(0);
         let conn2 = create_db_at_slim(db_path.to_str().unwrap(), &mut ids2).unwrap();
         let stored: String = conn2
             .query_row("SELECT password FROM users WHERE id=?1", params![ASSET_ANON_ID], |r| r.get(0))
@@ -1473,7 +1473,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join(DB_PATH);
 
-        let mut ids = crate::model::BeijingTimeId::new(0);
+        let mut ids = crate::model::SystemTimeId::new(0);
         let conn = create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
 
         // terminals 瘦身 11 列；monitors 不在 main、在 res。
@@ -1755,7 +1755,7 @@ mod tests {
         let path_s = id_path.to_string_lossy().to_string();
 
         // 只有盘古能建库：身份库 5 表（无会话表）+ 会话库 4 表，PANGU 与兜底终端已注入。
-        let mut ids = BeijingTimeId::new(1);
+        let mut ids = SystemTimeId::new(1);
         {
             let conn = create_db_at(&path_s, &mut ids).unwrap();
             let pangu: i64 = conn
@@ -1852,7 +1852,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let id_path = dir.join("a11_identity.db");
         let path_s = id_path.to_string_lossy().to_string();
-        let mut ids = BeijingTimeId::new(0);
+        let mut ids = SystemTimeId::new(0);
         let conn = create_db_at_slim(&path_s, &mut ids).unwrap();
 
         // 人事源库写入一名员工 + 一个部门。
@@ -1957,7 +1957,7 @@ mod tests {
     fn find_login_by_number() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(&identity_schema()).unwrap();
-        let mut ids = BeijingTimeId::new(1);
+        let mut ids = SystemTimeId::new(1);
         let hash = hash_password("secret1").unwrap();
         let uid = ids.next_id(IdKind::User).as_i64();
         conn.execute(

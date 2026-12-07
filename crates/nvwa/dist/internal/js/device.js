@@ -263,8 +263,9 @@ async function renderMigrationSection(body) {
 
     if (it.sealed_until) {
       const s = document.createElement('div');
-      const t = Number(it.sealed_until);
-      s.textContent = '老拥有者封存保留至 ' + (t ? new Date(t).toLocaleString() : '—') +
+      // 服务端已按系统时区格式化（YYYY-MM-DD HH:MM:SS），直接显示；
+      // 早先这里用 Date 解析，把内部 i64 当 Unix 毫秒，会显示成 1970 年。
+      s.textContent = '老拥有者封存保留至 ' + (it.sealed_until || '—') +
         '（期内无可用终端可由服务器判定复活）';
       s.style.cssText = 'font-size:12px;opacity:.65;';
       row.appendChild(s);

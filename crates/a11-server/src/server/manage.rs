@@ -1087,13 +1087,13 @@ mod tests {
     /// 这条测试把「schema 常量」和「阅读页 SQL」钉在一起，改结构必须同步改阅读页。
     #[test]
     fn every_readable_spec_runs_on_pangu_schema() {
-        use a11::model::BeijingTimeId;
+        use a11::model::SystemTimeId;
 
         let dir = std::env::temp_dir().join(format!("a11_mgmt_spec_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("a11_identity.db");
-        let mut ids = BeijingTimeId::new(0);
+        let mut ids = SystemTimeId::new(0);
         let conn = a11::db::create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
 
         for name in READABLE_TABLE_NAMES {
