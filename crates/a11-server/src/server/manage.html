@@ -78,10 +78,13 @@
   .kv .v{word-break:break-all}
   .ok{color:var(--ok);font-weight:600}.bad{color:var(--danger);font-weight:600}
   .schema-row{display:grid;grid-template-columns:150px 1fr;gap:10px;padding:6px 0;border-bottom:1px dashed var(--line);font-size:12px}
-  .chip-list{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+  .chip-list{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;align-items:center}
   .chip{border:1px solid var(--line);background:#f7f9fc;border-radius:20px;padding:6px 12px;
         font-size:12px;cursor:pointer;color:#4b5364}
   .chip.active{background:var(--brand-soft);border-color:var(--brand);color:var(--brand);font-weight:600}
+  /* 权利链条分组：主体 → 授权 → 客体 → 过程 → 审计 */
+  .chip-grp{font-size:11px;color:var(--muted);margin:0 2px 0 10px;letter-spacing:.5px}
+  .chip-grp:first-child{margin-left:0}
   .tbl-wrap{max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:8px}
   table.idt{width:100%;border-collapse:collapse;font-size:12px}
   table.idt th,table.idt td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
@@ -193,11 +196,12 @@
       <div class="card">
         <h2><span class="dot"></span>结构核对（实行情况）</h2>
         <div id="id-schema"></div>
-        <div class="note">打勾表示表存在、必需列齐全且无废弃列；这与服务端开库校验用的是同一套清单。会话库 a11_message.db 放 groups/relations/messages/offline_queue；Resource 库只放运行日志 app_log（启动诊断 + 业务审计，按列展示）。身份库不放会话数据。</div>
+        <div class="note">打勾表示表存在、必需列齐全且无废弃列；这与服务端开库校验用的是同一套清单。会话库 a11_message.db 放 groups/relations/messages/msg_cursors；运行日志在身份库 main.app_log（启动诊断 + 业务审计）。身份库不放会话数据。</div>
       </div>
 
       <div class="card">
         <h2><span class="dot"></span>表内容</h2>
+        <div class="note" style="margin-bottom:10px">身份库只负责一件事：<b>把权利链条维护完整</b>——下方表按链条顺序分组：<b>主体</b>（谁）→ <b>授权</b>（机器给谁用、待确认设备）→ <b>客体</b>（资源本体，<code>resources.owner_id</code> 是归属唯一真源）→ <b>过程</b>（六步移交、流程持棒）→ <b>审计</b>。IT 资产台账（<code>res.terminals</code> 25 列 / 显示器 / 资产附表 / 块链）属于<b>另一份资源</b>，走资源同步下发给客户端，管理口不读 res 库。</div>
         <div class="chip-list" id="id-tables"></div>
         <div class="btn-row" style="margin-bottom:10px">
           <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px">
@@ -412,9 +416,19 @@ async function loadIdentityOverview() {
 
     const tabs = v.tables || [];
     if (tabs.length && !tabs.some(t => t.name === idCurrentTable)) idCurrentTable = tabs[0].name;
-    $('id-tables').innerHTML = tabs.map(t =>
-      '<button class="chip' + (t.name === idCurrentTable ? ' active' : '') + '" data-t="' + escHtml(t.name) + '">' + escHtml(t.name) + '</button>'
-    ).join('');
+    // 身份库只维护一条权利链条：主体 → 授权 → 客体 → 过程 → 审计，分组显式标出。
+    let lastGroup = '';
+    const chipHtml = tabs.map(t => {
+      let head = '';
+      if (t.group && t.group !== lastGroup) {
+        head = '<span class="chip-grp">' + escHtml(t.group) + '</span>';
+        lastGroup = t.group;
+      }
+      return head + '<button class="chip' + (t.name === idCurrentTable ? ' active' : '') +
+        '" data-t="' + escHtml(t.name) + '" title="' + escHtml(t.label || '') + '">' +
+        escHtml(t.name) + '</button>';
+    }).join('');
+    $('id-tables').innerHTML = chipHtml;
     $('id-tables').querySelectorAll('.chip').forEach(b => {
       b.onclick = () => {
         idCurrentTable = b.dataset.t;

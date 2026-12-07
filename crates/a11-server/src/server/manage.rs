@@ -410,9 +410,22 @@ struct IdentityTable {
     guid_cols: &'static [usize],
 }
 
-/// 阅读页「表内容」可点开的表 = 身份库表 + 运行日志（同为 main.app_log，v3.7 归位）。
-/// 会话表 groups/relations/messages 已迁至独立会话库 a11_message.db，不在身份阅读页；
-/// 显示器（monitors）与完整资产列随 2026-12-06 三库拆分迁到 IT 库 res，不在此清单。
+/// 阅读页「表内容」可点开的表 = **身份库维护的那条权利链条**（用户 2026-12-07 定调）。
+///
+/// 身份库的职责只有一件：**把权利链条维护完整**——谁（主体）经什么授权（关系）
+/// 拥有哪些资源（客体），以及权利怎么转移（过程）。所以阅读页按链条顺序列出，
+/// 不按存储顺序列：
+///
+/// - 主体：`users` / `departments` / `department_members` / `terminals`
+///   （+ 指纹附表 `terminal_macs` / `terminal_disks`）；
+/// - 授权：`device_users`（机器给谁用）、`terminal_requests`（入台账前的暂存）；
+/// - 客体：`resource_types`（类型模板）、`resources`（`owner_id` 是归属唯一真源）；
+/// - 过程：`resource_migrations`（六步移交）、`flows` / `flow_steps`（棒在谁手上）；
+/// - 审计：`app_log`。
+///
+/// **不在此清单**：`res` 库的 IT 资产台账（`res.terminals` 25 列 / `res.monitors` /
+/// `res.it_assets` / 块链）——那是**另一份资源**，走资源同步下发给客户端，
+/// 管理口不读 res 库；会话表在 `a11_message.db`，同理不属身份库。
 const READABLE_TABLE_NAMES: &[&str] = &[
     "users",
     "departments",
@@ -420,8 +433,28 @@ const READABLE_TABLE_NAMES: &[&str] = &[
     "terminals",
     "terminal_macs",
     "terminal_disks",
+    "device_users",
+    "terminal_requests",
+    "resource_types",
+    "resources",
+    "resource_migrations",
+    "flows",
+    "flow_steps",
     "app_log",
 ];
+
+/// 阅读页 chip 的分组：把「主体 → 授权 → 客体 → 过程 → 审计」显式标出来，
+/// 让人一眼看出每张表在权利链条上的位置，而不是一堆平铺的表名。
+fn table_group(name: &str) -> &'static str {
+    match name {
+        "users" | "departments" | "department_members" | "terminals" | "terminal_macs"
+        | "terminal_disks" => "主体",
+        "device_users" | "terminal_requests" => "授权",
+        "resource_types" | "resources" => "客体",
+        "resource_migrations" | "flows" | "flow_steps" => "过程",
+        _ => "审计",
+    }
+}
 
 fn identity_table_spec(name: &str) -> Option<IdentityTable> {
     Some(match name {
@@ -502,6 +535,151 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             mac_cols: &[],
             guid_cols: &[],
         },
+        // ── 授权（关系）──────────────────────────────────────────────────────
+        // 设备使用授权：机器给谁用。写权唯一属设备拥有人，故本表只表达「可读」。
+        "device_users" => IdentityTable {
+            label: "设备使用授权：本机开放给谁登录（只读；写权唯一属设备拥有人，不随授权转移）",
+            headers: &["终端 id", "被授权人", "授权人", "授权时间", "状态"],
+            sql: "SELECT terminal_id, user_id, granted_by, granted_at, \
+                  CASE state WHEN 0 THEN '有效' WHEN 2 THEN '撤销' ELSE CAST(state AS TEXT) END \
+                  FROM device_users ORDER BY terminal_id, user_id",
+            decode_card_col: None,
+            time_cols: &[3],
+            id_time_cols: &[],
+            wire_cols: &[0, 1, 2],
+            cpu_cols: &[],
+            mac_cols: &[],
+            guid_cols: &[],
+        },
+        // 待确认设备：权利链条的起点——机器已采集、尚未入台账（IT 不确认，设备不入库）。
+        "terminal_requests" => IdentityTable {
+            label: "待确认设备：采集已上报、IT 尚未确认入库（确认时才搬进 terminals 并定归属）",
+            headers: &[
+                "预分配 id", "machine_guid", "提交人", "归属 owner", "状态", "首次上报",
+                "最近出现", "确认人", "确认时间",
+            ],
+            sql: "SELECT id, machine_guid, submitter, owner_id, \
+                  CASE state WHEN 0 THEN '待确认' WHEN 1 THEN '已入库' WHEN 2 THEN '已否决' \
+                             ELSE CAST(state AS TEXT) END, \
+                  created_at, last_seen, decided_by, decided_at \
+                  FROM terminal_requests ORDER BY created_at DESC",
+            decode_card_col: None,
+            time_cols: &[5, 6, 8],
+            id_time_cols: &[],
+            wire_cols: &[0, 2, 3, 7],
+            cpu_cols: &[],
+            mac_cols: &[],
+            guid_cols: &[1],
+        },
+        // ── 客体（资源本体）──────────────────────────────────────────────────
+        "resource_types" => IdentityTable {
+            label: "资源/流程类型（模板；storage_mode 决定增量还是全量传输，流程一律全量）",
+            headers: &["类型 id", "代号", "名称", "存储方式"],
+            sql: "SELECT id, code, name, \
+                  CASE storage_mode WHEN 1 THEN '增量（过程物）' WHEN 2 THEN '全量（结果物）' \
+                                    ELSE CAST(storage_mode AS TEXT) END \
+                  FROM resource_types ORDER BY id",
+            decode_card_col: None,
+            time_cols: &[],
+            id_time_cols: &[],
+            wire_cols: &[0],
+            cpu_cols: &[],
+            mac_cols: &[],
+            guid_cols: &[],
+        },
+        // 资源本体：owner_id 是归属唯一真源，terminal_id 是当前修改终端（0=取 owner 名下首个）。
+        // 块只是搬运工、没有权限概念，所以归属只能看这张表。
+        "resources" => IdentityTable {
+            label: "资源本体：owner_id 是归属唯一真源（块只是搬运工、无权限概念）；terminal_id 是当前修改终端",
+            headers: &[
+                "资源 id", "名称", "类型", "拥有者 id", "拥有者", "拥有者种类", "修改终端",
+                "上级", "ref", "状态", "创建时间",
+            ],
+            sql: "SELECT r.id, r.name, COALESCE(t.name, ''), r.owner_id, COALESCE(u.name, ''), \
+                  CASE (r.owner_id >> 48) & 0x3FFF \
+                    WHEN 0 THEN '用户' WHEN 16 THEN '服务器' WHEN 18 THEN '群' \
+                    WHEN 2 THEN '资源' ELSE '其它' END, \
+                  r.terminal_id, r.parent_id, r.ref_id, \
+                  CASE r.state WHEN 1 THEN '活跃' WHEN 2 THEN '办结' WHEN 3 THEN '归档' \
+                               ELSE CAST(r.state AS TEXT) END, \
+                  r.created_at \
+                  FROM resources r \
+                  LEFT JOIN resource_types t ON t.id = r.kind_id \
+                  LEFT JOIN users u ON u.id = r.owner_id \
+                  ORDER BY r.id",
+            decode_card_col: None,
+            time_cols: &[10],
+            id_time_cols: &[],
+            wire_cols: &[0, 3, 6, 7, 8],
+            cpu_cols: &[],
+            mac_cols: &[],
+            guid_cols: &[],
+        },
+        // ── 过程（权利怎么转移）──────────────────────────────────────────────
+        // 移交单：六步协议的状态机。id 与 flows.id 同值，棒由 flows.holder_id 承载
+        // （老终端 → 服务器 → 新终端），本表只记阶段与载荷。
+        "resource_migrations" => IdentityTable {
+            label: "资源移交单：六步协议状态机（提出→受理冻结→排空→封存→快照→收全确认→提交改归属）",
+            headers: &[
+                "移交单 id", "资源", "原拥有者", "新拥有者", "原终端", "新终端", "阶段",
+                "最后一包", "快照包", "提出", "受理", "封存", "提交", "封存保留至", "复活次数", "备注",
+            ],
+            sql: "SELECT id, resource_id, from_owner, to_owner, from_terminal, to_terminal, \
+                  CASE stage WHEN 0 THEN '待接收' WHEN 1 THEN '冻结' WHEN 2 THEN '排空' \
+                             WHEN 3 THEN '封存' WHEN 4 THEN '快照' WHEN 5 THEN '确认' \
+                             WHEN 6 THEN '提交完成' WHEN 7 THEN '被拒收' WHEN 8 THEN '超时未受理' \
+                             WHEN 9 THEN '取消' WHEN 10 THEN '复活' ELSE CAST(stage AS TEXT) END, \
+                  last_delta_end, snapshot_end, proposed_at, accepted_at, sealed_at, committed_at, \
+                  sealed_until, revive_count, note \
+                  FROM resource_migrations ORDER BY id DESC",
+            decode_card_col: None,
+            time_cols: &[9, 10, 11, 12, 13],
+            id_time_cols: &[],
+            wire_cols: &[0, 1, 2, 3, 4, 5],
+            cpu_cols: &[],
+            mac_cols: &[],
+            guid_cols: &[],
+        },
+        // 流程：holder_id 是当前唯一写权持有者（move 语义，过手即失去权利）。
+        "flows" => IdentityTable {
+            label: "流程实例：holder_id = 当前唯一写权持有者（move 语义，过手即失去权利）；holder 可以是人、服务器或群",
+            headers: &[
+                "流程 id", "类型", "发起者", "发起者种类", "当前持有者", "持有者种类",
+                "关联资源", "聚合键", "状态", "步号", "结局", "创建时间", "办结时间",
+            ],
+            sql: "SELECT f.id, COALESCE(t.name, ''), f.initiator_id, \
+                  CASE (f.initiator_id >> 48) & 0x3FFF \
+                    WHEN 0 THEN '用户' WHEN 16 THEN '服务器' WHEN 18 THEN '群' ELSE '其它' END, \
+                  f.holder_id, \
+                  CASE (f.holder_id >> 48) & 0x3FFF \
+                    WHEN 0 THEN '用户' WHEN 16 THEN '服务器' WHEN 18 THEN '群' ELSE '其它' END, \
+                  f.resource_id, f.correlation_id, \
+                  CASE f.state WHEN 1 THEN '流转中' WHEN 2 THEN '办结' WHEN 3 THEN '打回' \
+                               WHEN 4 THEN '抛弃' WHEN 5 THEN '全盘否定' ELSE CAST(f.state AS TEXT) END, \
+                  f.seq, f.outcome, f.created_at, f.closed_at \
+                  FROM flows f LEFT JOIN resource_types t ON t.id = f.type_id \
+                  ORDER BY f.id DESC",
+            decode_card_col: None,
+            time_cols: &[11, 12],
+            id_time_cols: &[],
+            wire_cols: &[0, 2, 4, 6, 7],
+            cpu_cols: &[],
+            mac_cols: &[],
+            guid_cols: &[],
+        },
+        "flow_steps" => IdentityTable {
+            label: "流程时间轴：每一步谁把棒交给谁、做了什么（只追加，不删行）",
+            headers: &["#", "流程 id", "步号", "由", "交给", "动作", "备注", "时间"],
+            sql: "SELECT id, flow_id, seq, from_holder, to_holder, action, note, at \
+                  FROM flow_steps ORDER BY flow_id, seq",
+            decode_card_col: None,
+            time_cols: &[7],
+            id_time_cols: &[],
+            wire_cols: &[1, 3, 4],
+            cpu_cols: &[],
+            mac_cols: &[],
+            guid_cols: &[],
+        },
         // 运行日志 v3.7 归位身份库 main.app_log：id 自带时间（低 48 位）与类型（高 14 位 kind），无 ts 列。
         // 时间已编码进 id 低 48 位、类型在高 14 位（kind）：一列 id 直接还原成可读时间，
         // 不再单列展示裸 id + 还原时间（那就成了重复的两列）。类型列由高位 kind 现算。
@@ -546,6 +724,34 @@ const EXPECTED_IDENTITY_SCHEMA: &[(&str, &[&str])] = &[
     (
         "terminal_disks",
         &["id", "terminal_id", "serial", "capacity", "disk_type"],
+    ),
+    // 授权（关系）：机器给谁用 + 入台账前的暂存
+    (
+        "device_users",
+        &["terminal_id", "user_id", "granted_by", "granted_at", "state"],
+    ),
+    (
+        "terminal_requests",
+        &["id", "machine_guid", "submitter", "owner_id", "state", "decided_by"],
+    ),
+    // 客体（资源本体）：owner_id 是归属唯一真源
+    ("resource_types", &["id", "code", "name", "storage_mode"]),
+    (
+        "resources",
+        &["id", "name", "kind_id", "parent_id", "ref_id", "owner_id", "terminal_id", "state"],
+    ),
+    // 过程（权利怎么转移）
+    (
+        "resource_migrations",
+        &["id", "resource_id", "from_owner", "to_owner", "stage", "sealed_until"],
+    ),
+    (
+        "flows",
+        &["id", "type_id", "initiator_id", "holder_id", "resource_id", "state"],
+    ),
+    (
+        "flow_steps",
+        &["id", "flow_id", "seq", "from_holder", "to_holder", "action", "at"],
     ),
 ];
 
@@ -641,7 +847,7 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
         .iter()
         .map(|name| {
             let spec = identity_table_spec(name).unwrap();
-            json!({ "name": name, "label": spec.label })
+            json!({ "name": name, "label": spec.label, "group": table_group(name) })
         })
         .collect();
 
