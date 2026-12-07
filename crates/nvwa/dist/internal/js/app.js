@@ -4,6 +4,28 @@
    增加对应 case，并把渲染交给该模块自己的函数。
    ============================================================ */
 
+/* 权限分工（用户 2026-12-07 定调）：**服务器只判设备，人由客户端判**。
+ *
+ * 服务器那一环只验「这台设备可不可读这个 scope」（ready.device.scopes），
+ * 客户端再按登录用户自己的权限（ready.read_scopes）过滤——两者取交集，
+ * 就是「这个人在这台机器上能看到/推送什么」。无设备身份（盘古/匿名通道）
+ * 时服务器不设限，只看本人权限。
+ */
+function scopeAllowed(scope) {
+  const mine = S.readScopes || [];
+  if (mine.indexOf(scope) < 0) return false;
+  if (!S.device) return true;
+  const dev = S.device.scopes || [];
+  return dev.indexOf(scope) >= 0;
+}
+
+/** 客户端这一环的写判定：只有设备拥有人可写；被授权使用与未确认设备都不写。
+ *  服务器已按分工不再替人拦（只判设备），所以这条必须由客户端守住。 */
+function canWrite() {
+  if (!S.device) return true;
+  return S.device.role === 'owner';
+}
+
 function handleEvent(e) {
   switch (e.evt) {
     case 'ready':
@@ -13,6 +35,7 @@ function handleEvent(e) {
       S.departments = e.departments || [];
       S.convs = e.conversations;
       S.device = e.device || null;
+      S.readScopes = e.read_scopes || [];
       hideBoot();
       $('auth').style.display = 'none';
       enterWorkbench();

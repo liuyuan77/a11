@@ -13,6 +13,8 @@ async function syncContent() {
   const tauri = window.__TAURI__.core;
 
   for (const scope of ['hr', 'it']) {
+    // 客户端这一环：按登录用户权限 ∩ 设备权限决定拉什么（服务器只判设备）。
+    if (typeof scopeAllowed === 'function' && !scopeAllowed(scope)) continue;
     try {
       const cur = await tauri.invoke('content_cursor', { scope });
       const resp = await invokeEvents(

@@ -63,6 +63,12 @@ const HrPanel = {
   },
 
   async save() {
+    // 客户端写判定（服务器只判设备，人的写权在这里守）：非拥有人不推数据。
+    if (typeof canWrite === 'function' && !canWrite()) {
+      toast('这台设备上你没有写权（拥有人授权使用），改动只留在本机', 'err');
+      this.log('保存被拦：当前登录人在这台设备上不可写');
+      return;
+    }
     const btn = $('hr-save');
     if (btn) btn.disabled = true;
     try {

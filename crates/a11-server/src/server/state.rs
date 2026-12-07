@@ -119,12 +119,11 @@ impl Session {
     /// 说明：无设备上下文（1 号 asset 匿名通道）不在此拦——它本来只能走
     /// `submit_flow`，资源写仍由 `check_write_auth`（要求设备归属）兜住。
     pub(crate) fn require_writable(&self) -> Result<()> {
+        // 权限分工（用户 2026-12-07 定调）：**服务器只判设备，人由客户端判**。
+        // 未确认（pending）设备还没入台账，属于设备边界，服务器必须拦；
+        // 被授权使用（granted）是「人的权限」问题——客户端按登录用户权限在
+        // 推送前自检，服务器不再替人拦成只读。
         if let Some(d) = self.device.lock().unwrap().as_ref() {
-            if d.role == DeviceRole::Granted {
-                return Err(anyhow!(
-                    "你在这台设备上只有读取权（拥有人授权使用，交集权限不含写权）"
-                ));
-            }
             if d.role == DeviceRole::Pending {
                 return Err(anyhow!(
                     "这台设备尚未经 IT 确认入库，只能提交设备确认与查看，不能修改业务数据"

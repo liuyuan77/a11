@@ -120,6 +120,10 @@ pub(crate) fn login(
     let device_info = device
         .as_ref()
         .map(|d| crate::api_device::device_info(state, d));
+    // 权限分工（用户 2026-12-07 定调）：服务器只判设备，人的读写范围交给客户端。
+    // 这里把**登录人自己**的可读 scope 如实交给客户端，由它与 `device.scopes`
+    // 求交集后决定拉取、展示与推送；服务器不据此拒人。
+    let read_scopes = crate::api_device::readable_scopes(state, id_raw).unwrap_or_default();
 
     let users = users_snapshot(state)?;
     let conversations = conversations_snapshot(state, &id)?;
@@ -136,6 +140,7 @@ pub(crate) fn login(
         departments,
         conversations,
         device: device_info,
+        read_scopes,
     });
 
     // 未读补发：按**游标差集**取（不再有离线队列）。

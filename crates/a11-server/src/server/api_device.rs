@@ -142,6 +142,12 @@ pub(crate) fn device_info(state: &AppState, ctx: &DeviceCtx) -> DeviceInfo {
         owner_name,
         role: ctx.role.as_str().to_string(),
         read_only: ctx.role != DeviceRole::Owner,
+        // 设备维度可读范围：未确认设备什么都没（只能提交确认）。
+        scopes: if ctx.role == DeviceRole::Pending || unknown_owner {
+            Vec::new()
+        } else {
+            readable_scopes(state, ctx.owner).unwrap_or_default()
+        },
     }
 }
 
@@ -159,17 +165,39 @@ fn scope_readable(state: &AppState, scope: &str, principal: i64) -> Result<bool>
     }
 }
 
-/// 交集读：设备权限 ∩ 本人权限。
-///
-/// 拥有人与未确认设备退化为本人权限；被授权人要求「本人可读 且 拥有人可读」。
-pub(crate) fn can_read_scope(state: &AppState, session: &Session, scope: &str) -> Result<bool> {
-    let me = to_raw(&session.current_uid()?)?;
-    if !scope_readable(state, scope, me)? {
-        return Ok(false);
+/// 某个主体可读的 scope 清单（服务器只负责如实列出，判不判由调用方决定）。
+pub(crate) fn readable_scopes(state: &AppState, principal: i64) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for scope in [
+        crate::api_resource::SCOPE_HR,
+        crate::api_resource::SCOPE_IT,
+        crate::api_resource::SCOPE_IDENTITY,
+    ] {
+        if scope_readable(state, scope, principal)? {
+            out.push(scope.to_string());
+        }
     }
+    Ok(out)
+}
+
+/// 权限分工（用户 2026-12-07 定调）：**服务器只判设备**，人由客户端判。
+///
+/// 服务器这一环只看「这台设备可不可读这个 scope」——即设备拥有人是否可读；
+/// 登录用户自己的读写范围（以及与设备范围的交集）由客户端按登录用户权限算。
+/// 服务器不替人做业务判断，但设备边界必须守：给了谁机器，就等于给了那台机器
+/// 所能承载的数据。
+pub(crate) fn can_read_scope(state: &AppState, session: &Session, scope: &str) -> Result<bool> {
+    // 权限分工（用户 2026-12-07 定调）：**服务器只判设备**，人由客户端判。
+    // 服务器这一环只看「这台设备可不可读这个 scope」——即设备拥有人是否可读；
+    // 登录用户自己的读写范围（以及与设备范围的交集）由客户端按登录用户权限算。
+    // 服务器不替人做业务判断，但设备边界必须守：给了谁机器，就等于给了那台机器
+    // 所能承载的数据。
     match session.current_device() {
-        Some(d) if d.role == DeviceRole::Granted => scope_readable(state, scope, d.owner),
-        _ => Ok(true),
+        // 未确认设备只能提交确认，不参与读写。
+        Some(d) if d.role == DeviceRole::Pending => Ok(false),
+        Some(d) => scope_readable(state, scope, d.owner),
+        // 无设备身份 = 盘古/服务器本机通道（库就在这台机器上），不设限。
+        None => Ok(true),
     }
 }
 
@@ -439,13 +467,18 @@ mod tests {
         let e = resolve_device(&st, 200, guid).unwrap_err();
         assert!(e.to_string().contains("未授权"), "{e}");
 
-        // 授权后：可登录，但只读
+        // 授权后：可登录；服务器不再替人拦写（权限分工：写由客户端按登录人判）
         grant_device_user(&st, &s100, "200").unwrap();
         let g = resolve_device(&st, 200, guid).unwrap().expect("应有设备");
         assert_eq!(g.role, DeviceRole::Granted);
         let s200 = session_of(&st, "200");
         s200.bind_device(g);
-        assert!(s200.require_writable().is_err());
+        assert!(
+            s200.require_writable().is_ok(),
+            "服务器只判设备；被授权人的写权由客户端判"
+        );
+        // 设备维度仍如实标只读，客户端据此提示与自检。
+        assert!(crate::api_device::device_info(&st, &s200.current_device().unwrap()).read_only);
 
         // 占位号与盘古不参与授权
         assert!(grant_device_user(&st, &s100, "1").is_err());
@@ -476,9 +509,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 权限分工（2026-12-07）：**服务器只判设备**——只看「设备拥有人可不可读」，
+    /// 登录人自己的范围由客户端与设备范围求交集，服务器不据此放行或拒绝。
     #[test]
-    fn intersect_read_needs_both_sides() {
-        let (st, dir) = test_state("intersect");
+    fn server_gates_device_only_user_side_goes_to_client() {
+        let (st, dir) = test_state("device_gate");
         add_user(&st, 100, "张三");
         add_user(&st, 200, "IT");
         let guid = "11111111-2222-3333-4444-555555555555";
@@ -490,10 +525,10 @@ mod tests {
         let s100 = session_of(&st, "100");
         s100.bind_device(g);
 
-        // 双方都不是 IT 资源读者：交集为空
+        // ① 双方都不是读者：设备维度不可读 → 服务器拒
         assert!(!can_read_scope(&st, &s100, crate::api_resource::SCOPE_IT).unwrap());
 
-        // 只有「本人」可读：设备拥有人不可读 → 交集仍为空
+        // ② 只有「登录人本人」可读、设备拥有人不可读 → 服务器仍拒（守设备边界）
         {
             let db = st.db.lock().unwrap();
             db.execute(
@@ -505,9 +540,14 @@ mod tests {
         }
         assert!(!can_read_scope(&st, &s100, crate::api_resource::SCOPE_IT).unwrap());
 
-        // 双方都可读：交集成立
+        // ③ 只有「设备拥有人」可读、登录人不可读 → 服务器放行（人的过滤在客户端）
         {
             let db = st.db.lock().unwrap();
+            db.execute(
+                "DELETE FROM res.block_readers WHERE scope='it' AND principal_id=100",
+                [],
+            )
+            .unwrap();
             db.execute(
                 "INSERT INTO res.block_readers (scope,resource_id,principal_id,role) \
                  VALUES ('it',0,200,2)",
@@ -515,7 +555,30 @@ mod tests {
             )
             .unwrap();
         }
+        assert!(
+            can_read_scope(&st, &s100, crate::api_resource::SCOPE_IT).unwrap(),
+            "服务器只判设备：拥有人可读即放行"
+        );
+        // 客户端据此算交集：本人清单里没有 it → 这个人看不到。
+        let mine = readable_scopes(&st, 100).unwrap();
+        let dev = readable_scopes(&st, 200).unwrap();
+        assert!(!mine.contains(&crate::api_resource::SCOPE_IT.to_string()));
+        assert!(dev.contains(&crate::api_resource::SCOPE_IT.to_string()));
+
+        // ④ 双方都可读：设备放行 + 客户端交集也成立
+        {
+            let db = st.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO res.block_readers (scope,resource_id,principal_id,role) \
+                 VALUES ('it',0,100,2)",
+                [],
+            )
+            .unwrap();
+        }
         assert!(can_read_scope(&st, &s100, crate::api_resource::SCOPE_IT).unwrap());
+        assert!(readable_scopes(&st, 100)
+            .unwrap()
+            .contains(&crate::api_resource::SCOPE_IT.to_string()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
