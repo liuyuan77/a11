@@ -24,6 +24,23 @@ function canWrite() {
   return S.device.role === 'owner';
 }
 
+/** 「被拒不重试」记在**设备**名下，不记在人名下（用户 2026-12-07 定调）。
+ *
+ *  服务器判的是设备这一维，所以同一台机器换人登录，结论不变——换人不清。
+ *  只有设备这一维真的变了才作废：换主人、终端重登记、可读 scope 变了。
+ *  键取这四项，任一变化即视为「另一台设备的授权状态」。
+ */
+function deviceDenyKey() {
+  const d = S.device;
+  if (!d) return 'no-device';
+  return [
+    d.device_id || '',
+    d.terminal_id || '',
+    d.owner_id || '',
+    (d.scopes || []).join(',')
+  ].join('|');
+}
+
 function handleEvent(e) {
   switch (e.evt) {
     case 'ready':
@@ -34,8 +51,12 @@ function handleEvent(e) {
       S.convs = e.conversations;
       S.device = e.device || null;
       S.readScopes = e.read_scopes || [];
-      // 换人登录后重新判断：上一个人的「被拒不重试」不继承。
-      S.deniedScopes = {};
+      // 拒绝记录按设备维度保存：同一台机器换人不重判，设备变了才重判。
+      const dk = deviceDenyKey();
+      if (S.deniedKey !== dk) {
+        S.deniedScopes = {};
+        S.deniedKey = dk;
+      }
       hideBoot();
       $('auth').style.display = 'none';
       enterWorkbench();

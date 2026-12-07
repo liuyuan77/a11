@@ -16,6 +16,7 @@ async function syncContent() {
     // 客户端只执行登录人权限，不算交集；设备这一维由服务器判。
     if (typeof scopeAllowed === 'function' && !scopeAllowed(scope)) continue;
     // 服务器已拒绝过的 scope 不再重试（判无权限就停止）。
+    // 拒绝记在设备名下：同一台机器换人登录结论不变，设备变了由 ready 清空。
     if (S.deniedScopes && S.deniedScopes[scope]) continue;
     try {
       const cur = await tauri.invoke('content_cursor', { scope });
