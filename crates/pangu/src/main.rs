@@ -234,6 +234,18 @@ fn cli_init_slim(args: &[String]) -> anyhow::Result<()> {
     let mut ids = BeijingTimeId::new(0);
     let conn = a11::db::create_db_at_slim(db_path, &mut ids)
         .with_context(|| format!("瘦身建库失败：{db_path}"))?;
+    // 盘古实际是有终端的（用户 2026-12-07 定调）：开天即采集本机数据、自动配发
+    // 给 0 号，写 IT 源库后随投影进入身份副本。移交时就不必再假设「0 号无设备」。
+    let it_path = a11::db::resource_db_path(db_path);
+    if let Ok(it_conn) = a11::rusqlite::Connection::open(&it_path) {
+        match a11_terminal::seed_local_terminal(&it_conn, &mut ids, "pangu") {
+            Ok(Some(msg)) => println!("[pangu] {msg}"),
+            Ok(None) => println!("[pangu] 本机设备未补录（未取到 MachineGuid）"),
+            Err(e) => eprintln!("[pangu] 本机设备补录失败（不影响建库）：{e:#}"),
+        }
+        let _ = it_conn.close();
+    }
+    a11::db::project_sources(&conn).context("本机终端投影进身份副本失败")?;
     // 移交前置：读者表就绪（三类 own 挂 0 号，幂等；见 a11::transfer）。
     a11::transfer::ensure_block_readers(&conn)?;
     println!("[pangu] 瘦身身份库就绪：{db_path}（terminals 11 列；monitors→res.monitors；读者表已初始化）");
@@ -975,7 +987,7 @@ impl PanguApp {
         let m = &mut self.migrate;
         match migration::list_scope_resources(&m.identity_db) {
             Ok(v) => {
-                m.logs.push(format!("[读取] 源资源 {} 条（不列身份库）", v.len()));
+                m.logs.push(format!("[读取] 待移交资源 {} 条（含身份库）", v.len()));
                 m.resources = v;
             }
             Err(e) => m.logs.push(format!("[读取] 身份库失败：{e:#}")),
@@ -998,16 +1010,34 @@ impl PanguApp {
         }
     }
 
-    /// 提出移交（后台线程）：棒交给接收人，等对方在女娲里确认接收。
+    /// 提出移交（后台线程）：HR/IT 棒交给接收人（等对方确认）；身份库交服务器一次办完。
     fn migration_send(&mut self) {
         let m = &mut self.migrate;
         if m.busy {
             return;
         }
-        let (Some(res), Some(person)) = (m.picked_res, m.picked_person) else {
+        let Some(res) = m.picked_res else {
             m.logs
-                .push("[提示] 请先选中要移交的资源与接收人".to_string());
+                .push("[提示] 请先选中要移交的资源".to_string());
             return;
+        };
+        let to_server = m
+            .resources
+            .iter()
+            .find(|r| r.id == res)
+            .map(migration::ScopeResource::to_server)
+            .unwrap_or(false);
+        let target = if to_server {
+            String::new()
+        } else {
+            match m.picked_person {
+                Some(p) => p.to_string(),
+                None => {
+                    m.logs
+                        .push("[提示] 人事 / IT 源库需要选择接收人".to_string());
+                    return;
+                }
+            }
         };
         let server = m.server.trim().to_string();
         let password = m.password.clone();
@@ -1022,12 +1052,19 @@ impl PanguApp {
         }
         .save();
         let note = m.note.clone();
-        m.logs.push(format!("[移交] 资源 {res} → 接收人 {person}（等对方确认）"));
+        m.logs.push(if to_server {
+            format!("[移交] 身份库 → 本机服务器（服务器自持，提出即提交）")
+        } else {
+            format!("[移交] 资源 {res} → 接收人 {target}（等对方确认）")
+        });
         m.busy = true;
         let (tx, rx) = channel();
         m.rx = Some(rx);
         std::thread::spawn(move || {
-            let msg = match migration::propose(&server, &password, res, person, &note) {
+            let msg = match migration::propose(&server, &password, res, &target, &note) {
+                Ok(id) if to_server => {
+                    format!("[完成] 身份库已交服务器，单号 {id}（归属即服务端，无需他人确认）")
+                }
                 Ok(id) => format!("[完成] 已提出移交，单号 {id}；等接收人在女娲确认接收"),
                 Err(e) => format!("[失败] 提出移交失败：{e:#}"),
             };
@@ -1056,8 +1093,8 @@ impl PanguApp {
         ui.add_space(6.0);
         ui.label(
             egui::RichText::new(
-                "移交是双方的事：选资源 + 选接收人 → 提出 → 对方在女娲里确认接收，才开始冻结并搬数据。\
-                 身份库是派生副本、恒归服务器，不在列表里。",
+                "三份库开天初期都归盘古。身份库 → 本机服务器（服务器自持，提出即提交，\
+                 不选人）；人事 / IT → 选具体接收人，对方在女娲确认接收后才冻结并搬数据。",
             )
             .weak(),
         );
@@ -1083,25 +1120,37 @@ impl PanguApp {
             });
             ui.add_space(6.0);
             ui.separator();
+            let to_server = m
+                .picked_res
+                .and_then(|id| m.resources.iter().find(|r| r.id == id))
+                .map(migration::ScopeResource::to_server)
+                .unwrap_or(false);
             ui.columns(2, |cols| {
-                cols[0].heading(format!("源资源（{}）", m.resources.len()));
+                cols[0].heading(format!("资源（{}）", m.resources.len()));
                 for r in &m.resources {
                     let on = m.picked_res == Some(r.id);
                     let label = format!(
-                        "{}（{}）｜拥有者 {}",
+                        "{}（{}）｜拥有者 {}{}",
                         if r.name.is_empty() { "未命名" } else { &r.name },
                         r.code,
                         if r.owner_name.is_empty() {
                             r.owner.to_string()
                         } else {
                             format!("{}（{}）", r.owner_name, r.owner)
-                        }
+                        },
+                        if r.to_server() { " → 本机服务器" } else { "" }
                     );
                     if cols[0].selectable_label(on, label).clicked() {
                         m.picked_res = Some(r.id);
                     }
                 }
-                cols[1].heading(format!("接收人（{}）", m.people.len()));
+                cols[1].heading(format!(
+                    "接收人（{}）",
+                    if to_server { 0 } else { m.people.len() }
+                ));
+                if to_server {
+                    cols[1].label("身份库交给保存它的这台服务器，无需选人。");
+                }
                 egui::ScrollArea::vertical()
                     .id_salt("mig_people")
                     .max_height(180.0)
@@ -1122,7 +1171,9 @@ impl PanguApp {
                 ui.add(egui::TextEdit::singleline(&mut m.note).desired_width(320.0));
                 if ui
                     .add_enabled(
-                        !m.busy && m.picked_res.is_some() && m.picked_person.is_some(),
+                        !m.busy
+                            && m.picked_res.is_some()
+                            && (to_server || m.picked_person.is_some()),
                         egui::Button::new("提出移交"),
                     )
                     .clicked()

@@ -1,11 +1,15 @@
-//! 盘古资源移交：列出两个**源库资源**、选中接收人、提出移交。
+//! 盘古资源移交：列出**三份库**、选中接收人（身份库的接收方是服务器）、提出移交。
 //!
-//! # 为什么只列 hr / it
+//! # 三类资源的去向
 //!
-//! 身份库是派生副本、判权裁判，**恒归服务器**，不参与移交（交出去等于把判权
-//! 依据交给被交的人）。所以这里只列 `res_hr` 与 `res_it` 两条源资源。
+//! 用户 2026-12-07 定调：**开天初期三类资源都归盘古**，开天后由盘古传承出去——
+//! 身份库 → 「保存它的那台服务器」（`Server:id`，服务端可以多台，但身份库只一处，
+//! 该处就是网页端服务端，登录哪台就是哪台）；HR → HR 拥有者账号；IT → IT 管理员。
 //!
-//! # 为什么是「提出」而不是「直接转」
+//! 身份库不选人：服务器不是人、没有「确认接收」的动作，服务端按「自己申请自己批」
+//! 直接受理并提交（六步时间轴留痕，数据本来就在这台机器上，无搬运）。
+//!
+//! # 为什么 HR / IT 是「提出」而不是「直接转」
 //!
 //! 移交是双方的事（用户 2026-12-07 定调）：盘古选中接收人只是**把棒交给对方**，
 //! 对方在女娲里确认接收，转移条件才成立、才开始冻结与搬数据。拒收则单子作废，
@@ -16,7 +20,7 @@ use a11::rusqlite::Connection;
 
 use a11::util::to_wire;
 
-/// 一条可移交的源资源。
+/// 一条可移交的资源（三类库都参与：身份库的接收方是服务器）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScopeResource {
     pub id: i64,
@@ -24,6 +28,13 @@ pub struct ScopeResource {
     pub code: String,
     pub owner: i64,
     pub owner_name: String,
+}
+
+impl ScopeResource {
+    /// 是否交给服务器（身份库固定走这条，不选人）。
+    pub fn to_server(&self) -> bool {
+        self.code == "res_identity"
+    }
 }
 
 /// 移交单摘要（服务器回执）。
@@ -38,7 +49,7 @@ pub struct MigrationItem {
     pub my_role: String,
 }
 
-/// 读身份库里的两个源资源（不列身份库自身）。
+/// 读身份库里的三份资源（开天初期均归盘古，移交后各归其主）。
 pub fn list_scope_resources(identity_db: &str) -> Result<Vec<ScopeResource>> {
     let conn = Connection::open(identity_db)
         .with_context(|| format!("打开身份库失败：{identity_db}"))?;
@@ -47,8 +58,8 @@ pub fn list_scope_resources(identity_db: &str) -> Result<Vec<ScopeResource>> {
          FROM main.resources r \
          JOIN main.resource_types t ON t.id=r.kind_id \
          LEFT JOIN main.users u ON u.id=r.owner_id \
-         WHERE t.code IN ('res_hr','res_it') \
-         ORDER BY t.code",
+         WHERE t.code IN ('res_hr','res_it','res_identity') \
+         ORDER BY CASE t.code WHEN 'res_identity' THEN 2 ELSE 1 END, t.code",
     )?;
     let rows = stmt
         .query_map([], |r| {
@@ -102,12 +113,12 @@ fn client() -> Result<reqwest::blocking::Client> {
         .context("构建 HTTP 客户端失败")
 }
 
-/// 提出移交：`resource` 交给 `to_owner`，等对方在女娲里确认接收。
+/// 提出移交：`resource` 交给 `to_owner`（空串 = 交给保存身份库的服务器）。
 pub fn propose(
     server: &str,
     password: &str,
     resource_id: i64,
-    to_owner: i64,
+    to_owner: &str,
     note: &str,
 ) -> Result<String> {
     let base = server.trim().trim_end_matches('/');
@@ -122,7 +133,7 @@ pub fn propose(
         .json(&serde_json::json!({
             "cmd": "propose_migration",
             "resource_id": to_wire(resource_id),
-            "to_owner": to_wire(to_owner),
+            "to_owner": to_owner,
             "to_terminal": "",
             "device_id": "",
             "note": note,
@@ -218,11 +229,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scope_resources_exclude_identity() {
-        // 只有两条源资源参与移交；身份库是派生副本、恒归服务器。
-        let codes = ["res_hr", "res_it"];
-        for c in codes {
-            assert!(!c.contains("identity"));
+    fn three_scopes_and_identity_goes_to_server() {
+        // 三类库都参与移交；身份库的接收方是服务器（不选人），HR/IT 选人。
+        let identity = ScopeResource {
+            id: 1,
+            name: "身份副本".into(),
+            code: "res_identity".into(),
+            owner: 0,
+            owner_name: String::new(),
+        };
+        assert!(identity.to_server());
+        for code in ["res_hr", "res_it"] {
+            let r = ScopeResource {
+                id: 2,
+                name: code.into(),
+                code: code.into(),
+                owner: 0,
+                owner_name: String::new(),
+            };
+            assert!(!r.to_server());
         }
     }
 }

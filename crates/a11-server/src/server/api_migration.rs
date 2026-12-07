@@ -345,6 +345,175 @@ fn sync_readers(
     Ok(())
 }
 
+/// 交给服务器：身份库只有一处、就在**运行本服务端的那台机器**上（服务器可多台，
+/// 但身份库跟随其宿主，登录哪台就是哪台的 `Server:id`）。服务器不是人、没有
+/// 「确认接收」的动作，按用户定调「自己申请自己批」优化：提出即受理、即提交。
+///
+/// 六步时间轴照样留痕，但第 2~5 步为空——身份库是派生副本、数据本来就在这台
+/// 机器上，没有增量要排空、没有包要封存或快照。老拥有者（0 号）转只读并留
+/// 封存档，保留期内仍可按复活授权退回。
+fn propose_to_server(
+    state: &AppState,
+    session: &Arc<Session>,
+    res_raw: i64,
+    scope: Option<&str>,
+    note: &str,
+) -> Result<Vec<ServerMsg>> {
+    let me = session.current_uid()?;
+    let me_raw = to_raw(&me)?;
+    let scope = scope.ok_or_else(|| anyhow!("资源未登记类型，无法移交"))?;
+    if scope != crate::api_resource::SCOPE_IDENTITY {
+        return Err(anyhow!(
+            "只有身份库交给服务器；人事与 IT 源库必须选具体接收人（双边确认）"
+        ));
+    }
+    let (from_owner, from_term) = {
+        let db = state.db.lock().unwrap();
+        db.query_row(
+            "SELECT owner_id, terminal_id FROM main.resources WHERE id=?1",
+            params![res_raw],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| anyhow!("身份库资源不存在，请先用盘古开天"))?
+    };
+    if me_raw != from_owner
+        && ((from_owner >> 48) & 0x3FFF) as u16 != a11::model::IdKind::Server.to_u16()
+    {
+        return Err(anyhow!(
+            "只有身份库当前拥有者可以移交给服务器（owner={}，login={me}）",
+            to_wire(from_owner)
+        ));
+    }
+    let server = flow_engine::server_id(state)?;
+    if from_owner == server
+        || ((from_owner >> 48) & 0x3FFF) as u16 == a11::model::IdKind::Server.to_u16()
+    {
+        return Err(anyhow!("身份库已由服务器持有，无需重复移交"));
+    }
+    if let Some(prev) = active_migration(state, res_raw)? {
+        return Err(anyhow!(
+            "身份库已有进行中的移交（{}），请先完成或取消",
+            to_wire(prev)
+        ));
+    }
+
+    let payload = serde_json::json!({
+        "resource": to_wire(res_raw),
+        "from_owner": to_wire(from_owner),
+        "to_owner": to_wire(server),
+        "auto": "server_self",
+    })
+    .to_string();
+    let flow_id = flow_engine::open_flow(
+        state,
+        &FlowSpec {
+            type_code: TYPE_RESOURCE_MIGRATION.to_string(),
+            type_name: "资源移交".to_string(),
+            initiator: me_raw,
+            holder: server,
+            resource_id: res_raw,
+            correlation_id: res_raw,
+            payload,
+            action: "propose".to_string(),
+            note: if note.trim().is_empty() {
+                format!(
+                    "身份库交给服务器 {}（自持库，服务器自动受理）",
+                    to_wire(server)
+                )
+            } else {
+                format!("身份库交给服务器 {}（{note}）", to_wire(server))
+            },
+        },
+    )?;
+
+    crate::api_resource::ensure_tables(state)?;
+    let now = a11::util::datetime_i64();
+    let sealed_until = now + SEAL_RETAIN_DAYS * DAY_MS;
+    {
+        let mut db = state.db.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT INTO main.resource_migrations \
+             (id,resource_id,from_owner,to_owner,from_terminal,to_terminal,stage, \
+              proposed_at,accepted_at,frozen_at,committed_at, \
+              sealed_owner,sealed_terminal,sealed_until,note,created_at) \
+             VALUES (?1,?2,?3,?4,?5,0,?6,?7,?7,?7,?7,?3,?5,?8,?9,?7)",
+            params![
+                flow_id,
+                res_raw,
+                from_owner,
+                server,
+                from_term,
+                STAGE_COMMITTED,
+                now,
+                sealed_until,
+                "服务器自持：提出即受理即提交（无增量搬运，六步时间轴留痕）"
+            ],
+        )?;
+        tx.execute(
+            "UPDATE main.resources SET owner_id=?1, terminal_id=0 WHERE id=?2",
+            params![server, res_raw],
+        )?;
+        // 老拥有者转只读封存；身份库「读权限全体」——其余账号一律补 read 行。
+        sync_readers(&tx, scope, from_owner, server)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO res.block_readers (scope,resource_id,principal_id,role) \
+             SELECT ?1,0,id,?2 FROM main.users WHERE id<>?3",
+            params![scope, crate::api_resource::ROLE_READ, server],
+        )?;
+        tx.execute(
+            "UPDATE main.flows SET state=?1, outcome=?2, closed_at=?3 WHERE id=?4",
+            params![
+                flow_engine::FLOW_CLOSED,
+                format!(
+                    "身份库移交完成：{} → 服务器 {}（自持，无搬运）",
+                    to_wire(from_owner),
+                    to_wire(server)
+                ),
+                now,
+                flow_id
+            ],
+        )?;
+        push_step(
+            &tx,
+            flow_id,
+            from_owner,
+            server,
+            "propose",
+            "提出移交给服务器（服务器自持，自动受理）",
+            now,
+        )?;
+        push_step(
+            &tx,
+            flow_id,
+            server,
+            server,
+            "commit",
+            "已提交：身份库归属服务器，老拥有者转只读封存",
+            now,
+        )?;
+        tx.commit()?;
+    }
+    state.audit(
+        "migration_to_server",
+        &me,
+        &format!(
+            "migration={} resource={} owner={}→{}",
+            to_wire(flow_id),
+            to_wire(res_raw),
+            to_wire(from_owner),
+            to_wire(server)
+        ),
+    );
+    let row = load(state, flow_id)?;
+    Ok(reply(
+        state,
+        &row,
+        "身份库已交给服务器：归属即服务端（Server:id），老拥有者保留封存只读",
+    ))
+}
+
 /// 第 0 步 提出：盘古选中接收人，棒交给对方，**资源不动、不冻结**。
 ///
 /// 发起人必须是资源拥有者本人；两条通道——盘古（0 号 + 无设备会话，本地起源工具）
@@ -361,6 +530,12 @@ pub(crate) fn propose_migration(
     let me = session.current_uid()?;
     let me_raw = to_raw(&me)?;
     let res_raw = raw_id(resource_id, "资源 id")?;
+    // 目标为空 = 交给「保存这份库的服务器」（`Server:id`）。服务器不是人、不能
+    // 点确认，按「自己申请自己批」优化成一次办完（见 propose_to_server）。
+    if to_owner.trim().is_empty() {
+        let scope = scope_of_resource(state, res_raw);
+        return propose_to_server(state, session, res_raw, scope.as_deref(), note);
+    }
     let target = raw_id(to_owner, "接收人工号")?;
     let want_term = if to_terminal.trim().is_empty() {
         0
@@ -1290,6 +1465,71 @@ mod tests {
             panic!("回执类型错误");
         };
         block_id_from_wire(migration_id).unwrap()
+    }
+
+    /// 身份库交服务器：服务器不是人、没有「确认接收」，提出即受理即提交；
+    /// 老拥有者转只读封存，身份库读权限全体，归属落到本机 `Server:id`。
+    #[test]
+    fn identity_to_server_auto_commits() {
+        let (st, _dir) = slim_state("to_server");
+        add_user(&st, 500, "IT管理员");
+        add_resource(&st, 2002, "res_identity");
+        let pangu = session_of(&st, "0");
+
+        // to_owner 为空 = 交给保存这份库的服务器。
+        let out = propose_migration(&st, &pangu, &to_wire(2002), "", "", "", "").unwrap();
+        let ServerMsg::MigrationState { stage, .. } = &out[0] else {
+            panic!("回执类型错误");
+        };
+        assert_eq!(stage, "committed", "服务器自持应一次办完");
+
+        let server = flow_engine::server_id(&st).unwrap();
+        {
+            let db = st.db.lock().unwrap();
+            let (owner, term): (i64, i64) = db
+                .query_row(
+                    "SELECT owner_id, terminal_id FROM main.resources WHERE id=2002",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(owner, server);
+            assert_eq!(
+                ((owner >> 48) & 0x3FFF) as u16,
+                0x0010,
+                "归属必须是 Server kind"
+            );
+            assert_eq!(term, 0, "服务器无终端");
+
+            // 0 号转只读、其余账号可读（身份库读权限全体），own 只有一个。
+            let own: Vec<i64> = db
+                .prepare(
+                    "SELECT principal_id FROM res.block_readers \
+                     WHERE scope='identity' AND role=1",
+                )
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(own, vec![server]);
+            let read: Vec<i64> = db
+                .prepare(
+                    "SELECT principal_id FROM res.block_readers \
+                     WHERE scope='identity' AND role=2 ORDER BY principal_id",
+                )
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .unwrap();
+            assert!(read.contains(&0), "老拥有者应保留封存只读");
+            assert!(read.contains(&500), "身份库读权限全体");
+        }
+
+        // 已归服务器后不能重复移交。
+        let err = propose_migration(&st, &pangu, &to_wire(2002), "", "", "", "").unwrap_err();
+        assert!(format!("{err:#}").contains("已由服务器持有"), "{err:#}");
     }
 
     /// 双边全流程：提出（不冻结）→ 受理（冻结）→ 封存 → 收全才可提交 →

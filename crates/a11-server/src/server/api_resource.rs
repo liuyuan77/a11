@@ -510,11 +510,10 @@ pub(crate) fn scope_resource_id(state: &AppState, scope: &str) -> Result<i64> {
         name,
         crate::flow_engine::STORAGE_INCREMENTAL,
     )?;
-    // 身份库是**派生副本**，恒归服务器（无设备、客户端只读）；两个源库
-    // （hr/it）的 owner 取已有 own 行（老库可能已移交），缺省归盘古。
-    let owner: i64 = if scope == SCOPE_IDENTITY {
-        crate::flow_engine::server_id(state)?
-    } else {
+    // 三类资源**开天时都归盘古代持**（用户 2026-12-07 定调）：身份库不是一上来    // 就归服务器，而是开天初期由盘古持有，开天后经盘古移交交给「保存它的那台
+    // 服务器」（`Server:id`，可能多台、但身份库只一处，该处就是网页端服务端）。
+    // 所以这里统一读已有 own 行——老库已移交就取移交后的 owner，缺省 0 号。
+    let owner: i64 = {
         let db = state.db.lock().unwrap();
         db.query_row(
             "SELECT principal_id FROM res.block_readers WHERE scope=?1 AND role=?2",
@@ -529,7 +528,7 @@ pub(crate) fn scope_resource_id(state: &AppState, scope: &str) -> Result<i64> {
     };
     crate::flow_engine::ensure_resource(state, fresh, kind, 0, 0, owner, name)?;
     let db = state.db.lock().unwrap();
-    // own 行与资源归属保持一致（身份库恒为服务器，避免兜底成占位号）。
+    // own 行与资源归属保持一致：开天归 0 号，交服务器后归 Server:id。
     db.execute(
         "INSERT OR REPLACE INTO res.block_readers (scope,resource_id,principal_id,role) \
          VALUES (?1,0,?2,?3)",
@@ -579,20 +578,35 @@ pub(crate) fn ensure_scope_resources(state: &AppState) -> Result<()> {
     for scope in [SCOPE_HR, SCOPE_IT, SCOPE_IDENTITY] {
         scope_resource_id(state, scope)?;
     }
-    // 身份库是派生副本、恒归服务器：own 行必须唯一指向服务器，清掉建库时
-    // 为三类 scope 统一播下的 0 号 own 行（否则读清单会拿到两个 own）。
-    if let Ok(server) = crate::flow_engine::server_id(state) {
+    // own 行与 `resources.owner_id` 必须一致且每个 scope 只有一条（多 own 会让
+    // 读清单与判权各认一个主人）。以资源表为准收敛：身份库开天归盘古、移交后
+    // 归服务器，两种状态都靠这条收敛成立，不做「恒为服务器」的特判。
+    {
         let db = state.db.lock().unwrap();
-        db.execute(
-            "INSERT OR REPLACE INTO res.block_readers (scope,resource_id,principal_id,role) \
-             VALUES (?1,0,?2,?3)",
-            params![SCOPE_IDENTITY, server, ROLE_OWN],
-        )?;
-        db.execute(
-            "DELETE FROM res.block_readers \
-             WHERE scope=?1 AND role=?2 AND principal_id<>?3",
-            params![SCOPE_IDENTITY, ROLE_OWN, server],
-        )?;
+        for scope in [SCOPE_HR, SCOPE_IT, SCOPE_IDENTITY] {
+            let owner: Option<i64> = db
+                .query_row(
+                    "SELECT r.owner_id FROM main.resources r \
+                     JOIN main.resource_types t ON t.id=r.kind_id \
+                     WHERE t.code=?1 AND r.ref_id=0 LIMIT 1",
+                    params![format!("res_{scope}")],
+                    |r| r.get(0),
+                )
+                .ok();
+            let Some(owner) = owner else { continue };
+            // 资源表是唯一真源：哪怕 owner 是 0 号（开天代持），也按它收敛，
+            // 保证每个 scope 只有一条 own 行。
+            db.execute(
+                "INSERT OR REPLACE INTO res.block_readers (scope,resource_id,principal_id,role) \
+                 VALUES (?1,0,?2,?3)",
+                params![scope, owner, ROLE_OWN],
+            )?;
+            db.execute(
+                "DELETE FROM res.block_readers \
+                 WHERE scope=?1 AND role=?2 AND resource_id=0 AND principal_id<>?3",
+                params![scope, ROLE_OWN, owner],
+            )?;
+        }
     }
     *state.scope_ready.lock().unwrap() = true;
     Ok(())

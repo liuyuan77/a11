@@ -111,6 +111,15 @@ pub fn transfer_own(conn: &Connection, scope: &str, new_owner: i64) -> Result<us
     if updated == 0 {
         bail!("scope={scope} 无 own=0 行：已移交过或未播种");
     }
+    // 资源表是归属的唯一真源：已建处（服务端建过 scope 资源）跟着改，
+    // 未建处影响 0 行——服务端首次 ensure 时会以 own 行为准登记 owner。
+    let code = format!("res_{scope}");
+    conn.execute(
+        "UPDATE main.resources SET owner_id=?1, terminal_id=0 \
+         WHERE ref_id=0 AND kind_id IN (SELECT id FROM main.resource_types WHERE code=?2)",
+        params![new_owner, code],
+    )
+    .with_context(|| format!("同步 {code} 资源归属失败"))?;
     Ok(updated)
 }
 
