@@ -444,7 +444,16 @@ async function loadIdentityTable() {
     table.tHead.innerHTML = thead;
     table.tBodies[0].innerHTML = tbody;
     $('id-table-note').textContent = d.label + ' · 共 ' + rows.length + ' 行；工号以文本显示避免浏览器精度丢失，每次读取均写审计。';
-  } catch (e) { showMsg($('id-msg'), e.message, 'err'); }
+  } catch (e) {
+    // 读表失败时不能只弹一条小提示：表头也一并清掉并写进表下方，否则像"点了没反应"。
+    const table = $('id-table');
+    table.tHead.innerHTML = '';
+    table.tBodies[0].innerHTML = '';
+    $('id-table-note').innerHTML =
+      '<b class="bad">读取失败（表 ' + escHtml(idCurrentTable) + '）：' + escHtml(e.message) + '</b>' +
+      ' <span style="color:var(--muted)">—— 结构不符请先核对上面的「结构核对」，或按三库口径重建库</span>';
+    showMsg($('id-msg'), e.message, 'err');
+  }
 }
 
 async function loadIdentityAudit() {

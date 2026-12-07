@@ -411,13 +411,13 @@ struct IdentityTable {
 }
 
 /// 阅读页「表内容」可点开的表 = 身份库表 + 运行日志（同为 main.app_log，v3.7 归位）。
-/// 会话表 groups/relations/messages 已迁至独立会话库 a11_message.db，不在身份阅读页。
+/// 会话表 groups/relations/messages 已迁至独立会话库 a11_message.db，不在身份阅读页；
+/// 显示器（monitors）与完整资产列随 2026-12-06 三库拆分迁到 IT 库 res，不在此清单。
 const READABLE_TABLE_NAMES: &[&str] = &[
     "users",
     "departments",
     "department_members",
     "terminals",
-    "monitors",
     "terminal_macs",
     "terminal_disks",
     "app_log",
@@ -462,43 +462,21 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             guid_cols: &[],
         },
         "terminals" => IdentityTable {
-            label: "终端台账（id 第一锚点 / 部门·责任人为 id / 资产核对 / MAC·硬盘·显示器已拆独立表）",
+            label: "终端台账（身份库副本：11 列 = 认定锚点 + 归属 + 状态；资产明细在 IT 库 res.terminals）",
             headers: &[
-                "id", "machine_guid", "system_uuid", "cpu", "cpu_model",
-                "brand_model", "terminal_kind", "memory", "gpu", "os_version",
-                "os_install_time", "no", "asset_no", "department", "owner", "owner_suffix",
-                "security_level", "usage", "location", "usage_state", "purchase_date",
-                "state", "edit_mask", "last_hello", "audit",
+                "id", "machine_guid", "system_uuid", "cpu", "department", "owner",
+                "owner_suffix", "state", "edit_mask", "last_hello", "audit",
             ],
-            sql: "SELECT id, machine_guid, system_uuid, cpu, cpu_model, \
-                  brand_model, terminal_kind, memory, gpu, os_version, os_install_time, \
-                  no, asset_no, department, owner, owner_suffix, security_level, usage, location, \
-                  usage_state, purchase_date, state, edit_mask, last_hello, audit \
+            sql: "SELECT id, machine_guid, system_uuid, cpu, department, owner, \
+                  owner_suffix, state, edit_mask, last_hello, audit \
                   FROM terminals ORDER BY id",
             decode_card_col: None,
-            time_cols: &[10, 20, 23],
+            time_cols: &[9],
             id_time_cols: &[],
-            wire_cols: &[0, 13, 14],
+            wire_cols: &[0, 4, 5],
             cpu_cols: &[3],
             mac_cols: &[],
             guid_cols: &[1, 2],
-        },
-        "monitors" => IdentityTable {
-            label: "显示器（独立资产项，编号含 /N；部门/责任人为 id、使用情况为枚举、购机日期为内部 i64）",
-            headers: &[
-                "id", "asset_no", "brand_model", "department", "owner", "owner_suffix",
-                "location", "usage", "purchase_date",
-            ],
-            sql: "SELECT id, asset_no, brand_model, department, owner, owner_suffix, location, \
-                  CASE usage WHEN 1 THEN '在用' WHEN 2 THEN '报废' ELSE '' END, \
-                  purchase_date FROM monitors ORDER BY asset_no",
-            decode_card_col: None,
-            time_cols: &[8],
-            id_time_cols: &[0],
-            wire_cols: &[3, 4],
-            cpu_cols: &[],
-            mac_cols: &[],
-            guid_cols: &[],
         },
         "terminal_macs" => IdentityTable {
             label: "终端 MAC（多对 1；0=有线 1=无线；先有线后无线、按 MAC 值升序配 id）",
@@ -560,17 +538,10 @@ const EXPECTED_IDENTITY_SCHEMA: &[(&str, &[&str])] = &[
     (
         "terminals",
         &[
-            "id", "machine_guid", "system_uuid", "cpu", "cpu_model",
-            "brand_model", "terminal_kind", "memory", "gpu", "os_version",
-            "os_install_time", "no", "asset_no", "department", "owner", "owner_suffix",
-            "security_level", "usage", "location", "usage_state", "purchase_date",
-            "state", "edit_mask", "last_hello", "audit",
+            "id", "machine_guid", "system_uuid", "cpu", "department", "owner",
+            "owner_suffix", "state", "edit_mask", "last_hello", "audit",
         ],
     ),
-    ("monitors", &[
-        "id", "asset_no", "brand_model", "department", "owner", "owner_suffix",
-        "location", "usage", "purchase_date",
-    ]),
     ("terminal_macs", &["id", "terminal_id", "mac", "net_type"]),
     (
         "terminal_disks",
@@ -903,6 +874,46 @@ fn json_err(code: StatusCode, msg: &str) -> Response {
 mod tests {
     use super::*;
 
+    /// 守护：可读表的 SQL 必须能在**盘古按现行口径建出的库**上跑通。
+    ///
+    /// 2026-12-07 的事故：三库拆分把 `main.terminals` 瘦到 11 列、`monitors` 外迁 res，
+    /// 阅读页却仍按 25 列拼 SQL，点「终端表」直接报 `no such column`、表头都出不来。
+    /// 这条测试把「schema 常量」和「阅读页 SQL」钉在一起，改结构必须同步改阅读页。
+    #[test]
+    fn every_readable_spec_runs_on_pangu_schema() {
+        use a11::model::BeijingTimeId;
+
+        let dir = std::env::temp_dir().join(format!("a11_mgmt_spec_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("a11_identity.db");
+        let mut ids = BeijingTimeId::new(0);
+        let conn = a11::db::create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
+
+        for name in READABLE_TABLE_NAMES {
+            let spec = identity_table_spec(name).unwrap();
+            let (headers, _rows) = read_identity_table(&conn, &spec)
+                .unwrap_or_else(|e| panic!("可读表 {name} 的 SQL 跑不通：{e}"));
+            assert_eq!(headers.len(), spec.headers.len(), "{name} 表头与 SQL 列数不符");
+        }
+        // 结构核对清单也必须与实库一致（否则总览会一直标红）。
+        for (table, expected) in EXPECTED_IDENTITY_SCHEMA {
+            let actual: Vec<String> = conn
+                .prepare(&format!("PRAGMA main.table_info({table})"))
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(1))
+                .unwrap()
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .unwrap();
+            for col in *expected {
+                assert!(actual.iter().any(|a| a == col), "{table} 缺列 {col}");
+            }
+        }
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn pangu_id_recognized() {
         assert!(matches!(a11::db::parse_login_number("0"), Some(0)));
@@ -950,10 +961,7 @@ mod tests {
         db.execute_batch(
             "CREATE TABLE terminals (\
              id INTEGER PRIMARY KEY, machine_guid BLOB, system_uuid BLOB, \
-             cpu INTEGER, cpu_model TEXT, brand_model TEXT, terminal_kind INTEGER, memory TEXT, \
-             gpu TEXT, os_version TEXT, os_install_time INTEGER, \
-             no INTEGER, asset_no TEXT, department INTEGER, owner INTEGER, owner_suffix TEXT, \
-             security_level TEXT, usage TEXT, location TEXT, usage_state TEXT, purchase_date INTEGER, \
+             cpu INTEGER, department INTEGER, owner INTEGER, owner_suffix TEXT, \
              state INTEGER, edit_mask INTEGER, last_hello INTEGER, audit TEXT)",
         )
         .unwrap();
@@ -981,7 +989,7 @@ mod tests {
         // 设备 SN 已取消，不应出现在管理口表头。
         assert!(!spec.headers.iter().any(|h| *h == "terminal_sn"));
         // 部门/责任人存 i64 领域 id，页面按线上十进制串展示，避免 JS 精度丢失。
-        assert_eq!(rows[0][13], json!(to_wire(dept_id)));
-        assert_eq!(rows[0][14], json!(to_wire(owner_id)));
+        assert_eq!(rows[0][4], json!(to_wire(dept_id)));
+        assert_eq!(rows[0][5], json!(to_wire(owner_id)));
     }
 }
