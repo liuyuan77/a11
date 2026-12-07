@@ -13,8 +13,9 @@ async function syncContent() {
   const tauri = window.__TAURI__.core;
 
   for (const scope of ['hr', 'it']) {
-    // 比对依据只有一份：登录人的可读清单（离线时比的是本地副本，不另存「被拒」状态）。
-    if (typeof scopeAllowed === 'function' && !scopeAllowed(scope)) continue;
+    // 装载按设备蓝本：本机副本只有一份，以「这台机器给谁用」为准，不随登录人变。
+    // 登录人的可读范围只影响展示（scopeAllowed），不影响这里拉什么。
+    if (typeof deviceAllows === 'function' && !deviceAllows(scope)) continue;
     try {
       const cur = await tauri.invoke('content_cursor', { scope });
       const resp = await invokeEvents(
@@ -53,9 +54,11 @@ async function syncContent() {
   }
 }
 
-/* 本地内容查看：返回投影后的可读列表（离线也能看）。 */
+/* 本地内容查看：返回投影后的可读列表（离线也能看）。
+ * 展示这一环按登录人：本机副本可能含设备能读、但这个人不能看的 scope。 */
 async function loadLocalContent(scope) {
   if (typeof INTERNAL === 'undefined' || !INTERNAL || !window.__TAURI__) return [];
+  if (typeof scopeAllowed === 'function' && !scopeAllowed(scope)) return [];
   try {
     return await window.__TAURI__.core.invoke('load_content', { scope });
   } catch (e) {

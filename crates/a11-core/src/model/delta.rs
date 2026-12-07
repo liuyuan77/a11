@@ -362,8 +362,8 @@ pub enum ServerMsg {
         /// 本次登录绑定的设备上下文（1 号匿名通道为 None）
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device: Option<DeviceInfo>,
-        /// **登录人自己的可读 scope 清单**。权限分工（2026-12-07）：服务器只判设备，
-        /// 客户端用「本清单 ∩ 设备可读清单」决定拉什么、显示什么、推什么。
+        /// **登录人自己的可读 scope 清单**。权限分工（2026-12-07）：只管**展示 / 编辑入口**
+        /// 这一段；「装载」那一段按 `device.scopes`（副本只 1 份、以设备为蓝本）。
         #[serde(default)]
         read_scopes: Vec<String>,
     },
@@ -572,9 +572,9 @@ pub struct DeviceInfo {
     pub role: String,
     /// 是否只读（granted 与 pending 均为 true；owner 为 false）
     pub read_only: bool,
-    /// **设备可读的 scope 清单**（设备拥有人可读哪些资源）。
-    /// 权限分工（2026-12-07）：服务器判这一层；登录人自己的范围另由
-    /// `Ready.read_scopes` 下发，客户端照它执行，**两边不取交集**。
+    /// **设备可读的 scope 清单**（设备拥有人可读哪些资源）——本机副本的**装载蓝本**。
+    /// 权限分工（2026-12-07）：副本只 1 份、不以人为中心，装载按这份清单，
+    /// 登录人自己的 `Ready.read_scopes` 只管展示；两段各管一段，不合成交集。
     #[serde(default)]
     pub scopes: Vec<String>,
 }
