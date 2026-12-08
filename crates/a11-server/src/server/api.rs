@@ -82,8 +82,8 @@ pub(crate) fn handle_msg(
             before,
             limit,
         } => api_chat::list_messages(state, session, &conv_id, &before, limit),
-        ClientMsg::PullBlocks { since, limit } => {
-            api_chat::pull_blocks(state, session, &since, limit)
+        ClientMsg::PullBlocks { cursors, limit } => {
+            api_chat::pull_blocks(state, session, &cursors, limit)
         }
         // 撤回 = 第二轮流程（发起人 → 服务器持棒 → 判定 → 回起点）
         ClientMsg::RecallMessage {

@@ -21,7 +21,10 @@ use anyhow::{anyhow, Context, Result};
 use a11::rusqlite::types::ValueRef;
 use a11::rusqlite::{params, Connection, Params};
 
-use a11::model::{block_id_to_wire, payload_to_wire, SystemTimeId, WireBlock, WireChange};
+use a11::model::{
+    block_id_to_wire, payload_to_wire, SystemTimeId, WireChanges, WireChange, RESOURCE_ID_HR,
+    RESOURCE_ID_IT,
+};
 
 /// 一条可分发的人事记录（界面列表用）。
 #[derive(Debug, Clone, PartialEq)]
@@ -200,25 +203,25 @@ fn value_ref_to_json(v: ValueRef<'_>) -> serde_json::Value {
 }
 
 /// 多个人事记录合成一个块（一次指定一批内容，一条流程带多条变化）。
-pub fn build_hr_blocks(hr_db: &str, user_ids: &[i64], now: i64) -> Result<WireBlock> {
+pub fn build_hr_blocks(hr_db: &str, user_ids: &[i64], now: i64) -> Result<WireChanges> {
     let conn = Connection::open(hr_db).with_context(|| format!("打开人事库失败：{hr_db}"))?;
     let mut changes = Vec::new();
     for id in user_ids {
         let payload = hr_payload(&conn, *id)?;
         changes.push(change_of(*id, &payload));
     }
-    Ok(block_of(changes, now))
+    Ok(block_of(RESOURCE_ID_HR, changes, now))
 }
 
 /// 多台设备合成一个 IT 块。
-pub fn build_it_blocks(it_db: &str, terminal_ids: &[i64], now: i64) -> Result<WireBlock> {
+pub fn build_it_blocks(it_db: &str, terminal_ids: &[i64], now: i64) -> Result<WireChanges> {
     let conn = Connection::open(it_db).with_context(|| format!("打开 IT 库失败：{it_db}"))?;
     let mut changes = Vec::new();
     for id in terminal_ids {
         let payload = it_payload(&conn, *id)?;
         changes.push(change_of(*id, &payload));
     }
-    Ok(block_of(changes, now))
+    Ok(block_of(RESOURCE_ID_IT, changes, now))
 }
 
 fn change_of(resource: i64, payload: &serde_json::Value) -> WireChange {
@@ -229,12 +232,18 @@ fn change_of(resource: i64, payload: &serde_json::Value) -> WireChange {
     }
 }
 
-fn block_of(changes: Vec<WireChange>, now: i64) -> WireBlock {
-    let end = SystemTimeId::new(now);
-    WireBlock {
-        // 最小区间：end 必须严格大于 id；`now-1` 与资产块同一约定。
+fn block_of(
+    resource_id: a11::model::ResourceId,
+    changes: Vec<WireChange>,
+    now: i64,
+) -> WireChanges {
+    let next_id = SystemTimeId::new(now);
+    WireChanges {
+        // 块级归属：hr / it 分发各用对应固定资源 ID。
+        resource_id: block_id_to_wire(resource_id.as_i64()),
+        // 最小区间：next_id 必须严格大于 id；`now-1` 与资产块同一约定。
         id: (now - 1).to_string(),
-        end: end.as_i64().to_string(),
+        next_id: next_id.as_i64().to_string(),
         changes,
     }
 }
@@ -248,7 +257,7 @@ pub fn upload_dispatch(
     scope: &str,
     target: i64,
     summary: &str,
-    block: &WireBlock,
+    block: &WireChanges,
 ) -> Result<String> {
     let base = server.trim().trim_end_matches('/');
     if base.is_empty() {

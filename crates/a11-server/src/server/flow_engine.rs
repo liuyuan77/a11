@@ -57,6 +57,8 @@ pub(crate) const STORAGE_FULL: i64 = 2;
 /// 内置流程 / 资源类型编码。新增类型只加一条 `resource_types` 记录，
 /// **不占 IdKind**——kind 只有 14 位，业务差异用类型记录表达。
 pub(crate) const TYPE_CHAT_CONV: &str = "chat_conv";
+/// 会话资源投递名单的 scope（一份群资源一条链，与 hr/it/identity 三库并列）。
+pub(crate) const SCOPE_CHAT: &str = "chat";
 pub(crate) const TYPE_CHAT_MESSAGE: &str = "chat_message";
 pub(crate) const TYPE_CHAT_RECALL: &str = "chat_recall";
 pub(crate) const TYPE_IT_ASSET_CONFIRM: &str = "it_asset_confirm";
@@ -215,18 +217,53 @@ pub(crate) fn ensure_resource(
 /// 成员按读权限拉取——服务器是 owner，写权免设备比对。
 pub(crate) fn ensure_conv_resource(state: &AppState, group_id: i64, name: &str) -> Result<i64> {
     let kind = type_id(state, TYPE_CHAT_CONV, "会话资源", STORAGE_INCREMENTAL)?;
-    if let Some(id) = find_conv_resource(state, group_id)? {
-        return Ok(id);
-    }
-    let server = server_id(state)?;
-    let fresh = {
-        let mut generator = state.ids.lock().unwrap();
-        generator.next_id(IdKind::Resource).as_i64()
+    let existing = find_conv_resource(state, group_id)?;
+    let resource_id = if let Some(id) = existing {
+        id
+    } else {
+        let server = server_id(state)?;
+        let fresh = {
+            let mut generator = state.ids.lock().unwrap();
+            generator.next_id(IdKind::Resource).as_i64()
+        };
+        ensure_resource(state, fresh, kind, group_id, group_id, server, name)?;
+        // 并发首建：唯一索引会挡掉第二条；回查拿先到者那份。
+        find_conv_resource(state, group_id)?
+            .ok_or_else(|| anyhow!("会话资源登记失败（group={group_id}）"))?
     };
-    ensure_resource(state, fresh, kind, group_id, group_id, server, name)?;
-    // 并发首建：唯一索引会挡掉第二条；回查拿先到者那份。
-    find_conv_resource(state, group_id)?
-        .ok_or_else(|| anyhow!("会话资源登记失败（group={group_id}）"))
+    // 投递名单（决议：目标集合用读权限表达）。own 行=Server（owner 派生，不作判权），
+    // read 行=群成员（relations 是成员真源，一份群资源一条 chat 链）。
+    sync_conv_readers(state, resource_id, group_id)?;
+    Ok(resource_id)
+}
+
+/// 同步会话资源的投递名单：own=服务器、read=该群全体成员。
+/// 建群后成员固定（无增删接口），每次发消息幂等重写，保证名单与 `relations` 一致。
+fn sync_conv_readers(state: &AppState, resource_id: i64, group_id: i64) -> Result<()> {
+    // 投递名单表在 res 库，服务端幂等追加（资源侧表建表权例外）。
+    crate::api_resource::ensure_tables(state)?;
+    // 群成员真源在 msg.relations（parent=群 id）。
+    let members: Vec<i64> = {
+        let db = state.db.lock().unwrap();
+        let mut stmt = db.prepare("SELECT id FROM msg.relations WHERE parent=?1")?;
+        stmt.query_map(params![group_id], |r| r.get::<_, i64>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let server = server_id(state)?;
+    let db = state.db.lock().unwrap();
+    db.execute(
+        "INSERT OR REPLACE INTO res.block_readers (scope,resource_id,principal_id,role) \
+         VALUES (?1,?2,?3,?4)",
+        params![SCOPE_CHAT, resource_id, server, crate::api_resource::ROLE_OWN],
+    )?;
+    for m in members {
+        db.execute(
+            "INSERT OR REPLACE INTO res.block_readers (scope,resource_id,principal_id,role) \
+             VALUES (?1,?2,?3,?4)",
+            params![SCOPE_CHAT, resource_id, m, crate::api_resource::ROLE_READ],
+        )?;
+    }
+    Ok(())
 }
 
 /// 查某群已有的会话资源 id。
@@ -631,6 +668,64 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn conv_resource_has_one_per_group_and_readers() {
+        // 一个群一份会话资源；own=Server、read=成员；重复调用复用同一份（不产生第二条）。
+        use crate::api_resource::{ROLE_OWN, ROLE_READ};
+        let (st, _dir) = slim_state("conv_reader");
+        let group = 7001i64;
+        let members = [11i64, 12, 13];
+        {
+            let db = st.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO msg.groups (id,name) VALUES (?1,'测试群')",
+                params![group],
+            )
+            .unwrap();
+            for m in members {
+                db.execute(
+                    "INSERT INTO msg.relations (id,parent) VALUES (?1,?2)",
+                    params![m, group],
+                )
+                .unwrap();
+            }
+        }
+        let r1 = ensure_conv_resource(&st, group, "测试群").unwrap();
+        let r2 = ensure_conv_resource(&st, group, "测试群").unwrap();
+        assert_eq!(r1, r2, "同群应复用同一份会话资源");
+
+        let kind = type_id(&st, TYPE_CHAT_CONV, "会话资源", STORAGE_INCREMENTAL).unwrap();
+        let db = st.db.lock().unwrap();
+        let n: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM main.resources WHERE kind_id=?1 AND ref_id=?2",
+                params![kind, group],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "一群一资源");
+        let own: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM res.block_readers \
+                 WHERE scope=?1 AND resource_id=?2 AND role=?3",
+                params![SCOPE_CHAT, r1, ROLE_OWN],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(own, 1, "own 行 = Server");
+        for m in members {
+            let read: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM res.block_readers \
+                     WHERE scope=?1 AND resource_id=?2 AND principal_id=?3 AND role=?4",
+                    params![SCOPE_CHAT, r1, m, ROLE_READ],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(read, 1, "成员 {m} 应有 read 行");
+        }
     }
 
     #[test]

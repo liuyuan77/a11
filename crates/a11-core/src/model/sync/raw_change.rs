@@ -81,6 +81,30 @@ impl RawChange {
 }
 
 // ============================================================
+// 集合工具：Vec<RawChange> 直接作为载荷值类型，不再需要包装类型
+// ============================================================
+
+/// 规范化变更列表：按 `abs_id` 去重（后者覆盖前者）+ 升序排列。
+///
+/// 这是原包装类型的不变量逻辑，现在直接作用于 `Vec<RawChange>`：
+/// 同一资源在一段区间内只保留最后一次净变化（画了又删只剩删、删了又画只剩画）。
+pub fn normalize_changes(v: Vec<RawChange>) -> Vec<RawChange> {
+    use std::collections::BTreeMap;
+    let mut map: BTreeMap<i64, RawChange> = BTreeMap::new();
+    for c in v {
+        map.insert(c.abs_id(), c);
+    }
+    map.into_values().collect()
+}
+
+/// 按 `abs_id` 查找（列表须已规范化升序）。
+pub fn find_change<'a>(v: &'a [RawChange], abs_id: i64) -> Option<&'a RawChange> {
+    v.binary_search_by_key(&abs_id, |c| c.abs_id())
+        .ok()
+        .map(|i| &v[i])
+}
+
+// ============================================================
 // 测试
 // ============================================================
 
@@ -140,6 +164,22 @@ mod tests {
         let d = RawChange::deleted(rid(100));
         assert_eq!(d.op, ChangeOp::Delete);
         assert_eq!(d.abs_id(), 100);
+    }
+
+    #[test]
+    fn test_normalize_changes_dedup_and_sort() {
+        let v = vec![
+            RawChange::insert(rid(300), vec![3]),
+            RawChange::insert(rid(100), vec![1]),
+            RawChange::update(rid(300), vec![9]),
+        ];
+        let n = super::normalize_changes(v);
+        assert_eq!(n.len(), 2);
+        assert_eq!(n[0].abs_id(), 100);
+        assert_eq!(n[1].abs_id(), 300);
+        assert_eq!(n[1].payload, vec![9], "同 id 后者覆盖");
+        assert_eq!(find_change(&n, 300).unwrap().payload, vec![9]);
+        assert!(find_change(&n, 999).is_none());
     }
 
     #[test]

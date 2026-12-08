@@ -54,7 +54,7 @@ pub use rusqlite;
 /// `tz-beijing`（默认）/ `tz-utc` feature 决定，当前构建默认 = 北京时间（UTC+8）。
 ///
 /// 这是全项目唯一的时区偏移真源。业务代码不要直接写 `Timezone::BEIJING`
-/// 或裸数字，一律走 [`DefaultTimeId`] / [`DefaultId`] / [`DefaultBlock`] 等别名；
+/// 或裸数字，一律走 [`DefaultTimeId`] / [`DefaultId`] / [`DefaultChanges`] 等别名；
 /// 兼容名 `SYSTEM_TZ_OFFSET_MS` 由 `system.rs` 重导出，两者值恒等。
 pub const DEFAULT_TZ_OFFSET_MS: i64 = const_time::DEFAULT_OFFSET_MS;
 
@@ -62,8 +62,8 @@ pub const DEFAULT_TZ_OFFSET_MS: i64 = const_time::DEFAULT_OFFSET_MS;
 pub type DefaultTimeId = model::id::TimeId<{ DEFAULT_TZ_OFFSET_MS }>;
 /// 默认时区下的 ID。
 pub type DefaultId = model::id::Id<{ DEFAULT_TZ_OFFSET_MS }>;
-/// 默认时区下的数据块（块链、流程全量块）。
-pub type DefaultBlock = model::sync::Block<{ DEFAULT_TZ_OFFSET_MS }>;
+/// 默认时区下的变更汇总（块链、流程全量变更）。这是主名。
+pub type DefaultChanges = model::sync::Changes<{ DEFAULT_TZ_OFFSET_MS }>;
 /// 默认时区下的日期时间（显示还原、输入解析）。
 /// 直接重导出 const-time 的 `DefaultDateTime`，随 `tz-*` feature 切换。
 pub type DefaultDateTime = const_time::DefaultDateTime;

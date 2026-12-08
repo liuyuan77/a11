@@ -6,7 +6,7 @@
 //! - `time`     ：DateTime / Duration / Period / TimeRange / Timezone
 //! - `principal`：User / Group / Terminal / Relation / RelationSet
 //! - `resource` ：ResourceId / Resource / ResourceKind（资源类型是数据）
-//! - `sync`     ：Block / Changes / RawChange（区间块增量同步）
+//! - `sync`     ：Changes / RawChange（区间块增量同步，变更项为 Vec<RawChange>）
 //! - `delta`    ：通讯包 ClientMsg / ServerMsg
 //! - `identity` ：登录标识（IdCard 62 位压缩 / 手机号压缩 / 四类判别）
 //! - `entities` ：Message + 实体聚合别名
@@ -37,11 +37,14 @@ pub use principal::{
     RelationKind, RelationSet, User,
 };
 
-pub use resource::{Resource, ResourceId, ResourceKind};
+pub use resource::{
+    fixed_resource_id, Resource, ResourceId, ResourceKind, RESOURCE_ID_HR, RESOURCE_ID_IDENTITY,
+    RESOURCE_ID_IT,
+};
 
 pub use sync::{
-    merge3, AdvanceError, SystemBlock, Block, Changes, MergeConflict, MergeError, MergeResult,
-    RawChange,
+    find_change, merge3, normalize_changes, AdvanceError, SystemChanges, Changes, MergeConflict,
+    MergeError, MergeResult, RawChange,
 };
 
 pub use delta::{
@@ -55,5 +58,5 @@ pub use identity::{normalize_enterprise_email, valid_card, IdCard, HUMAN_THRESHO
 pub use delta::UserView as UserInfo;
 pub use entities::{
     block_id_from_wire, block_id_to_wire, id_string, parse_id, payload_to_wire, Message,
-    ServerConversation, WireBlock, WireChange,
+    ServerConversation, WireChanges, WireChange,
 };

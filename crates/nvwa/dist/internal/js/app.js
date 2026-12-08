@@ -140,7 +140,8 @@ function handleEvent(e) {
           if (i < 0) cur.push(m);
           else if (m.state) cur[i].state = m.state; // 撤回后的作废事实随块下发
         }
-        S.blockCursor = b.end;
+        // 按会话资源分别记游标：一块只装一个群的消息，绝不跨资源混用
+        if (b.resource_id) S.blockCursors[b.resource_id] = b.next_id;
       }
       if (S.active) renderMsgs();
       break;
@@ -176,8 +177,8 @@ function enterWorkbench() {
     return;
   }
   toast('登录成功，欢迎 ' + displayName(S.me), 'ok');
-  // 通过领域 Block 增量通道补齐可见消息（与离线推送按 id 去重）
-  invoke('pull_blocks', { since: S.blockCursor, limit: 200 }).catch(() => {});
+  // 通过领域变更汇总增量通道补齐可见消息（与离线推送按 id 去重）
+  invoke('pull_blocks', { cursors: S.blockCursors, limit: 200 }).catch(() => {});
 }
 
 let netLost = false;

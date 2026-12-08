@@ -10,7 +10,7 @@
 //!
 //! ## 两类 id 承载（12/05 定稿，见知识库《IT资源库与服务器身份设计定稿说明》6.6）
 //!
-//! - **块协议内部句柄**（`WireBlock` 的 id/end/resource、块游标）：统一 **base64**
+//! - **块协议内部句柄**（`WireChanges` 的 id/end/resource、块游标）：统一 **base64**
 //!   字符串，作为不透明句柄回传，前端不做数值解读。编解码用本文件专有的
 //!   `encode_wire_id` / `decode_wire_id`，**不影响全局 `id_string` / `parse_id`**。
 //! - **工号 / 身份标识**（`Login.id` / `UserView.id` 等）：保持**十进制**，
@@ -45,7 +45,7 @@ pub fn parse_id(s: &str) -> Option<DefaultId> {
 
 /// 块协议 id（i64）→ 线上 base64 字符串。
 ///
-/// 用于 `WireBlock.id/end` 与 `WireChange.resource`：这些是内部句柄，
+/// 用于 `WireChanges.id/end` 与 `WireChange.resource`：这些是内部句柄，
 /// 前端当不透明串回传、不做数值解读。工号等身份标识不走这里。
 pub fn block_id_to_wire(raw: i64) -> String {
     b64().encode(raw.to_le_bytes())
@@ -121,26 +121,37 @@ pub struct WireChange {
     pub payload: String,
 }
 
-/// 线上数据块：领域 `sync::Block` 的传输视图，结构与领域一致（id/end/changes）。
+/// 线上变更汇总：领域 `sync::Changes` 的传输视图。
 ///
-/// `id`、`end` 为完整资源 id 的十进制字符串，`[id, end)` 左闭右开；
-/// 服务端构造领域块时以完整 id 作为区间坐标（id 天然单调，数值比较自洽），
-/// 因此这里直接取 `TimeId` 的 i64 值即可作为前端可对照、可回传的游标。
+/// - `resource_id`：这块是谁的货（目标资源 id），base64(8 字节小端) 承载；
+///   服务器据此查路由分发、终端据此做接收身份比对。
+/// - `id` / `next_id`：资源内序号，左闭右开 `[id, next_id)`，base64 承载；
+///   前端当不透明串回传，不做数值解读。
+/// - `changes`：净变化集合。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireBlock {
+pub struct WireChanges {
+    pub resource_id: String,
     pub id: String,
-    pub end: String,
+    pub next_id: String,
     pub changes: Vec<WireChange>,
 }
 
-impl WireBlock {
-    /// 领域块 → 线上块。块 id/end/resource 以 base64 承载，payload 转 base64。
-    pub fn from_domain(block: &crate::sync::SystemBlock) -> Self {
-        Self {
-            id: block_id_to_wire(block.id.as_i64()),
-            end: block_id_to_wire(block.end.as_i64()),
-            changes: block
-                .changes
+impl WireChanges {
+    /// 领域变更汇总 → 线上变更汇总。resource_id / id / next_id / change.resource
+    /// 以 base64 承载，payload 转 base64。
+    ///
+    /// 领域 `Changes.changes` 是不透明字节；这里显式按 `Vec<RawChange>` 解码，
+    /// 再转成线上结构。编解码知识属于**转换层**，不属于 `Changes` 本身。
+    pub fn from_domain(cs: &crate::sync::SystemChanges) -> Result<Self, String> {
+        use crate::sync::RawChange;
+        let items: Vec<RawChange> = cs
+            .into_value()
+            .map_err(|e| format!("变更汇总载荷解码失败：{e}"))?;
+        Ok(Self {
+            resource_id: block_id_to_wire(cs.resource_id.as_i64()),
+            id: block_id_to_wire(cs.id.as_i64()),
+            next_id: block_id_to_wire(cs.next_id.as_i64()),
+            changes: items
                 .iter()
                 .map(|c| WireChange {
                     op: c.op.as_u8(),
@@ -148,23 +159,29 @@ impl WireBlock {
                     payload: b64().encode(&c.payload),
                 })
                 .collect(),
-        }
+        })
     }
 
-    /// 线上块 → 领域块（base64 与十进制均可解，见 [`block_id_from_wire`]）。
+    /// 线上变更汇总 → 领域变更汇总（base64 与十进制均可解，见 [`block_id_from_wire`]）。
     ///
-    /// 校验：op ∈ 1..=4、resource id 合法、区间非空（end > id）、payload base64 合法；
-    /// 同一 resource 的重复 change 由 [`Changes::from_vec`] 去重（后者覆盖）。
-    pub fn into_domain(&self) -> Result<crate::sync::SystemBlock, String> {
+    /// 校验：resource_id 必填且可解、op ∈ 1..=4、change.resource 合法且为正、
+    /// 区间非空（next_id > id）、payload base64 合法；
+    /// 同一 resource 的重复 change 由 [`normalize_changes`] 去重（后者覆盖）。
+    pub fn into_domain(&self) -> Result<crate::sync::SystemChanges, String> {
         use crate::model::ResourceId;
-        use crate::sync::{Block, ChangeOp, Changes, RawChange};
+        use crate::sync::{normalize_changes, ChangeOp, Changes, RawChange};
 
+        if self.resource_id.is_empty() {
+            return Err("块缺少 resource_id（上层归属必填）".to_string());
+        }
+        let resource_id_raw = block_id_from_wire(&self.resource_id)
+            .ok_or_else(|| format!("块 resource_id 非法：{}", self.resource_id))?;
         let id_raw = block_id_from_wire(&self.id)
             .ok_or_else(|| format!("块 id 非法：{}", self.id))?;
-        let end_raw = block_id_from_wire(&self.end)
-            .ok_or_else(|| format!("块 end 非法：{}", self.end))?;
-        if end_raw <= id_raw {
-            return Err(format!("块区间非法：end({end_raw}) <= id({id_raw})"));
+        let next_id_raw = block_id_from_wire(&self.next_id)
+            .ok_or_else(|| format!("块 next_id 非法：{}", self.next_id))?;
+        if next_id_raw <= id_raw {
+            return Err(format!("块区间非法：next_id({next_id_raw}) <= id({id_raw})"));
         }
 
         let mut changes = Vec::with_capacity(self.changes.len());
@@ -183,11 +200,13 @@ impl WireBlock {
             changes.push(RawChange { op, resource, payload });
         }
 
-        Ok(Block::new(
+        Changes::from_value(
+            ResourceId::new(DefaultTimeId::new(resource_id_raw)),
             DefaultTimeId::new(id_raw),
-            DefaultTimeId::new(end_raw),
-            Changes::from_vec(changes),
-        ))
+            DefaultTimeId::new(next_id_raw),
+            &normalize_changes(changes),
+        )
+        .map_err(|e| format!("变更汇总载荷编码失败：{e}"))
     }
 }
 
@@ -196,7 +215,13 @@ mod tests {
     use super::*;
     use crate::id::{IdKind, TimeId};
     use crate::resource::ResourceId;
-    use crate::sync::{Block, Changes, RawChange};
+    use crate::sync::{normalize_changes, Changes, RawChange};
+
+    const OWNER: i64 = 123456;
+
+    fn rid(v: i64) -> ResourceId {
+        ResourceId::new(TimeId::<{ crate::DEFAULT_TZ_OFFSET_MS }>::new(v))
+    }
 
     #[test]
     fn test_id_roundtrip() {
@@ -207,18 +232,20 @@ mod tests {
     }
 
     #[test]
-    fn test_wire_block_from_domain_base64_and_roundtrip() {
+    fn test_wire_changes_from_domain_base64_and_roundtrip() {
         use crate::time::SYSTEM_TZ_OFFSET_MS as U;
         let start = TimeId::<U>::new(100);
-        let end = TimeId::<U>::new(200);
-        let rid = ResourceId::new(TimeId::<U>::new(150));
-        let changes = Changes::from_vec(vec![RawChange::alive(rid, b"hello".to_vec())]);
-        let block = Block::new(start, end, changes);
+        let next = TimeId::<U>::new(200);
+        let owner = rid(OWNER);
+        let change_res = ResourceId::new(TimeId::<U>::new(150));
+        let changes = normalize_changes(vec![RawChange::alive(change_res, b"hello".to_vec())]);
+        let cs = Changes::from_value(owner, start, next, &changes).unwrap();
 
-        let wire = WireBlock::from_domain(&block);
-        // id/end/resource 走 base64（块协议专用），不再是裸十进制
+        let wire = WireChanges::from_domain(&cs).unwrap();
+        // resource_id/id/next_id/resource 走 base64（块协议专用），不再是裸十进制
+        assert_eq!(wire.resource_id, block_id_to_wire(OWNER));
         assert_eq!(wire.id, block_id_to_wire(100));
-        assert_eq!(wire.end, block_id_to_wire(200));
+        assert_eq!(wire.next_id, block_id_to_wire(200));
         assert_ne!(wire.id, "100");
         assert_eq!(wire.changes.len(), 1);
         assert_eq!(wire.changes[0].resource, block_id_to_wire(150));
@@ -226,10 +253,13 @@ mod tests {
 
         // 反向：domain → wire → domain 无损往返
         let back = wire.into_domain().unwrap();
+        assert_eq!(back.resource_id, owner);
         assert_eq!(back.id.as_i64(), 100);
-        assert_eq!(back.end.as_i64(), 200);
-        assert_eq!(back.len(), 1);
-        assert_eq!(back.changes.get(150).unwrap().payload, b"hello");
+        assert_eq!(back.next_id.as_i64(), 200);
+        let back_items: Vec<RawChange> = back.into_value().unwrap();
+        assert_eq!(back_items.len(), 1);
+        let found = crate::sync::find_change(&back_items, 150).unwrap();
+        assert_eq!(found.payload, b"hello");
     }
 
     #[test]
@@ -247,11 +277,19 @@ mod tests {
     }
 
     #[test]
-    fn test_wire_block_into_domain_rejects_bad() {
-        fn wire(id: &str, end: &str, op: u8, res: &str, payload: &str) -> WireBlock {
-            WireBlock {
+    fn test_wire_changes_into_domain_rejects_bad() {
+        fn wire(
+            resource_id: &str,
+            id: &str,
+            next_id: &str,
+            op: u8,
+            res: &str,
+            payload: &str,
+        ) -> WireChanges {
+            WireChanges {
+                resource_id: resource_id.to_string(),
                 id: id.to_string(),
-                end: end.to_string(),
+                next_id: next_id.to_string(),
                 changes: vec![WireChange {
                     op,
                     resource: res.to_string(),
@@ -259,14 +297,17 @@ mod tests {
                 }],
             }
         }
+        let rid_wire = block_id_to_wire(OWNER);
+        // 缺 resource_id（上层归属必填）
+        assert!(wire("", "100", "200", 1, "150", "aGVsbG8=").into_domain().is_err());
         // 非法区间
-        assert!(wire("200", "100", 1, "150", "aGVsbG8=").into_domain().is_err());
+        assert!(wire(&rid_wire, "200", "100", 1, "150", "aGVsbG8=").into_domain().is_err());
         // 非法 op
-        assert!(wire("100", "200", 9, "150", "aGVsbG8=").into_domain().is_err());
+        assert!(wire(&rid_wire, "100", "200", 9, "150", "aGVsbG8=").into_domain().is_err());
         // 非法 payload base64
-        assert!(wire("100", "200", 1, "150", "!!!").into_domain().is_err());
+        assert!(wire(&rid_wire, "100", "200", 1, "150", "!!!").into_domain().is_err());
         // 全量包十进制 "0" 作起点可解
-        assert!(wire("0", "200", 1, "150", "aGVsbG8=").into_domain().is_ok());
+        assert!(wire(&rid_wire, "0", "200", 1, "150", "aGVsbG8=").into_domain().is_ok());
     }
 
     #[test]
@@ -281,15 +322,17 @@ mod tests {
     }
 
     #[test]
-    fn test_wire_block_carries_op() {
+    fn test_wire_changes_carries_op() {
         use crate::time::SYSTEM_TZ_OFFSET_MS as U;
         let start = TimeId::<U>::new(100);
-        let end = TimeId::<U>::new(200);
-        let changes = Changes::from_vec(vec![
+        let next = TimeId::<U>::new(200);
+        let changes = normalize_changes(vec![
             RawChange::insert(ResourceId::new(TimeId::<U>::new(150)), b"a".to_vec()),
             RawChange::delete(ResourceId::new(TimeId::<U>::new(160))),
         ]);
-        let wire = WireBlock::from_domain(&Block::new(start, end, changes));
+        let cs = Changes::from_value(rid(OWNER), start, next, &changes).unwrap();
+        let wire = WireChanges::from_domain(&cs).unwrap();
+        assert_eq!(wire.resource_id, block_id_to_wire(OWNER));
         assert_eq!(wire.changes[0].op, 1);
         assert_eq!(wire.changes[1].op, 3);
         assert_eq!(wire.changes[1].resource, block_id_to_wire(160));

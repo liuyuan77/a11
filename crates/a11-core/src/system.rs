@@ -14,7 +14,7 @@
 //! - **默认别名在 crate 根**：`DefaultTimeId` 等就在 `a11::` 下，业务代码不再手写
 //!   `TimeId<{ 偏移量 }>`，也不必绕进 `system` 模块找类型。
 //! - **旧名不删**：`SystemId` / `SystemTimeId` 等是 `Default*` 的重导出，兼容既有代码。
-//! - **编译期校验仍在**：`TimeId` / `Block` / `Id` 的泛型 `OFFSET_MS` 仍是编译期常量，
+//! - **编译期校验仍在**：`TimeId` / `Changes` / `Id` 的泛型 `OFFSET_MS` 仍是编译期常量，
 //!   由 `DEFAULT_TZ_OFFSET_MS` 提供；需要别的时区直接 `TimeId<{OTHER}>`，泛型保持开放。
 //!
 //! # 存储约定
@@ -45,8 +45,8 @@ pub const SYSTEM_TZ_LABEL: &str = "北京时间（UTC+8）";
 pub use crate::DefaultId as SystemId;
 /// 兼容名：见 [`crate::DefaultTimeId`]
 pub use crate::DefaultTimeId as SystemTimeId;
-/// 兼容名：见 [`crate::DefaultBlock`]
-pub use crate::DefaultBlock as SystemBlock;
+/// 默认时区下的变更汇总（见 [`crate::DefaultChanges`]）。
+pub use crate::DefaultChanges as SystemChanges;
 /// 兼容名：见 [`crate::DefaultDateTime`]
 pub use crate::DefaultDateTime as SystemDateTime;
 /// 兼容名：见 [`crate::DefaultTimeRange`]
@@ -158,10 +158,12 @@ mod tests {
 
         let id: SystemId = crate::DefaultId::from_raw(42);
         let _same: crate::DefaultId = id;
-        let block: SystemBlock = crate::DefaultBlock::empty(
+        let owner = crate::resource::ResourceId::new(crate::DefaultTimeId::new(1));
+        let cs: SystemChanges = crate::DefaultChanges::empty(
+            owner,
             crate::DefaultTimeId::new(1),
             crate::DefaultTimeId::new(2),
         );
-        let _same2: crate::DefaultBlock = block;
+        let _same2: crate::DefaultChanges = cs;
     }
 }

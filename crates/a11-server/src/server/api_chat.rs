@@ -23,8 +23,8 @@ use anyhow::{anyhow, Result};
 use rusqlite::{params, OptionalExtension};
 
 use a11::model::{
-    SystemTimeId, Block, Changes, IdKind, Message, RawChange, ResourceId,
-    ServerConversation as Conversation, ServerMsg, WireBlock,
+    normalize_changes, Changes, IdKind, Message, RawChange, ResourceId,
+    ServerConversation as Conversation, ServerMsg, WireChanges, SystemTimeId,
 };
 
 use crate::flow_engine::{
@@ -529,65 +529,78 @@ pub(crate) fn list_messages(
     }])
 }
 
-/// 增量块：取当前用户可见会话中 id > since 的消息，打包成一个 `Block` 下发。
+/// 增量变更汇总：**一个群（含 2 人私聊）一份会话资源**，下行按会话资源分块。
+///
+/// 每块自带块级 `resource_id` = 该群的会话资源 id（`ensure_conv_resource` 登记），
+/// 服务器据此分发、终端据此验身份；`cursors` 按该 id 分别记 `next_id`，
+/// 不同会话的区间各走各的，绝不混用（否则就是"张三的货给了李四"）。
+/// 送达的唯一真相仍是 `msg_cursors`：块拉走即按会话推进本人游标。
 pub(crate) fn pull_blocks(
     state: &AppState,
     session: &Arc<Session>,
-    since: &str,
+    cursors: &std::collections::HashMap<String, String>,
     limit: usize,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
     let me_raw = to_raw(&me)?;
-    let since_raw: i64 = if since.is_empty() {
-        0
-    } else {
-        to_raw(since)?
-    };
-    let take = (limit.clamp(1, 200) + 1) as i64;
-    // 取当前用户可见的所有会话中、id 在 (since, +∞) 的消息
-    let collected: Vec<Message> = {
+    let per = limit.clamp(1, 200);
+
+    // 当前用户可见的会话（成员走 relations；会话资源走 kind_id/ref_id）。
+    let conversations: Vec<i64> = {
         let db = state.db.lock().unwrap();
-        let mut stmt = db.prepare(
-            "SELECT m.id,m.conv_id,m.sender_id,m.sender_name,m.content,m.created_at,
-                    COALESCE(m.state,0)
-             FROM messages m
-             JOIN relations r ON r.parent = m.conv_id AND r.id = ?1
-             WHERE m.id > ?2
-             ORDER BY m.id ASC LIMIT ?3",
-        )?;
-        stmt.query_map(params![me_raw, since_raw, take], row_to_message)?
+        let mut stmt = db.prepare("SELECT parent FROM relations WHERE id=?1")?;
+        stmt.query_map(params![me_raw], |r| r.get::<_, i64>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?
     };
-    let has_more = collected.len() > limit.clamp(1, 200);
-    let page = collected
-        .into_iter()
-        .take(limit.clamp(1, 200))
-        .collect::<Vec<_>>();
-    // 块拉走即送达：按会话分别推进本人游标（离线期间的送达事实靠这里补）。
-    {
-        let mut last_of_conv: std::collections::HashMap<String, i64> = Default::default();
-        for m in &page {
-            if let Ok(mid) = to_raw(&m.id) {
-                let e = last_of_conv.entry(m.conv_id.clone()).or_insert(mid);
-                if mid > *e {
-                    *e = mid;
-                }
-            }
-        }
-        for (cid, mid) in last_of_conv {
-            if let Ok(cid_raw) = to_raw(&cid) {
-                let _ = touch_cursor(state, me_raw, cid_raw, mid);
-            }
-        }
-    }
 
-    let blocks: Vec<WireBlock> = if page.is_empty() {
-        Vec::new()
-    } else {
+    let mut blocks: Vec<WireChanges> = Vec::new();
+    let mut has_more = false;
+    for conv_raw in conversations {
+        // 会话资源尚未登记（该群还没发过消息）则跳过——没有内容可同步。
+        let conv_res = match flow_engine::find_conv_resource(state, conv_raw)? {
+            Some(id) => id,
+            None => continue,
+        };
+        let res_wire = a11::model::block_id_to_wire(conv_res);
+        let since_raw: i64 = cursors
+            .get(&res_wire)
+            .map(|s| to_raw(s))
+            .transpose()?
+            .unwrap_or(0);
+
+        let collected: Vec<Message> = {
+            let db = state.db.lock().unwrap();
+            let mut stmt = db.prepare(
+                "SELECT m.id,m.conv_id,m.sender_id,m.sender_name,m.content,m.created_at,
+                        COALESCE(m.state,0)
+                 FROM messages m
+                 WHERE m.conv_id=?1 AND m.id>?2
+                 ORDER BY m.id ASC LIMIT ?3",
+            )?;
+            stmt.query_map(
+                params![conv_raw, since_raw, (per + 1) as i64],
+                row_to_message,
+            )?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        if collected.is_empty() {
+            continue;
+        }
+        if collected.len() > per {
+            has_more = true;
+        }
+        let page = &collected[..collected.len().min(per)];
+
+        // 拉走即送达：按会话推进本人游标（msg_cursors 是送达唯一真相）。
+        if let Some(last) = page.last() {
+            if let Ok(mid) = to_raw(&last.id) {
+                let _ = touch_cursor(state, me_raw, conv_raw, mid);
+            }
+        }
+
         let start = SystemTimeId::new(since_raw);
-        let end_raw = to_raw(&page.last().unwrap().id)?;
-        let end = SystemTimeId::new(end_raw);
-        let changes = Changes::from_vec(
+        let end = SystemTimeId::new(to_raw(&page.last().unwrap().id)?);
+        let changes = normalize_changes(
             page.iter()
                 .map(|m| {
                     let raw = to_raw(&m.id)?;
@@ -597,8 +610,11 @@ pub(crate) fn pull_blocks(
                 })
                 .collect::<Result<Vec<_>>>()?,
         );
-        let block = Block::new(start, end, changes);
-        vec![WireBlock::from_domain(&block)]
-    };
+        // 块级归属 = 会话资源（一群一资源）；下层 change 仍指向具体消息实体。
+        let owner = ResourceId::new(SystemTimeId::new(conv_res));
+        let cs = Changes::from_value(owner, start, end, &changes)
+            .map_err(|e| anyhow!("聊天载荷编码失败：{e}"))?;
+        blocks.push(WireChanges::from_domain(&cs).map_err(|e| anyhow!(e))?);
+    }
     Ok(vec![ServerMsg::Blocks { blocks, has_more }])
 }

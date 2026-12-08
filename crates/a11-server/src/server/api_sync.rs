@@ -30,13 +30,13 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use rusqlite::params;
 
-use a11::model::{IdKind, ServerMsg, WireBlock};
+use a11::model::{IdKind, ServerMsg, WireChanges};
 use a11::terminal::STATE_ABNORMAL;
 use a11::util::{guid_text_to_blob, to_raw, to_wire};
 
 use crate::state::{AppState, Session};
 
-/// 当前链表（服务器中转库 res schema）。每块一行，整条 WireBlock JSON 存储。
+/// 当前链表（服务器中转库 res schema）。每块一行，整条 WireChanges JSON 存储。
 const CHAIN_TABLE: &str = "hr_chain";
 /// 历史表：全量包（start=0）到达时，当前链整表搬入此处，历史不丢。
 const HISTORY_TABLE: &str = "hr_chain_history";
@@ -48,7 +48,7 @@ fn ensure_tables(state: &AppState) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS res.{CHAIN_TABLE} (\
              seq INTEGER PRIMARY KEY AUTOINCREMENT,\
              start TEXT NOT NULL,\
-             end TEXT NOT NULL,\
+             next_id TEXT NOT NULL,\
              block TEXT NOT NULL,\
              device_id TEXT NOT NULL DEFAULT '',\
              uploader TEXT NOT NULL DEFAULT '',\
@@ -58,7 +58,7 @@ fn ensure_tables(state: &AppState) -> Result<()> {
          CREATE TABLE IF NOT EXISTS res.{HISTORY_TABLE} (\
              seq INTEGER NOT NULL,\
              start TEXT NOT NULL,\
-             end TEXT NOT NULL,\
+             next_id TEXT NOT NULL,\
              block TEXT NOT NULL,\
              device_id TEXT NOT NULL DEFAULT '',\
              uploader TEXT NOT NULL DEFAULT '',\
@@ -217,7 +217,7 @@ pub(crate) fn push_hr_block(
     state: &AppState,
     session: &Arc<Session>,
     device_id: &str,
-    block: &WireBlock,
+    block: &WireChanges,
 ) -> Result<Vec<ServerMsg>> {
     let uploader = check_write_auth(state, session, device_id, crate::api_resource::SCOPE_HR)?;
     ensure_tables(state)?;
@@ -234,8 +234,8 @@ pub(crate) fn push_hr_block(
         tx.execute(
             &format!(
                 "INSERT INTO res.{HISTORY_TABLE} \
-                 (seq,start,end,block,device_id,uploader,created_at,archived_at) \
-                 SELECT seq,start,end,block,device_id,uploader,created_at,?1 \
+                 (seq,start,next_id,block,device_id,uploader,created_at,archived_at) \
+                 SELECT seq,start,next_id,block,device_id,uploader,created_at,?1 \
                  FROM res.{CHAIN_TABLE}"
             ),
             params![now],
@@ -244,10 +244,10 @@ pub(crate) fn push_hr_block(
     }
     tx.execute(
         &format!(
-            "INSERT INTO res.{CHAIN_TABLE} (start,end,block,device_id,uploader,created_at) \
+            "INSERT INTO res.{CHAIN_TABLE} (start,next_id,block,device_id,uploader,created_at) \
              VALUES (?1,?2,?3,?4,?5,?6)"
         ),
-        params![block.id, block.end, payload, device_id, uploader, now],
+        params![block.id, block.next_id, payload, device_id, uploader, now],
     )?;
     tx.commit()?;
     drop(db);
@@ -256,14 +256,14 @@ pub(crate) fn push_hr_block(
         "hr_block_push",
         &uploader,
         &format!(
-            "start={} end={} count={} device={} full={}",
-            block.id, block.end, count, device_id, is_full
+            "start={} next_id={} count={} device={} full={}",
+            block.id, block.next_id, count, device_id, is_full
         ),
     );
 
     Ok(vec![ServerMsg::HrBlockPushed {
         start: block.id.clone(),
-        end: block.end.clone(),
+        next_id: block.next_id.clone(),
         count,
         archived: is_full,
     }])
@@ -308,7 +308,7 @@ pub(crate) fn pull_hr_blocks(
     let blocks = rows
         .into_iter()
         .take(limit.clamp(1, 200))
-        .filter_map(|(_, json)| serde_json::from_str::<WireBlock>(&json).ok())
+        .filter_map(|(_, json)| serde_json::from_str::<WireChanges>(&json).ok())
         .collect();
     Ok(vec![ServerMsg::HrBlocks { blocks, has_more, cursor }])
 }
@@ -318,10 +318,11 @@ mod tests {
     use super::*;
     use a11::model::WireChange;
 
-    fn sample_block(id: &str) -> WireBlock {
-        WireBlock {
+    fn sample_block(id: &str) -> WireChanges {
+        WireChanges {
+            resource_id: a11::model::block_id_to_wire(1),
             id: id.to_string(),
-            end: "999".to_string(),
+            next_id: "999".to_string(),
             changes: vec![WireChange {
                 op: 2,
                 resource: "1125899906842700".to_string(),

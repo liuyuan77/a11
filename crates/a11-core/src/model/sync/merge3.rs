@@ -18,7 +18,7 @@
 //! 删除语义：一方删另一方未改→删；双方都改且不同→冲突（保留 ours）。
 //! 本模块是纯领域逻辑：不做 IO、不碰数据库，服务器与拥有者设备共用。
 
-use super::{Changes, RawChange};
+use super::{find_change, normalize_changes, RawChange};
 
 /// 一条待人工裁决的冲突（Git 冲突标记的领域对应物）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,8 +34,8 @@ pub struct MergeConflict {
 /// 三方合并结果。
 #[derive(Debug, Clone)]
 pub struct MergeResult {
-    /// 合并后的变更集合（可直接进块）
-    pub changes: Changes,
+    /// 合并后的变更项集合（规范化 Vec，可直接进块）
+    pub changes: Vec<RawChange>,
     /// 需拥有者人工裁决的资源（非空时不应直接写回）
     pub conflicts: Vec<MergeConflict>,
 }
@@ -53,11 +53,11 @@ fn same(a: Option<&RawChange>, b: Option<&RawChange>) -> bool {
 ///
 /// 返回 `changes` 为可以直接构造结果块的净变化（保留有序唯一），
 /// `conflicts` 非空时表示这些资源必须人工裁决后才可写回。
-pub fn merge3(base: &Changes, ours: &Changes, theirs: &Changes) -> MergeResult {
-    let mut out = Changes::new();
+pub fn merge3(base: &[RawChange], ours: &[RawChange], theirs: &[RawChange]) -> MergeResult {
+    let mut out: Vec<RawChange> = Vec::new();
     let mut conflicts = Vec::new();
 
-    // 三方的资源 id 并集（Changes::iter() 已按 abs_id 有序）
+    // 三方的资源 id 并集（输入须已按 abs_id 规范化）
     let mut ids: Vec<i64> = Vec::new();
     for c in base.iter().chain(ours.iter()).chain(theirs.iter()) {
         let id = c.abs_id();
@@ -69,9 +69,9 @@ pub fn merge3(base: &Changes, ours: &Changes, theirs: &Changes) -> MergeResult {
     ids.dedup();
 
     for id in ids {
-        let b = base.get(id);
-        let o = ours.get(id);
-        let t = theirs.get(id);
+        let b = find_change(base, id);
+        let o = find_change(ours, id);
+        let t = find_change(theirs, id);
 
         let pick = if same(o, t) {
             // 两边一致（含双方都删）→ 取之
@@ -96,11 +96,11 @@ pub fn merge3(base: &Changes, ours: &Changes, theirs: &Changes) -> MergeResult {
 
         // 删除项在快照语义下用 Delete 表达（payload 空）；其余原样入结果。
         if let Some(c) = pick {
-            out.upsert(c.clone());
+            out.push(c.clone());
         }
     }
 
-    MergeResult { changes: out, conflicts }
+    MergeResult { changes: normalize_changes(out), conflicts }
 }
 
 #[cfg(test)]
@@ -122,17 +122,17 @@ mod tests {
             payload: payload.as_bytes().to_vec(),
         }
     }
-    fn changes(v: Vec<RawChange>) -> Changes {
-        Changes::from_vec(v)
+    fn changes(v: Vec<RawChange>) -> Vec<RawChange> {
+        normalize_changes(v)
     }
 
     #[test]
     fn fast_forward_when_ours_unchanged() {
         let base = changes(vec![upd(1, "old")]);
         let theirs = changes(vec![upd(1, "collected")]);
-        let r = merge3(&base, &Changes::new(), &theirs);
+        let r = merge3(&base, &Vec::new(), &theirs);
         assert!(r.conflicts.is_empty());
-        assert_eq!(r.changes.get(1).unwrap().payload, b"collected");
+        assert_eq!(find_change(&r.changes, 1).unwrap().payload, b"collected");
     }
 
     #[test]
@@ -141,7 +141,7 @@ mod tests {
         let ours = changes(vec![upd(1, "manual")]);
         let r = merge3(&base, &ours, &base);
         assert!(r.conflicts.is_empty());
-        assert_eq!(r.changes.get(1).unwrap().payload, b"manual");
+        assert_eq!(find_change(&r.changes, 1).unwrap().payload, b"manual");
     }
 
     #[test]
@@ -149,7 +149,7 @@ mod tests {
         let base = changes(vec![upd(1, "old")]);
         let r = merge3(&base, &changes(vec![upd(1, "same")]), &changes(vec![upd(1, "same")]));
         assert!(r.conflicts.is_empty());
-        assert_eq!(r.changes.get(1).unwrap().payload, b"same");
+        assert_eq!(find_change(&r.changes, 1).unwrap().payload, b"same");
     }
 
     #[test]
@@ -162,14 +162,14 @@ mod tests {
         assert_eq!(r.conflicts[0].resource, 1);
         assert_eq!(r.conflicts[0].ours, b"manual");
         assert_eq!(r.conflicts[0].theirs, b"collected");
-        assert_eq!(r.changes.get(1).unwrap().payload, b"manual", "冲突先保留 ours");
+        assert_eq!(find_change(&r.changes, 1).unwrap().payload, b"manual", "冲突先保留 ours");
     }
 
     #[test]
     fn new_theirs_resource_added() {
-        let r = merge3(&Changes::new(), &Changes::new(), &changes(vec![upd(7, "new")]));
+        let r = merge3(&Vec::new(), &Vec::new(), &changes(vec![upd(7, "new")]));
         assert!(r.conflicts.is_empty());
-        assert_eq!(r.changes.get(7).unwrap().payload, b"new");
+        assert_eq!(find_change(&r.changes, 7).unwrap().payload, b"new");
     }
 
     #[test]
@@ -177,6 +177,6 @@ mod tests {
         let base = changes(vec![upd(1, "old")]);
         let r = merge3(&base, &changes(vec![RawChange::delete(rid(1))]), &base);
         assert!(r.conflicts.is_empty());
-        assert!(r.changes.get(1).unwrap().is_delete());
+        assert!(find_change(&r.changes, 1).unwrap().is_delete());
     }
 }

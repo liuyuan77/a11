@@ -35,7 +35,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use rusqlite::{params, OptionalExtension};
 
-use a11::model::{block_id_from_wire, ServerMsg, WireBlock};
+use a11::model::{block_id_from_wire, ServerMsg, WireChanges};
 use a11::util::{datetime_text, to_raw, to_wire};
 
 use crate::flow_engine::{self, FlowSpec};
@@ -796,7 +796,7 @@ pub(crate) fn seal_migration(
     session: &Arc<Session>,
     migration_id: &str,
     device_id: &str,
-    block: &WireBlock,
+    block: &WireChanges,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
     let mig_id = raw_id(migration_id, "移交单 id")?;
@@ -840,7 +840,7 @@ pub(crate) fn seal_migration(
 
     let server = flow_engine::server_id(state)?;
     let now = a11::util::datetime_i64();
-    let end = block.end.trim();
+    let end = block.next_id.trim();
     if end.is_empty() {
         return Err(anyhow!("封存包缺少链尾 seq"));
     }
@@ -1455,10 +1455,11 @@ mod tests {
         s
     }
 
-    fn block(end: &str) -> WireBlock {
-        WireBlock {
+    fn block(end: &str) -> WireChanges {
+        WireChanges {
+            resource_id: a11::model::block_id_to_wire(1),
             id: "200".to_string(),
-            end: end.to_string(),
+            next_id: end.to_string(),
             changes: vec![a11::model::WireChange {
                 op: a11::sync::ChangeOp::Update.as_u8(),
                 resource: a11::model::block_id_to_wire(1),

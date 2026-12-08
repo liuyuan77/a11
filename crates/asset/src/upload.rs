@@ -16,7 +16,7 @@
 //! ④ `logout`（发完即退，GUI 停在流程视图提示成功，人工点退出按钮）。
 
 use anyhow::{anyhow, Context, Result};
-use a11::model::WireBlock;
+use a11::model::WireChanges;
 use a11_terminal::LocalTerminal;
 
 /// 上传参数（GUI 表单 / CLI 参数）。
@@ -37,7 +37,7 @@ pub struct UploadParams {
 /// - payload = IT 协议固定列 JSON（与服务端 `IT_ASSET_COLUMNS` 对齐），
 ///   人工确认字段一律留空 / 0——**机器采集的字段机器填，人工确认的字段 IT 填**；
 /// - `id` / `end` = 当前北京时间 time-id（十进制串，非全量包 `"0"`，不触发归档）。
-pub fn build_it_block(terminal_id: i64, d: &LocalTerminal, now: i64) -> WireBlock {
+pub fn build_it_block(terminal_id: i64, d: &LocalTerminal, now: i64) -> WireChanges {
     // 采集块构造已下沉到 `a11-terminal`（asset / nvwa 共用一份，避免两处漂移）。
     d.asset_block(terminal_id, now)
 }
@@ -131,6 +131,7 @@ pub fn push_local_assets(p: &UploadParams) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use a11::model::RawChange;
     use a11::sync::ChangeOp;
 
     fn sample() -> LocalTerminal {
@@ -157,13 +158,14 @@ mod tests {
     fn it_block_round_trips_through_into_domain() {
         let tid: i64 = 1971169510190001;
         let block = build_it_block(tid, &sample(), 1971169510192795);
-        // id/end = 最小区间十进制串（end 严格大于 id），非全量包
+        // id/next_id = 最小区间十进制串（next_id 严格大于 id），非全量包
+        assert_eq!(block.resource_id, a11::model::block_id_to_wire(a11::model::RESOURCE_ID_IT.as_i64()));
         assert_eq!(block.id, "1971169510192794");
-        assert_eq!(block.end, "1971169510192795");
+        assert_eq!(block.next_id, "1971169510192795");
         assert_ne!(block.id, "0");
         // 协议往返：into_domain 应还原 resource = 终端 id、op = Update
         let domain = block.into_domain().expect("into_domain 应成功");
-        let changes = domain.changes.into_vec();
+        let changes: Vec<RawChange> = domain.into_value().expect("载荷应按 Vec<RawChange> 解码");
         assert_eq!(changes.len(), 1);
         let c = &changes[0];
         assert_eq!(c.resource.as_i64(), tid);

@@ -27,7 +27,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use rusqlite::params;
 
-use a11::model::{block_id_from_wire, FlowView, ServerMsg, WireBlock};
+use a11::model::{block_id_from_wire, FlowView, ServerMsg, WireChanges};
 use a11::util::{to_raw, to_wire};
 
 use crate::flow_engine::{self, FlowSpec};
@@ -41,7 +41,7 @@ struct ConfirmPayload {
     device_id: String,
     /// 基线游标（块的起点 id），供拥有者设备做三方合并的 merge-base。
     base: String,
-    block: WireBlock,
+    block: WireChanges,
     /// 提交人（登录 uid，raw；0 = 1 号匿名资产工具）
     #[serde(default)]
     submitter: i64,
@@ -210,7 +210,7 @@ pub(crate) fn submit_flow(
     state: &AppState,
     session: &Arc<Session>,
     device_id: &str,
-    block: &WireBlock,
+    block: &WireChanges,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
     let me_raw = to_raw(&me)?;
@@ -431,7 +431,7 @@ pub(crate) fn resolve_flow(
     session: &Arc<Session>,
     flow_id: &str,
     device_id: &str,
-    block: &WireBlock,
+    block: &WireChanges,
     owner_wire: &str,
 ) -> Result<Vec<ServerMsg>> {
     let uploader = session.current_uid()?;
@@ -561,9 +561,9 @@ pub(crate) fn resolve_flow(
         )?;
         // ④ 合并结果按增量块追加进 it 链（与 push_it_block 同存储语义，不解读）。
         tx.execute(
-            "INSERT INTO res.it_chain (start,end,block,device_id,uploader,created_at) \
+            "INSERT INTO res.it_chain (start,next_id,block,device_id,uploader,created_at) \
              VALUES (?1,?2,?3,?4,?5,?6)",
-            params![block.id, block.end, block_json, device_id, uploader, now],
+            params![block.id, block.next_id, block_json, device_id, uploader, now],
         )?;
         // ④ 关单，棒回发起人。
         let seq: i64 = tx.query_row(
@@ -606,9 +606,9 @@ pub(crate) fn resolve_flow(
         "flow_resolved",
         &uploader,
         &format!(
-            "flow={flow_id} device={subject} owner={} merged block end={}",
+            "flow={flow_id} device={subject} owner={} merged block next_id={}",
             to_wire(owner),
-            block.end
+            block.next_id
         ),
     );
     Ok(vec![ServerMsg::FlowResolved {
@@ -644,10 +644,11 @@ mod tests {
     use a11::sync::ChangeOp;
     use std::time::Duration;
 
-    fn sample_block() -> WireBlock {
-        WireBlock {
+    fn sample_block() -> WireChanges {
+        WireChanges {
+            resource_id: a11::model::block_id_to_wire(1),
             id: "100".to_string(),
-            end: "101".to_string(),
+            next_id: "101".to_string(),
             changes: vec![WireChange {
                 op: ChangeOp::Update.as_u8(),
                 resource: a11::model::block_id_to_wire(1),
@@ -657,7 +658,7 @@ mod tests {
     }
 
     /// 一台设备的采集块（resource = 设备 id，payload 含终端资产列）。
-    fn device_block(tid: i64, now: i64) -> WireBlock {
+    fn device_block(tid: i64, now: i64) -> WireChanges {
         let payload = serde_json::json!({
             "terminal_id": tid,
             "cpu_model": "i7-12700",
@@ -668,9 +669,10 @@ mod tests {
             "os_version": "Windows 11",
             "os_install_time": now,
         });
-        WireBlock {
+        WireChanges {
+            resource_id: a11::model::block_id_to_wire(2),
             id: (now - 1).to_string(),
-            end: now.to_string(),
+            next_id: now.to_string(),
             changes: vec![WireChange {
                 op: ChangeOp::Update.as_u8(),
                 resource: block_id_to_wire(tid),
@@ -922,7 +924,7 @@ mod tests {
         // 旧版 asset 发的载荷没有新增字段：默认 0，不能因此解析失败。
         let raw = serde_json::json!({
             "device_id": "g", "base": "1",
-            "block": {"id": "1", "end": "2", "changes": []}
+            "block": {"resource_id": "1", "id": "1", "next_id": "2", "changes": []}
         })
         .to_string();
         let p = ConfirmPayload::parse(&raw).unwrap();

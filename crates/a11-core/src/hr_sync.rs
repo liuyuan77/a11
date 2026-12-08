@@ -7,7 +7,7 @@
 //!   `op`（显式 [`ChangeOp`]，不再靠 id 正负编码）、
 //!   `payload`（整行快照 JSON，不用字段级 diff）。
 //! - **上传前压缩时间段内数据**：一段待上传动作里，同 `resource`
-//!   只保留最后一次（`Changes::from_vec` 同 abs_id 后者覆盖），压成一个块。
+//!   只保留最后一次（`normalize_changes` 同 abs_id 后者覆盖），压成一个块。
 //! - **出站裁剪**：身份证原文（`id_card`）不进 payload；字段集与列顺序
 //!   按建表列顺序固定（§4 待定项 9）。
 //!
@@ -17,7 +17,8 @@
 use serde_json::{Map, Value};
 
 use crate::model::{
-    block_id_to_wire, parse_id, SystemTimeId, RawChange, ResourceId, WireBlock, WireChange, Changes,
+    block_id_to_wire, normalize_changes, parse_id, SystemTimeId, RawChange, ResourceId, WireChanges,
+    WireChange, RESOURCE_ID_HR,
 };
 use crate::sync::ChangeOp;
 
@@ -142,24 +143,24 @@ pub fn encode_action(action: &HrAction) -> Result<RawChange, String> {
 }
 
 /// 压缩一段时间内的动作：同 `resource` 只保留最后一次，按 resource 升序。
-/// 这就是「上传前先压缩时间段内的数据」——`Changes` 的不变量即按 abs_id 唯一 + 升序。
-pub fn compress_actions(actions: &[HrAction]) -> Result<Changes, String> {
+/// 这就是「上传前先压缩时间段内的数据」——`normalize_changes` 按 abs_id 唯一 + 升序。
+pub fn compress_actions(actions: &[HrAction]) -> Result<Vec<RawChange>, String> {
     let changes = actions.iter().map(encode_action).collect::<Result<Vec<_>, _>>()?;
-    Ok(Changes::from_vec(changes))
+    Ok(normalize_changes(changes))
 }
 
-/// 把压缩后的变更集合封装成线上块。
+/// 把压缩后的变更项集合封装成线上变更汇总。
 ///
-/// `start` / `end` 是块的区间坐标（十进制串，单调）：保留十进制——全量包哨兵
-/// `start == "0"` 被服务端与前端直接识别（§0A），且 `end` 作为游标透传。
-/// `changes[].resource` 是内部句柄，按 12/05 定稿用 **base64** 承载
-/// （[`block_id_to_wire`]）；`into_domain` 对十进制/ base64 均可解，兼容存量块。
-pub fn to_wire_block(changes: Changes, start: &str, end: &str) -> WireBlock {
-    WireBlock {
+/// `start` / `next_id` 是区间坐标（十进制串，单调）：保留十进制——全量包哨兵
+/// `start == "0"` 被服务端与前端直接识别（§0A），且 `next_id` 作为游标透传。
+/// 块级 `resource_id` 固定为人事资源锚点（这些块来自人事库）；
+/// `changes[].resource` 是内部句柄，按 12/05 定稿用 **base64** 承载。
+pub fn to_wire_changes(changes: Vec<RawChange>, start: &str, next_id: &str) -> WireChanges {
+    WireChanges {
+        resource_id: block_id_to_wire(RESOURCE_ID_HR.as_i64()),
         id: start.to_string(),
-        end: end.to_string(),
+        next_id: next_id.to_string(),
         changes: changes
-            .into_vec()
             .into_iter()
             .map(|c| WireChange {
                 op: c.op.as_u8(),
@@ -173,10 +174,10 @@ pub fn to_wire_block(changes: Changes, start: &str, end: &str) -> WireBlock {
     }
 }
 
-/// 一步到位：动作列表 → 压缩 → 线上块。
-pub fn actions_to_block(actions: &[HrAction], start: &str, end: &str) -> Result<WireBlock, String> {
+/// 一步到位：动作列表 → 压缩 → 线上变更汇总。
+pub fn actions_to_changes(actions: &[HrAction], start: &str, next_id: &str) -> Result<WireChanges, String> {
     let changes = compress_actions(actions)?;
-    Ok(to_wire_block(changes, start, end))
+    Ok(to_wire_changes(changes, start, next_id))
 }
 
 /// 把整行 JSON 从 Value 转成 Map（前端传对象时用）。
@@ -309,9 +310,10 @@ mod tests {
         let actions = vec![HrAction::update(r.clone(), row(&[
             ("user_id", json!(parse_id(&r).unwrap().as_i64())),
         ]))];
-        let block = actions_to_block(&actions, "0", "999").unwrap();
+        let block = actions_to_changes(&actions, "0", "999").unwrap();
+        assert_eq!(block.resource_id, block_id_to_wire(RESOURCE_ID_HR.as_i64()));
         assert_eq!(block.id, "0");
-        assert_eq!(block.end, "999");
+        assert_eq!(block.next_id, "999");
         assert_eq!(block.changes.len(), 1);
         assert_eq!(block.changes[0].op, ChangeOp::Update.as_u8());
         let dec = base64::Engine::decode(

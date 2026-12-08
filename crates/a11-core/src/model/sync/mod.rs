@@ -20,20 +20,24 @@
 //!
 //! - `change_op`：`ChangeOp` 操作枚举
 //! - `raw_change`：`RawChange`
-//! - `changes`：`Changes`
-//! - `block`：`Block`
+//! - `raw_change`：`RawChange`（变更原子）+ `normalize_changes` / `find_change` 集合工具
+//! - `changes`：顶层变更汇总 [`Changes`]（区间 + 归属 + 不透明字节载荷）
+//! - `merge3`：三方合并（预留能力，输入 `Vec<RawChange>`）
+//!
+//! 载荷编解码直接用 serde：`Changes::from_value` / `into_value` 泛型约束是
+//! `Serialize` / `DeserializeOwned`，**serde 的 trait 就是接口**，不自造编解码 trait。
+//! 变更项集合直接用 `Vec<RawChange>`（serde 为裸数组），无专用包装类型；
+//! `Changes` 不认识 `RawChange`，结构化视图由调用方显式 `into_value::<Vec<RawChange>>()` 取得。
 
-mod block;
 mod change_op;
 mod changes;
 mod merge3;
 mod raw_change;
 
-pub use block::{SystemBlock, Block};
 pub use change_op::ChangeOp;
-pub use changes::Changes;
+pub use changes::{Changes, SystemChanges};
 pub use merge3::{merge3, MergeConflict, MergeResult};
-pub use raw_change::RawChange;
+pub use raw_change::{find_change, normalize_changes, RawChange};
 
 // ============================================================
 // 错误类型
@@ -42,7 +46,12 @@ pub use raw_change::RawChange;
 /// 合并错误
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MergeError {
-    /// 不连续（self.end != next.id）
+    /// 资源不同（self.resource_id != next.resource_id）——跨资源拒合，防串货
+    DifferentResource {
+        expected: i64,
+        got: i64,
+    },
+    /// 不连续（self.next_id != next.id）
     NotContinuous {
         expected: i64,
         got: i64,
@@ -52,6 +61,9 @@ pub enum MergeError {
 impl std::fmt::Display for MergeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::DifferentResource { expected, got } => {
+                write!(f, "different resource: expected={}, got={}", expected, got)
+            }
             Self::NotContinuous { expected, got } => {
                 write!(f, "not continuous: expected id={}, got id={}", expected, got)
             }

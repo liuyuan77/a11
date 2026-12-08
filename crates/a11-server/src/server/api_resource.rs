@@ -21,7 +21,10 @@ use std::sync::Arc;
 use anyhow::{anyhow, Context, Result};
 use rusqlite::params;
 
-use a11::model::{block_id_to_wire, IdKind, ResourceView, ServerMsg, WireBlock, WireChange};
+use a11::model::{
+    block_id_to_wire, IdKind, ResourceView, ServerMsg, WireChanges, WireChange,
+    RESOURCE_ID_IDENTITY,
+};
 use a11::util::{to_raw, to_wire};
 use a11::sync::ChangeOp;
 
@@ -86,7 +89,7 @@ fn schema_statements() -> Vec<String> {
             "CREATE TABLE IF NOT EXISTS res.{chain} (",
             "seq INTEGER PRIMARY KEY AUTOINCREMENT,",
             "start TEXT NOT NULL,",
-            "end TEXT NOT NULL,",
+            "next_id TEXT NOT NULL,",
             "block TEXT NOT NULL,",
             "device_id TEXT NOT NULL DEFAULT '',",
             "uploader TEXT NOT NULL DEFAULT '',",
@@ -96,7 +99,7 @@ fn schema_statements() -> Vec<String> {
             "CREATE TABLE IF NOT EXISTS res.{hist} (",
             "seq INTEGER NOT NULL,",
             "start TEXT NOT NULL,",
-            "end TEXT NOT NULL,",
+            "next_id TEXT NOT NULL,",
             "block TEXT NOT NULL,",
             "device_id TEXT NOT NULL DEFAULT '',",
             "uploader TEXT NOT NULL DEFAULT '',",
@@ -180,10 +183,11 @@ fn is_it_asset_kind(kind: u16) -> bool {
 /// - `into_domain` 统一解 base64/十进制 resource；按 op 处理：删→标记删除，增/改/标记→投影字段。
 /// - 只投影固定资产列；指纹字段（machine_guid/system_uuid/cpu/mac/disk serial）不投影。
 /// - `terminal_id` 取 payload 的 `terminal_id`（资产行携带的归属终端），缺省用资源 id 自身。
-pub(crate) fn project_it_block(block: &WireBlock) -> Result<Vec<ProjectedAsset>> {
+pub(crate) fn project_it_block(block: &WireChanges) -> Result<Vec<ProjectedAsset>> {
     let domain = block.into_domain().map_err(|e| anyhow!(e))?;
+    let items: Vec<a11::model::RawChange> = domain.into_value().map_err(|e| anyhow!(e))?;
     let mut out = Vec::new();
-    for change in domain.changes.iter() {
+    for change in items.iter() {
         let kind = ((change.resource.as_i64() >> 48) & 0x3FFF) as u16;
         if !is_it_asset_kind(kind) {
             continue;
@@ -303,14 +307,15 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     let snapshot = serde_json::json!({ "users": users, "departments": departments });
     let payload = serde_json::to_vec(&snapshot)?;
 
-    // 身份副本块：resource 用 User kind 的固定 id（User:0 = PANGU 作锚，高 14 位即协议标识）。
-    let resource = block_id_to_wire(PANGU_ID);
-    let wire = WireBlock {
+    // 块级 resource_id = 身份库固定资源锚点（这是谁的货）；
+    // change 内 resource 仍用 User kind 的 PANGU_ID 作下层来源锚。
+    let wire = WireChanges {
+        resource_id: block_id_to_wire(RESOURCE_ID_IDENTITY.as_i64()),
         id: "0".to_string(),
-        end: a11::util::datetime_i64().to_string(),
+        next_id: a11::util::datetime_i64().to_string(),
         changes: vec![WireChange {
             op: ChangeOp::Insert.as_u8(),
-            resource,
+            resource: block_id_to_wire(PANGU_ID),
             payload: base64::engine::general_purpose::STANDARD.encode(&payload),
         }],
     };
@@ -324,22 +329,22 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     // 全量包：旧链整表转历史，再写入新块（清缓存语义）。
     tx.execute(
         &format!(
-            "INSERT INTO res.{hist} (seq,start,end,block,device_id,uploader,created_at,archived_at) \
-             SELECT seq,start,end,block,device_id,uploader,created_at,?1 FROM res.{chain}"
+            "INSERT INTO res.{hist} (seq,start,next_id,block,device_id,uploader,created_at,archived_at) \
+             SELECT seq,start,next_id,block,device_id,uploader,created_at,?1 FROM res.{chain}"
         ),
         params![now],
     )?;
     tx.execute(&format!("DELETE FROM res.{chain}"), [])?;
     tx.execute(
         &format!(
-            "INSERT INTO res.{chain} (start,end,block,device_id,uploader,created_at) \
+            "INSERT INTO res.{chain} (start,next_id,block,device_id,uploader,created_at) \
              VALUES ('0',?1,?2,'server','server',?3)"
         ),
-        params![wire.end, block_json, now],
+        params![wire.next_id, block_json, now],
     )?;
     tx.commit()?;
     drop(db);
-    state.audit("identity_snapshot", "server", &format!("全量身份块 end={}", wire.end));
+    state.audit("identity_snapshot", "server", &format!("全量身份块 next_id={}", wire.next_id));
     Ok(())
 }
 
@@ -360,7 +365,7 @@ pub(crate) fn pull_identity_block(state: &AppState) -> Result<Vec<ServerMsg>> {
     drop(db);
     let blocks = rows
         .into_iter()
-        .filter_map(|json| serde_json::from_str::<WireBlock>(&json).ok())
+        .filter_map(|json| serde_json::from_str::<WireChanges>(&json).ok())
         .collect();
     Ok(vec![ServerMsg::Blocks { blocks, has_more: false }])
 }
@@ -401,10 +406,11 @@ pub(crate) fn store_projected_assets(state: &AppState, assets: &[ProjectedAsset]
 /// 身份库 `main.terminals` 只是 11 列副本，服务器日常读写副本；但 IT 资源的完整
 /// 资产字段属于源库（用户 12/06 定调），所以块落库后同步写回源库，再由
 /// `a11::db::project_sources` 把锚点+归属投影进副本（这里只写源库字段）。
-pub(crate) fn store_projected_source_terminals(state: &AppState, block: &WireBlock) -> Result<()> {
+pub(crate) fn store_projected_source_terminals(state: &AppState, block: &WireChanges) -> Result<()> {
     let domain = block.clone().into_domain().map_err(|e| anyhow!(e))?;
+    let items: Vec<a11::model::RawChange> = domain.into_value().map_err(|e| anyhow!(e))?;
     let mut writes: Vec<(i64, Vec<(String, String, bool)>)> = Vec::new();
-    for change in &domain.changes {
+    for change in &items {
         let kind = ((change.resource.as_i64() >> 48) & 0x3FFF) as u16;
         if IdKind::from_u16(kind) != Some(IdKind::Terminal) {
             continue;
@@ -622,7 +628,7 @@ pub(crate) fn push_it_block(
     state: &AppState,
     session: &Arc<Session>,
     device_id: &str,
-    block: &WireBlock,
+    block: &WireChanges,
 ) -> Result<Vec<ServerMsg>> {
     let uploader =
         crate::api_sync::check_write_auth(state, session, device_id, SCOPE_IT)?;
@@ -640,8 +646,8 @@ pub(crate) fn push_it_block(
             tx.execute(
                 &format!(
                     "INSERT INTO res.{hist} \
-                     (seq,start,end,block,device_id,uploader,created_at,archived_at) \
-                     SELECT seq,start,end,block,device_id,uploader,created_at,?1 FROM res.{chain}"
+                     (seq,start,next_id,block,device_id,uploader,created_at,archived_at) \
+                     SELECT seq,start,next_id,block,device_id,uploader,created_at,?1 FROM res.{chain}"
                 ),
                 params![now],
             )?;
@@ -649,10 +655,10 @@ pub(crate) fn push_it_block(
         }
         tx.execute(
             &format!(
-                "INSERT INTO res.{chain} (start,end,block,device_id,uploader,created_at) \
+                "INSERT INTO res.{chain} (start,next_id,block,device_id,uploader,created_at) \
                  VALUES (?1,?2,?3,?4,?5,?6)"
             ),
-            params![block.id, block.end, payload, device_id, uploader, now],
+            params![block.id, block.next_id, payload, device_id, uploader, now],
         )?;
         tx.commit()?;
     }
@@ -672,7 +678,7 @@ pub(crate) fn push_it_block(
         &format!(
             "assets={} block_end={} device={}",
             assets.len(),
-            block.end,
+            block.next_id,
             device_id
         ),
     );
@@ -819,6 +825,7 @@ pub(crate) fn bind_resource(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use a11::model::RESOURCE_ID_IT;
     use a11::rusqlite::Connection;
     /// 在临时库上实跑建表 SQL，确认 schema 限定的 CREATE INDEX 语法正确、
     /// 表/索引齐全（防止只在编译期通过、运行期建表失败）。
@@ -914,9 +921,10 @@ mod tests {
         let payload = base64::engine::general_purpose::STANDARD.encode(
             serde_json::to_vec(&fields).unwrap(),
         );
-        let block = WireBlock {
+        let block = WireChanges {
+            resource_id: block_id_to_wire(RESOURCE_ID_IT.as_i64()),
             id: "0".to_string(),
-            end: "200".to_string(),
+            next_id: "200".to_string(),
             changes: vec![WireChange {
                 op: ChangeOp::Update.as_u8(),
                 resource: block_id_to_wire(tid as i64),
@@ -940,9 +948,10 @@ mod tests {
     #[test]
     fn project_it_block_delete_is_empty_values() {
         let tid = (0x0008u64 << 48) | 200; // Monitor kind
-        let block = WireBlock {
+        let block = WireChanges {
+            resource_id: block_id_to_wire(RESOURCE_ID_IT.as_i64()),
             id: "0".to_string(),
-            end: "200".to_string(),
+            next_id: "200".to_string(),
             changes: vec![WireChange {
                 op: ChangeOp::Delete.as_u8(),
                 resource: block_id_to_wire(tid as i64),
@@ -959,9 +968,10 @@ mod tests {
         use base64::Engine;
         let uid = (0x0000u64 << 48) | 300; // User kind：非 IT 资产，跳过
         let payload = base64::engine::general_purpose::STANDARD.encode(b"{}");
-        let block = WireBlock {
+        let block = WireChanges {
+            resource_id: block_id_to_wire(RESOURCE_ID_IT.as_i64()),
             id: "0".to_string(),
-            end: "200".to_string(),
+            next_id: "200".to_string(),
             changes: vec![WireChange {
                 op: ChangeOp::Insert.as_u8(),
                 resource: block_id_to_wire(uid as i64),

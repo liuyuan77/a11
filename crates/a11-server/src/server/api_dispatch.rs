@@ -25,7 +25,9 @@ use anyhow::{anyhow, Result};
 use rusqlite::{params, OptionalExtension};
 use serde_json::json;
 
-use a11::model::{DispatchView, ServerMsg, WireBlock};
+use a11::model::{
+    block_id_from_wire, DispatchView, ServerMsg, WireChanges, RESOURCE_ID_HR, RESOURCE_ID_IT,
+};
 use a11::util::{to_raw, to_wire};
 
 use crate::flow_engine;
@@ -73,7 +75,7 @@ pub(crate) fn dispatch_content(
     scope: &str,
     target: &str,
     summary: &str,
-    block: &WireBlock,
+    block: &WireChanges,
 ) -> Result<Vec<ServerMsg>> {
     let me = require_pangu_channel(state, session)?;
     let target_raw = to_raw(target)?;
@@ -84,8 +86,22 @@ pub(crate) fn dispatch_content(
     if block.changes.is_empty() {
         return Err(anyhow!("内容块为空：没有可下发的变化"));
     }
-    if block.id.is_empty() || block.end.is_empty() {
-        return Err(anyhow!("内容块缺少 id/end 游标"));
+    if block.resource_id.is_empty() {
+        return Err(anyhow!("内容块缺少 resource_id（上层归属必填）"));
+    }
+    if block.id.is_empty() || block.next_id.is_empty() {
+        return Err(anyhow!("内容块缺少 id/next_id 游标"));
+    }
+    // 服务器按块上 resource_id 路由分发：必须与目标 scope 的固定资源 ID 一致。
+    // 这是「资源 id 是服务器分发的依据」——不符即拒，防「张三的货给了李四」。
+    let expected = if scope == "hr" { RESOURCE_ID_HR } else { RESOURCE_ID_IT };
+    let got_raw = block_id_from_wire(&block.resource_id)
+        .ok_or_else(|| anyhow!("内容块 resource_id 无法识别"))?;
+    if got_raw != expected.as_i64() {
+        return Err(anyhow!(
+            "块 resource_id({got_raw}) 与分发 scope({scope}) 不符，期望 {}",
+            expected.as_i64()
+        ));
     }
     if block
         .changes
@@ -111,8 +127,8 @@ pub(crate) fn dispatch_content(
             tx.execute(
                 &format!(
                     "INSERT INTO res.{hist} \
-                     (seq,start,end,block,device_id,uploader,created_at,target_user,archived_at) \
-                     SELECT seq,start,end,block,device_id,uploader,created_at,target_user,?1 \
+                     (seq,start,next_id,block,device_id,uploader,created_at,target_user,archived_at) \
+                     SELECT seq,start,next_id,block,device_id,uploader,created_at,target_user,?1 \
                      FROM res.{table}"
                 ),
                 params![now],
@@ -121,10 +137,10 @@ pub(crate) fn dispatch_content(
         }
         tx.execute(
             &format!(
-                "INSERT INTO res.{table} (start,end,block,device_id,uploader,created_at,target_user) \
+                "INSERT INTO res.{table} (start,next_id,block,device_id,uploader,created_at,target_user) \
                  VALUES (?1,?2,?3,'',?4,?5,?6)"
             ),
-            params![block.id, block.end, payload, uploader, now, target_raw],
+            params![block.id, block.next_id, payload, uploader, now, target_raw],
         )?;
         let seq = tx.last_insert_rowid();
         tx.commit()?;
@@ -164,7 +180,7 @@ pub(crate) fn dispatch_content(
             "scope={scope} target={} block={}..{} count={} seq={seq} flow={}",
             to_wire(target_raw),
             block.id,
-            block.end,
+            block.next_id,
             block.changes.len(),
             to_wire(flow_id)
         ),
@@ -313,10 +329,11 @@ mod tests {
         s
     }
 
-    fn sample_block(now: i64) -> WireBlock {
-        WireBlock {
+    fn sample_block(now: i64) -> WireChanges {
+        WireChanges {
+            resource_id: a11::model::block_id_to_wire(RESOURCE_ID_HR.as_i64()),
             id: (now - 1).to_string(),
-            end: now.to_string(),
+            next_id: now.to_string(),
             changes: vec![a11::model::WireChange {
                 op: 2,
                 resource: block_id_to_wire(100),
@@ -428,7 +445,7 @@ mod tests {
             let db = st.db.lock().unwrap();
             let json = serde_json::to_string(&sample_block(now)).unwrap();
             db.execute(
-                "INSERT INTO res.hr_chain (start,end,block,device_id,uploader,created_at,target_user) \
+                "INSERT INTO res.hr_chain (start,next_id,block,device_id,uploader,created_at,target_user) \
                  VALUES (?1,?2,?3,'','1',0,0)",
                 params![now.to_string(), (now + 1).to_string(), json],
             )
@@ -443,7 +460,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn pull_blocks(state: &AppState, scope: &str, me: i64) -> (Vec<WireBlock>, String) {
+    fn pull_blocks(state: &AppState, scope: &str, me: i64) -> (Vec<WireChanges>, String) {
         let msgs = crate::api_resource::pull_scope_blocks(state, scope, me, "", 200).unwrap();
         match &msgs[0] {
             ServerMsg::HrBlocks { blocks, cursor, .. } => (blocks.clone(), cursor.clone()),

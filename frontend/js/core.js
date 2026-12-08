@@ -198,8 +198,9 @@ const S = {
   msgs: {},
   // 每个会话的历史分页状态：{ cursor, hasMore, loaded }
   history: {},
-  // 增量块同步游标（domain Block.end 的十进制字符串）
-  blockCursor: '',
+  // 增量变更汇总同步游标：一个群一份会话资源，按 resource_id 分别记 next_id
+  // 形如 { [resourceIdWire]: nextIdWire }，不同资源的区间不混用
+  blockCursors: {},
   active: null,
   tool: 'chat',
   unread: {}

@@ -11,7 +11,7 @@ use crate::{DefaultId, DefaultTimeId};
 
 /// 资源统一标识：包装 TimeId，供 sync::RawChange 使用。
 ///
-/// - 正数：正常资源（新增 / 修改，由与 Block.id 比较决定）
+/// - 正数：正常资源（新增 / 修改，由与 Changes.id 比较决定）
 /// - 负数：删除标记（`-ID`，绝对值为资源时间）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -42,6 +42,27 @@ impl From<DefaultTimeId> for ResourceId {
         Self::new(t)
     }
 }
+
+// ============================================================
+// 三库固定资源锚点 ID（块级 resource_id，2026-12-08 定稿）
+// ============================================================
+//
+// 身份库 / IT 资源 / 人事资源各分配一个固定 ID，kind = Resource(0x0002)、
+// time = 1/2/3。它们是这三份「广义资源」在上层归属/分发/接收比对中的真源：
+// 块自带 resource_id = 「这是谁的货」，与 resources.owner_id（拥有者，随移交变）
+// 是两个维度。int 编码 = (0x0002 << 48) | time。
+
+/// 固定资源锚点：高位 = Resource kind(0x0002)，低位 = time。
+pub const fn fixed_resource_id(time: i64) -> ResourceId {
+    ResourceId::new(DefaultTimeId::new(((IdKind::Resource as i64) << 48) | time))
+}
+
+/// 身份库固定资源 ID（time = 1）。
+pub const RESOURCE_ID_IDENTITY: ResourceId = fixed_resource_id(1);
+/// IT 资源库固定资源 ID（time = 2）。
+pub const RESOURCE_ID_IT: ResourceId = fixed_resource_id(2);
+/// 人事资源库固定资源 ID（time = 3）。
+pub const RESOURCE_ID_HR: ResourceId = fixed_resource_id(3);
 
 /// 资源类型定义（元数据记录，非枚举）。
 ///

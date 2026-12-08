@@ -14,7 +14,7 @@
 服务端为 HTTP(S)：静态网页 + /api/cmd（命令）+ /api/events（事件轮询），
 本测试用 urllib + Cookie 模拟浏览器会话，覆盖：
 单人录入、登录、全员权限、私聊复用、群聊、消息收发、离线缓存补发、
-历史分页、增量 Block 同步、静态网页服务。
+历史分页、增量变更汇总 同步、静态网页服务。
 """
 import atexit
 import http.cookiejar
@@ -240,13 +240,13 @@ def main():
     assert not ids1 & ids2, "分页出现重复"
     print("[9] 消息历史分页无重复")
 
-    # ---------- 10) 增量 Block ----------
+    # ---------- 10) 增量变更汇总 ----------
     blocks1 = admin.call("pull_blocks", since="", limit=200)[0]
     assert blocks1["evt"] == "blocks" and len(blocks1["blocks"]) >= 1
     end = blocks1["blocks"][-1]["end"]
     blocks2 = admin.call("pull_blocks", since=end, limit=200)[0]
     assert all(not b["changes"] for b in blocks2["blocks"]), "游标推进后应无新变更"
-    print("[10] 增量 Block 单调无重叠")
+    print("[10] 增量变更汇总 单调无重叠")
 
     for c in (admin, alice, bob, carol):
         c.call("logout")

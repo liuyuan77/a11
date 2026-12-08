@@ -1,157 +1,145 @@
-//! 块内的变更集合
+//! 变更汇总（Changes）
 //!
-//! 封装 `Vec<RawChange>`，强制不变量：
+//! 变更汇总是同步的最小原子单元：某一份广义资源在 `[id, next_id)` 区间内的
+//! **净变化**——不是变更操作的集合，而是去掉中间过程后剩下的结果
+//! （画了又删只剩删，删了又画只剩画）。
 //!
-//! - 按资源绝对 ID **唯一**
-//! - 按绝对 ID **升序**
+//! # 设计要点：不关心内容
 //!
-//! 序列化透明为 `Vec<RawChange>`（`#[serde(transparent)]`）。
+//! [`Changes`] 是**纯载体**：`changes` 字段是不透明字节 `Vec<u8>`，本结构
+//! 不解释、不解析、不修改这些字节。这让同一套汇总能承载任何内容
+//! （变更项、消息、计划、流程载荷），内容格式由使用方定义。
+//!
+//! 需要结构化视图时显式走 [`Changes::from_value`] / [`Changes::into_value`]，
+//! 直接用 serde 的 `Serialize` / `Deserialize` 编解码——**serde 的 trait 就是接口**，
+//! 不再自造编解码 trait。值只要能序列化成字节，就能装进本载体。
+//!
+//! # 结构
+//!
+//! - `resource_id`：**上层归属**——这份汇总是谁的货（目标资源 ID，必填）。
+//!   没有它，`id` / `next_id` 会在各资源间打架（张三的货给了李四）；
+//!   它也是服务器分发的依据、终端接收时身份比对的源头。
+//! - `id` / `next_id`：资源内序号，左闭右开 `[id, next_id)`；`next_id` = 下一汇总起点。
+//! - `changes`：区间内的净变化载荷（不透明字节，Changes 不解释）。
+//!
+//! # 不变量
+//!
+//! - `next_id > id`（区间非空）；
+//! - 连续性判定必须**先比 `resource_id` 相同**再比序号，跨资源拒合。
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::RawChange;
+use crate::resource::ResourceId;
+use crate::time::TimeId;
+
+use super::AdvanceError;
 
 // ============================================================
 // Changes
 // ============================================================
 
-/// 块内的变更集合
+/// 变更汇总：某份资源在 `[id, next_id)` 的净变化载体。
 ///
-/// # 不变量
-///
-/// - 按资源绝对 ID **唯一**（同一资源只有一条净变化）
-/// - 按绝对 ID **升序**排列
-///
-/// # 序列化
-///
-/// 透明为 `Vec<RawChange>`，JSON 格式与裸 `Vec` 一致。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Changes {
-    items: Vec<RawChange>,
+/// 泛型 `OFFSET_MS` 与时区 `TimeId` 保持一致；`resource_id` 复用 [`ResourceId`]
+/// （与 `RawChange.resource` 同一类型），高 14 位 `IdKind` 可参与协议分派。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Changes<const OFFSET_MS: i64> {
+    /// 上层归属：这份汇总是谁的货（目标资源 ID，必填）。
+    pub resource_id: ResourceId,
+    /// 区间起点（闭）
+    pub id: TimeId<OFFSET_MS>,
+    /// 区间终点（开）= 下一汇总起点
+    pub next_id: TimeId<OFFSET_MS>,
+    /// 不透明载荷：Changes 不解释这些字节，内容格式由使用方定义。
+    pub changes: Vec<u8>,
 }
 
-impl Changes {
-    // ============================================================
-    // 构造
-    // ============================================================
+// 默认时区下的变更汇总：权威定义在 `crate::system`，这里重导出便于 `model::sync` 路径使用。
+pub use crate::system::SystemChanges;
 
-    /// 空集合
-    pub const fn new() -> Self {
-        Self { items: Vec::new() }
-    }
-
-    /// 从 `Vec` 构造（去重 + 排序）
+impl<const OFFSET_MS: i64> Changes<OFFSET_MS> {
+    /// 新建变更汇总（字节载荷原样存放，不做任何解释）
     ///
-    /// 同一 `abs_id` 的项，后者覆盖前者。
-    pub fn from_vec(v: Vec<RawChange>) -> Self {
-        use std::collections::BTreeMap;
-        let mut map: BTreeMap<i64, RawChange> = BTreeMap::new();
-        for c in v {
-            map.insert(c.abs_id(), c);
-        }
-        Self {
-            items: map.into_values().collect(),
-        }
+    /// # Panics
+    ///
+    /// `next_id <= id` 时 panic（区间必须非空）
+    pub fn new(
+        resource_id: ResourceId,
+        id: TimeId<OFFSET_MS>,
+        next_id: TimeId<OFFSET_MS>,
+        changes: Vec<u8>,
+    ) -> Self {
+        assert!(next_id.is_after(&id), "next_id must be > id");
+        Self { resource_id, id, next_id, changes }
     }
 
-    /// 转为 `Vec`（按序）
-    pub fn into_vec(self) -> Vec<RawChange> {
-        self.items
+    /// 空变更汇总（字节载荷为空）
+    pub fn empty(
+        resource_id: ResourceId,
+        id: TimeId<OFFSET_MS>,
+        next_id: TimeId<OFFSET_MS>,
+    ) -> Self {
+        Self { resource_id, id, next_id, changes: Vec::new() }
     }
 
-    // ============================================================
-    // 查询
-    // ============================================================
-
-    pub fn len(&self) -> usize {
-        self.items.len()
+    /// 由任意可序列化值构造：serde_json 编成不透明字节载荷。
+    ///
+    /// `Changes` 不认识 `T` 的具体类型，只要求它能序列化；接口即 serde 的 trait。
+    pub fn from_value<T: Serialize + ?Sized>(
+        resource_id: ResourceId,
+        id: TimeId<OFFSET_MS>,
+        next_id: TimeId<OFFSET_MS>,
+        value: &T,
+    ) -> Result<Self, serde_json::Error> {
+        Ok(Self::new(resource_id, id, next_id, serde_json::to_vec(value)?))
     }
 
+    /// 把不透明字节载荷反序列化成调用方指定的类型 `T`。
+    pub fn into_value<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
+        serde_json::from_slice(&self.changes)
+    }
+
+    /// 是否覆盖某版本（左闭右开）
+    pub fn covers(&self, version: TimeId<OFFSET_MS>) -> bool {
+        !version.is_before(&self.id) && version.is_before(&self.next_id)
+    }
+
+    /// 是否到达资源当前版本
+    pub fn is_latest(&self, resource_next_id: TimeId<OFFSET_MS>) -> bool {
+        self.next_id == resource_next_id
+    }
+
+    /// 区间长度（版本跨度）
+    pub fn span(&self) -> i64 {
+        self.next_id.as_i64() - self.id.as_i64()
+    }
+
+    /// 载荷是否为空（只看字节，不解释内容）
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.changes.is_empty()
     }
 
-    pub fn iter(&self) -> std::slice::Iter<'_, RawChange> {
-        self.items.iter()
+    /// 是否与下一变更汇总连续：**同资源**且 `self.next_id == next.id`
+    pub fn is_continuous_with(&self, next: &Self) -> bool {
+        self.resource_id == next.resource_id && self.next_id == next.id
     }
 
-    pub fn as_slice(&self) -> &[RawChange] {
-        &self.items
-    }
-
-    /// 按绝对 ID 查找
-    pub fn get(&self, abs_id: i64) -> Option<&RawChange> {
-        self.items
-            .binary_search_by_key(&abs_id, |c| c.abs_id())
-            .ok()
-            .map(|i| &self.items[i])
-    }
-
-    /// 是否包含某资源
-    pub fn contains(&self, abs_id: i64) -> bool {
-        self.items
-            .binary_search_by_key(&abs_id, |c| c.abs_id())
-            .is_ok()
-    }
-
-    // ============================================================
-    // 修改
-    // ============================================================
-
-    /// 插入或覆盖（保持有序 + 唯一）
+    /// 推进 `next_id`（单调）
     ///
-    /// 同 `abs_id` 的旧项被新项替换。
-    pub fn upsert(&mut self, change: RawChange) {
-        let key = change.abs_id();
-        match self.items.binary_search_by_key(&key, |c| c.abs_id()) {
-            Ok(idx) => self.items[idx] = change,
-            Err(idx) => self.items.insert(idx, change),
+    /// 前置：`new_next_id > self.next_id`
+    pub fn advance_next_id(
+        &mut self,
+        new_next_id: TimeId<OFFSET_MS>,
+    ) -> Result<(), AdvanceError> {
+        if !new_next_id.is_after(&self.next_id) {
+            return Err(AdvanceError::NotMonotonic {
+                current: self.next_id.as_i64(),
+                got: new_next_id.as_i64(),
+            });
         }
-    }
-
-    /// 移除某资源
-    pub fn remove(&mut self, abs_id: i64) -> Option<RawChange> {
-        match self.items.binary_search_by_key(&abs_id, |c| c.abs_id()) {
-            Ok(idx) => Some(self.items.remove(idx)),
-            Err(_) => None,
-        }
-    }
-
-    /// 清空
-    pub fn clear(&mut self) {
-        self.items.clear();
-    }
-
-    // ============================================================
-    // 合并
-    // ============================================================
-
-    /// 合并另一集合（后者覆盖前者）
-    ///
-    /// 同 `abs_id` 的项，`other` 中的覆盖 `self` 中的。
-    pub fn merge(&mut self, other: Changes) {
-        for c in other.items {
-            self.upsert(c);
-        }
-    }
-}
-
-impl<'a> IntoIterator for &'a Changes {
-    type Item = &'a RawChange;
-    type IntoIter = std::slice::Iter<'a, RawChange>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.items.iter()
-    }
-}
-
-impl IntoIterator for Changes {
-    type Item = RawChange;
-    type IntoIter = std::vec::IntoIter<RawChange>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.items.into_iter()
+        self.next_id = new_next_id;
+        Ok(())
     }
 }
 
@@ -162,192 +150,164 @@ impl IntoIterator for Changes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::principal::ResourceId;
+    use crate::sync::{normalize_changes, RawChange};
     use crate::time::{TimeId, SYSTEM_TZ_OFFSET_MS};
 
     const U: i64 = SYSTEM_TZ_OFFSET_MS;
+    const OWNER: i64 = 1000; // 汇总级归属资源
+
+    fn tid(v: i64) -> TimeId<U> {
+        TimeId::new(v)
+    }
 
     fn rid(v: i64) -> ResourceId {
         ResourceId::new(TimeId::<U>::new(v))
     }
 
+    fn empty_cs(id: i64, next_id: i64) -> Changes<U> {
+        Changes::empty(rid(OWNER), tid(id), tid(next_id))
+    }
+
+    // 测试用值：可序列化的普通结构（证明 Changes 可承载任意 serde 值，不止变更项）
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
     // ---------- 构造 ----------
 
     #[test]
-    fn test_new_empty() {
-        let c = Changes::new();
-        assert!(c.is_empty());
-        assert_eq!(c.len(), 0);
+    fn test_new_opaque_bytes() {
+        let c = Changes::new(rid(OWNER), tid(10), tid(20), vec![1, 2, 3]);
+        assert_eq!(c.resource_id, rid(OWNER));
+        assert_eq!(c.id.as_i64(), 10);
+        assert_eq!(c.next_id.as_i64(), 20);
+        // 字节原样存放，不解释
+        assert_eq!(c.changes, vec![1, 2, 3]);
+        assert!(!c.is_empty());
     }
 
     #[test]
-    fn test_from_vec_sorts() {
-        let c = Changes::from_vec(vec![
-            RawChange::alive(rid(300), vec![]),
-            RawChange::alive(rid(100), vec![]),
-            RawChange::alive(rid(200), vec![]),
-        ]);
-        assert_eq!(c.len(), 3);
-        assert_eq!(c.as_slice()[0].abs_id(), 100);
-        assert_eq!(c.as_slice()[1].abs_id(), 200);
-        assert_eq!(c.as_slice()[2].abs_id(), 300);
-    }
-
-    #[test]
-    fn test_from_vec_dedup() {
-        let c = Changes::from_vec(vec![
-            RawChange::alive(rid(100), vec![1]),
-            RawChange::alive(rid(100), vec![2]),
-        ]);
-        assert_eq!(c.len(), 1);
-        assert_eq!(c.get(100).unwrap().payload, vec![2]);
-    }
-
-    // ---------- upsert / remove ----------
-
-    #[test]
-    fn test_upsert_insert() {
-        let mut c = Changes::new();
-        c.upsert(RawChange::alive(rid(100), vec![1]));
-        c.upsert(RawChange::alive(rid(200), vec![2]));
-        assert_eq!(c.len(), 2);
-        assert_eq!(c.as_slice()[0].abs_id(), 100);
-        assert_eq!(c.as_slice()[1].abs_id(), 200);
-    }
-
-    #[test]
-    fn test_upsert_overwrite() {
-        let mut c = Changes::new();
-        c.upsert(RawChange::alive(rid(100), vec![1]));
-        c.upsert(RawChange::alive(rid(100), vec![2]));
-        assert_eq!(c.len(), 1);
-        assert_eq!(c.get(100).unwrap().payload, vec![2]);
-    }
-
-    #[test]
-    fn test_upsert_delete_overwrite() {
-        let mut c = Changes::new();
-        c.upsert(RawChange::alive(rid(100), vec![1]));
-        c.upsert(RawChange::deleted(rid(100)));
-        assert_eq!(c.len(), 1);
-        assert!(c.get(100).unwrap().is_delete());
-    }
-
-    #[test]
-    fn test_remove() {
-        let mut c = Changes::new();
-        c.upsert(RawChange::alive(rid(100), vec![1]));
-        let removed = c.remove(100);
-        assert!(removed.is_some());
+    fn test_empty() {
+        let c = empty_cs(10, 20);
+        assert!(c.changes.is_empty());
         assert!(c.is_empty());
     }
 
     #[test]
-    fn test_remove_missing() {
-        let mut c = Changes::new();
-        assert!(c.remove(100).is_none());
+    #[should_panic(expected = "next_id must be > id")]
+    fn test_new_invalid_range() {
+        let _ = Changes::new(rid(OWNER), tid(20), tid(10), Vec::new());
     }
 
-    // ---------- 查询 ----------
+    // ---------- 值编解码（from_value / into_value，serde 即接口）----------
 
     #[test]
-    fn test_contains() {
-        let mut c = Changes::new();
-        c.upsert(RawChange::alive(rid(100), vec![]));
-        assert!(c.contains(100));
-        assert!(!c.contains(200));
-    }
-
-    #[test]
-    fn test_get() {
-        let mut c = Changes::new();
-        c.upsert(RawChange::alive(rid(100), vec![1]));
-        assert!(c.get(100).is_some());
-        assert!(c.get(200).is_none());
-    }
-
-    // ---------- 合并 ----------
-
-    #[test]
-    fn test_merge_same_resource() {
-        let mut a = Changes::new();
-        a.upsert(RawChange::alive(rid(100), vec![1]));
-
-        let mut b = Changes::new();
-        b.upsert(RawChange::alive(rid(100), vec![2]));
-
-        a.merge(b);
-        assert_eq!(a.len(), 1);
-        assert_eq!(a.get(100).unwrap().payload, vec![2]);
+    fn test_value_roundtrip_arbitrary_type() {
+        // Changes 不认识 Point 的语义，只按 serde 编解码
+        let p = Point { x: 3, y: 4 };
+        let c = Changes::from_value(rid(OWNER), tid(10), tid(20), &p).unwrap();
+        let back: Point = c.into_value().unwrap();
+        assert_eq!(back, p);
     }
 
     #[test]
-    fn test_merge_alive_then_delete() {
-        let mut a = Changes::new();
-        a.upsert(RawChange::alive(rid(100), vec![1]));
-
-        let mut b = Changes::new();
-        b.upsert(RawChange::deleted(rid(100)));
-
-        a.merge(b);
-        assert_eq!(a.len(), 1);
-        assert!(a.get(100).unwrap().is_delete());
+    fn test_value_decode_error_surfaces() {
+        // 空字节不是合法 Point 编码，serde_json 错误原样上抛
+        let c = empty_cs(10, 20);
+        assert!(c.into_value::<Point>().is_err());
     }
 
     #[test]
-    fn test_merge_delete_then_alive() {
-        let mut a = Changes::new();
-        a.upsert(RawChange::deleted(rid(100)));
+    fn test_change_items_as_value() {
+        // Vec<RawChange> 只是可序列化的一种值，不是 Changes 的捆绑字段
+        let items: Vec<RawChange> = Vec::new();
+        let c = Changes::from_value(rid(OWNER), tid(10), tid(20), &items).unwrap();
+        let back: Vec<RawChange> = c.into_value().unwrap();
+        assert!(back.is_empty());
 
-        let mut b = Changes::new();
-        b.upsert(RawChange::alive(rid(100), vec![2]));
+        // 多条变更走 normalize_changes 去重排序后作为值
+        let many = normalize_changes(vec![
+            RawChange::insert(rid(200), vec![2]),
+            RawChange::insert(rid(100), vec![1]),
+        ]);
+        let c = Changes::from_value(rid(OWNER), tid(10), tid(20), &many).unwrap();
+        let back: Vec<RawChange> = c.into_value().unwrap();
+        assert_eq!(back.len(), 2);
+        assert_eq!(back[0].abs_id(), 100);
+    }
 
-        a.merge(b);
-        assert_eq!(a.len(), 1);
-        assert!(!a.get(100).unwrap().is_delete());
+    // ---------- 覆盖 / 长度 / 最新 ----------
+
+    #[test]
+    fn test_covers() {
+        let c = empty_cs(10, 20);
+        assert!(!c.covers(tid(9)));
+        assert!(c.covers(tid(10)));
+        assert!(c.covers(tid(15)));
+        assert!(c.covers(tid(19)));
+        assert!(!c.covers(tid(20)));
+        assert!(!c.covers(tid(21)));
     }
 
     #[test]
-    fn test_merge_different_resources() {
-        let mut a = Changes::new();
-        a.upsert(RawChange::alive(rid(100), vec![1]));
-
-        let mut b = Changes::new();
-        b.upsert(RawChange::alive(rid(200), vec![2]));
-
-        a.merge(b);
-        assert_eq!(a.len(), 2);
-        assert_eq!(a.as_slice()[0].abs_id(), 100);
-        assert_eq!(a.as_slice()[1].abs_id(), 200);
+    fn test_span() {
+        assert_eq!(empty_cs(10, 20).span(), 10);
     }
 
     #[test]
-    fn test_merge_sorted() {
-        let mut a = Changes::new();
-        a.upsert(RawChange::alive(rid(300), vec![]));
-
-        let mut b = Changes::new();
-        b.upsert(RawChange::alive(rid(100), vec![]));
-        b.upsert(RawChange::alive(rid(200), vec![]));
-
-        a.merge(b);
-        assert_eq!(a.as_slice()[0].abs_id(), 100);
-        assert_eq!(a.as_slice()[1].abs_id(), 200);
-        assert_eq!(a.as_slice()[2].abs_id(), 300);
+    fn test_is_latest() {
+        let c = empty_cs(10, 20);
+        assert!(c.is_latest(tid(20)));
+        assert!(!c.is_latest(tid(21)));
     }
 
-    // ---------- 序列化 ----------
+    // ---------- 连续性（同资源 + 序号）----------
 
     #[test]
-    fn test_serde_transparent() {
-        let mut c = Changes::new();
-        c.upsert(RawChange::alive(rid(100), vec![1]));
+    fn test_is_continuous() {
+        let a = empty_cs(10, 20);
+        let b = empty_cs(20, 30);
+        let c = empty_cs(25, 30);
+        assert!(a.is_continuous_with(&b));
+        assert!(!a.is_continuous_with(&c));
+    }
 
+    #[test]
+    fn test_not_continuous_different_resource() {
+        // 序号连续但资源不同 → 不连续（张三的货不接李四链）
+        let a = empty_cs(10, 20);
+        let mut b = empty_cs(20, 30);
+        b.resource_id = rid(2000);
+        assert!(!a.is_continuous_with(&b));
+    }
+
+    // ---------- 推进 ----------
+
+    #[test]
+    fn test_advance_next_id() {
+        let mut c = empty_cs(10, 20);
+        c.advance_next_id(tid(30)).unwrap();
+        assert_eq!(c.next_id.as_i64(), 30);
+    }
+
+    #[test]
+    fn test_advance_next_id_not_monotonic() {
+        let mut c = empty_cs(10, 20);
+        assert!(c.advance_next_id(tid(15)).is_err());
+    }
+
+    // ---------- 序列化（整块结构，与值编解码无关）----------
+
+    #[test]
+    fn test_serde_transparent_bytes() {
+        let c = Changes::new(rid(OWNER), tid(10), tid(20), vec![1, 2, 3]);
         let json = serde_json::to_string(&c).unwrap();
-        // transparent：直接是数组
-        assert!(json.starts_with('['));
-
-        let back: Changes = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.len(), 1);
+        let back: Changes<U> = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.resource_id, rid(OWNER));
+        assert_eq!(back.id.as_i64(), 10);
+        assert_eq!(back.next_id.as_i64(), 20);
+        assert_eq!(back.changes, vec![1, 2, 3]);
     }
 }
