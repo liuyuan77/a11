@@ -197,11 +197,12 @@ pub fn row(pairs: &[(&str, Value)]) -> Map<String, Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{IdKind, TimeId};
+    use crate::model::IdKind;
+    use crate::DefaultTimeId;
     use serde_json::json;
 
     fn rid(time: i64, kind: IdKind) -> String {
-        TimeId::<{ crate::time::SYSTEM_TZ_OFFSET_MS }>::new(time)
+        DefaultTimeId::new(time)
             .to_id(kind)
             .as_i64()
             .to_string()

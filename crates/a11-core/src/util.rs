@@ -21,7 +21,7 @@ pub fn to_raw(s: &str) -> Result<i64> {
 
 /// 领域原始 i64 → 线上 id（十进制字符串）。
 pub fn to_wire(raw: i64) -> String {
-    id_string(crate::model::Id::<{ crate::system::SYSTEM_TZ_OFFSET_MS }>::from_raw(raw))
+    id_string(crate::DefaultId::from_raw(raw))
 }
 
 /// 当前北京时间戳字符串 `YYYY-MM-DD HH:MM:SS`（用项目自有 DateTime，不引 chrono）。
@@ -197,8 +197,8 @@ pub fn guid_hex_from_value(v: &crate::rusqlite::types::Value) -> String {
 /// 从领域 Id 的 48 位时间戳还原 `YYYY-MM-DD HH:MM:SS`（与 [`now`] 同格式）。
 /// 用于已去掉 `created_at` 列的表（如 `groups`），协议层继续输出时间。
 pub fn datetime_of_id(raw: i64) -> String {
-    use crate::model::{SystemDateTime, Duration, Id};
-    let id = Id::<{ crate::system::SYSTEM_TZ_OFFSET_MS }>::from_raw(raw);
+    use crate::model::{SystemDateTime, Duration};
+    let id = crate::DefaultId::from_raw(raw);
     let dt = SystemDateTime::from_duration(Duration::from_millis(id.time_bits()));
     let (y, mo, d, h, mi, s, _) = dt.ymd_hms();
     format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")

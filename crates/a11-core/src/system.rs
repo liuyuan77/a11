@@ -1,29 +1,31 @@
-//! 系统级常量：**时区**
+//! 系统时区：兼容层与守护测试
 //!
 //! 全项目只有一个时区约定：**北京时间（Asia/Shanghai，UTC+8）**。
-//! 这是本 crate 里**唯一**允许提到时区的地方——业务代码一律用这里的别名与常量，
-//! 不再直接引用 `Timezone::BEIJING`、也不出现 `UTC`（TLS 证书例外，证书本来就必须是 UTC）。
+//! **真源在 `lib.rs` 顶层**：常量 `DEFAULT_TZ_OFFSET_MS` 与 `Default*` 类型别名。
+//! 本文件只把旧路径 `SYSTEM_TZ_OFFSET_MS` / `System*` 重导出过去，值完全等同，
+//! 让既有调用点零改动继续可用；新代码请用 `a11::Default*`。
 //!
-//! # 为什么要有这一层
+//! `Timezone::BEIJING` 只允许出现在 `lib.rs`（真源）与 server 的 `tls.rs`（证书必须 UTC），
+//! 别处出现即被 `no_second_timezone_in_business_code` 拦下。
 //!
-//! - **单一权威**：偏移、名字、类型别名集中在一处，换时区只改这一文件，
-//!   业务代码零改动（`System*` 名字不变，只有它背后的偏移变）。
-//! - **与地名解耦**：类型名表达的是「系统时区」这个约定，不是「北京」这个地点。
-//!   部署到别处或多地域时，`SystemBlock` 不会变成谎话。
-//! - **编译期校验仍在**：`TimeId` / `Block` / `Id` 的泛型 `OFFSET_MS` 是编译期常量，
-//!   由这里的 `SYSTEM_TZ_OFFSET_MS` 提供——**不要**改成运行时常量，那会丢掉编译期保证。
+//! # 为什么分两层
+//!
+//! - **默认别名在 crate 根**：`DefaultTimeId` 等就在 `a11::` 下，业务代码不再手写
+//!   `TimeId<{ 偏移量 }>`，也不必绕进 `system` 模块找类型。
+//! - **旧名不删**：`SystemId` / `SystemTimeId` 等是 `Default*` 的重导出，兼容既有代码。
+//! - **编译期校验仍在**：`TimeId` / `Block` / `Id` 的泛型 `OFFSET_MS` 仍是编译期常量，
+//!   由 `DEFAULT_TZ_OFFSET_MS` 提供；需要别的时区直接 `TimeId<{OTHER}>`，泛型保持开放。
 //!
 //! # 存储约定
 //!
 //! 库里存的是**绝对毫秒**（`TimeId` 的 48 位、`created_at` 等整数列），与显示时区无关；
 //! 时区只作用于两件事：①把毫秒还原成 `YYYY-MM-DD HH:MM:SS`；②把用户输入的日期解析成毫秒。
-//! 这两件事都只走 `model::time` 的类型（`SystemDateTime`），不在业务里手写偏移量。
+//! 这两件事都只走 `model::time` 的类型（`DefaultDateTime`），不在业务里手写偏移量。
 
-/// 系统时区偏移（毫秒）。北京 = UTC+8。
+/// 系统时区偏移（毫秒）。兼容重导出：**真源在 lib.rs 的 `DEFAULT_TZ_OFFSET_MS`**。
 ///
-/// 唯一来源：`const_time::Timezone::BEIJING`。业务代码请引用本常量，
-/// 不要直接写 `28800000` 或 `Timezone::BEIJING`。
-pub const SYSTEM_TZ_OFFSET_MS: i64 = const_time::Timezone::BEIJING;
+/// 业务代码请优先用 lib.rs 的 `Default*` 别名；本名只为旧调用点保留，值恒等。
+pub use crate::DEFAULT_TZ_OFFSET_MS as SYSTEM_TZ_OFFSET_MS;
 
 /// 系统时区名（IANA）。前端格式化、日志、导出文件头用它。
 pub const SYSTEM_TZ_NAME: &str = "Asia/Shanghai";
@@ -35,26 +37,29 @@ pub const SYSTEM_TZ_LABEL: &str = "北京时间（UTC+8）";
 // 系统时区下的领域类型（业务代码只用这些名字）
 // ============================================================
 
-/// 系统时区下的 ID（kind + 48 位时间）
-pub type SystemId = crate::model::id::Id<{ SYSTEM_TZ_OFFSET_MS }>;
-/// 系统时区下的 ID 生成器（盘古建库、各表发号用）
-pub type SystemTimeId = crate::model::id::TimeId<{ SYSTEM_TZ_OFFSET_MS }>;
-/// 系统时区下的数据块（块链、流程全量块）
-pub type SystemBlock = crate::model::sync::Block<{ SYSTEM_TZ_OFFSET_MS }>;
-/// 系统时区下的日期时间（显示还原、输入解析）
-pub type SystemDateTime = const_time::BeijingDateTime;
-/// 系统时区下的时间区间
-pub type SystemTimeRange = const_time::BeijingTimeRange;
-/// 系统时区下的用户
-pub type SystemUser = crate::model::principal::User<{ SYSTEM_TZ_OFFSET_MS }>;
-/// 系统时区下的组（群 / 部门）
-pub type SystemGroup = crate::model::principal::Group<{ SYSTEM_TZ_OFFSET_MS }>;
-/// 系统时区下的关系
-pub type SystemRelation = crate::model::principal::Relation<{ SYSTEM_TZ_OFFSET_MS }>;
-/// 系统时区下的关系集
-pub type SystemRelationSet = crate::model::principal::RelationSet<{ SYSTEM_TZ_OFFSET_MS }>;
-/// 系统时区下的终端
-pub type SystemTerminal = crate::model::principal::Terminal<{ SYSTEM_TZ_OFFSET_MS }>;
+// 以下 System* 是 lib.rs 中 Default* 的兼容重导出（值/类型完全等同）。
+// 新代码请用 `a11::Default*`；旧路径继续可用，不会造成第二套时区。
+
+/// 兼容名：见 [`crate::DefaultId`]
+pub use crate::DefaultId as SystemId;
+/// 兼容名：见 [`crate::DefaultTimeId`]
+pub use crate::DefaultTimeId as SystemTimeId;
+/// 兼容名：见 [`crate::DefaultBlock`]
+pub use crate::DefaultBlock as SystemBlock;
+/// 兼容名：见 [`crate::DefaultDateTime`]
+pub use crate::DefaultDateTime as SystemDateTime;
+/// 兼容名：见 [`crate::DefaultTimeRange`]
+pub use crate::DefaultTimeRange as SystemTimeRange;
+/// 兼容名：见 [`crate::DefaultUser`]
+pub use crate::DefaultUser as SystemUser;
+/// 兼容名：见 [`crate::DefaultGroup`]
+pub use crate::DefaultGroup as SystemGroup;
+/// 兼容名：见 [`crate::DefaultRelation`]
+pub use crate::DefaultRelation as SystemRelation;
+/// 兼容名：见 [`crate::DefaultRelationSet`]
+pub use crate::DefaultRelationSet as SystemRelationSet;
+/// 兼容名：见 [`crate::DefaultTerminal`]
+pub use crate::DefaultTerminal as SystemTerminal;
 
 // ============================================================
 // 守护：业务代码不得再引入第二个时区口径
@@ -64,13 +69,14 @@ pub type SystemTerminal = crate::model::principal::Terminal<{ SYSTEM_TZ_OFFSET_M
 mod tests {
     use super::*;
 
-    /// 遍历 workspace 里各 crate 的 `src/**/*.rs`，只认 `SYSTEM_TZ_*` 与 `System*`。
+    /// 遍历 workspace 里各 crate 的 `src/**/*.rs`，只认 `DEFAULT_TZ_*` 与 `Default*`
+    ///（旧名 `SYSTEM_TZ_*` / `System*` 是重导出，等同可用）。
     ///
     /// 禁止：`Timezone::BEIJING`（绕过系统常量）、`BEIJING_OFFSET_MS`（旧名字）、
     /// `UtcDateTime`（业务里用 UTC 会与存储/显示口径打架）、其它 `Timezone::XXX`。
     ///
     /// 白名单只有两处：
-    /// - 本文件（定义的落脚点）；
+    /// - `a11-core/src/lib.rs`（常量与 `Default*` 别名的真源）；
     /// - `a11-server/src/server/tls.rs`（证书有效期按规范必须是 UTC）。
     #[test]
     fn no_second_timezone_in_business_code() {
@@ -93,7 +99,7 @@ mod tests {
             walk(&src, &mut |path, text| {
                 scanned += 1;
                 let name = path.to_string_lossy().replace('\\', "/");
-                if name.ends_with("a11-core/src/system.rs")
+                if name.ends_with("a11-core/src/lib.rs")
                     || name.ends_with("a11-server/src/server/tls.rs")
                 {
                     return;
@@ -114,7 +120,7 @@ mod tests {
         assert!(scanned > 0, "没扫到源码，守护失效");
         assert!(
             bad.is_empty(),
-            "业务代码出现第二个时区口径（请改用 crate::system::SYSTEM_TZ_OFFSET_MS / System*）：\n{}",
+            "业务代码出现第二个时区口径（请改用 crate::DEFAULT_TZ_OFFSET_MS / Default*）：\n{}",
             bad.join("\n")
         );
     }
@@ -138,6 +144,23 @@ mod tests {
     #[test]
     fn system_tz_is_utc_plus_eight() {
         assert_eq!(SYSTEM_TZ_OFFSET_MS, 8 * 60 * 60 * 1000);
+        assert_eq!(SYSTEM_TZ_OFFSET_MS, crate::DEFAULT_TZ_OFFSET_MS);
         assert_eq!(SYSTEM_TZ_NAME, "Asia/Shanghai");
+    }
+
+    /// 兼容名与默认名必须是同一类型/同一常量，不得出现第二套时区。
+    #[test]
+    fn default_and_system_aliases_are_identical() {
+        let a: SystemTimeId = SystemTimeId::new(12345);
+        let b: crate::DefaultTimeId = a; // 类型相同才能直接赋值
+        assert_eq!(a.as_i64(), b.as_i64());
+
+        let id: SystemId = crate::DefaultId::from_raw(42);
+        let _same: crate::DefaultId = id;
+        let block: SystemBlock = crate::DefaultBlock::empty(
+            crate::DefaultTimeId::new(1),
+            crate::DefaultTimeId::new(2),
+        );
+        let _same2: crate::DefaultBlock = block;
     }
 }

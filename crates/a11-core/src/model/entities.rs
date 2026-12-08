@@ -22,6 +22,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 use crate::id::Id;
+use crate::{DefaultId, DefaultTimeId};
 
 /// 线上 payload 使用的 base64 引擎（标准字母表，带 padding）。
 fn b64() -> base64::engine::general_purpose::GeneralPurpose {
@@ -29,12 +30,12 @@ fn b64() -> base64::engine::general_purpose::GeneralPurpose {
 }
 
 /// 领域 Id → 线上字符串（**十进制**；用于工号 / 消息 / 部门等全站句柄）
-pub fn id_string(id: Id<{ crate::system::SYSTEM_TZ_OFFSET_MS }>) -> String {
+pub fn id_string(id: DefaultId) -> String {
     id.as_i64().to_string()
 }
 
 /// 线上字符串 → 领域 Id（**十进制**；非法串返回 None）
-pub fn parse_id(s: &str) -> Option<Id<{ crate::system::SYSTEM_TZ_OFFSET_MS }>> {
+pub fn parse_id(s: &str) -> Option<DefaultId> {
     s.parse::<i64>().ok().map(Id::from_raw)
 }
 
@@ -155,7 +156,7 @@ impl WireBlock {
     /// 校验：op ∈ 1..=4、resource id 合法、区间非空（end > id）、payload base64 合法；
     /// 同一 resource 的重复 change 由 [`Changes::from_vec`] 去重（后者覆盖）。
     pub fn into_domain(&self) -> Result<crate::sync::SystemBlock, String> {
-        use crate::model::{ResourceId, TimeId};
+        use crate::model::ResourceId;
         use crate::sync::{Block, ChangeOp, Changes, RawChange};
 
         let id_raw = block_id_from_wire(&self.id)
@@ -178,13 +179,13 @@ impl WireBlock {
             let payload = b64()
                 .decode(&c.payload)
                 .map_err(|_| format!("payload base64 非法：{}", c.resource))?;
-            let resource = ResourceId::new(TimeId::<{ crate::system::SYSTEM_TZ_OFFSET_MS }>::new(res_raw));
+            let resource = ResourceId::new(DefaultTimeId::new(res_raw));
             changes.push(RawChange { op, resource, payload });
         }
 
         Ok(Block::new(
-            TimeId::<{ crate::system::SYSTEM_TZ_OFFSET_MS }>::new(id_raw),
-            TimeId::<{ crate::system::SYSTEM_TZ_OFFSET_MS }>::new(end_raw),
+            DefaultTimeId::new(id_raw),
+            DefaultTimeId::new(end_raw),
             Changes::from_vec(changes),
         ))
     }
@@ -199,7 +200,7 @@ mod tests {
 
     #[test]
     fn test_id_roundtrip() {
-        let id = TimeId::<{ crate::system::SYSTEM_TZ_OFFSET_MS }>::new(12345).to_id(IdKind::Group);
+        let id = DefaultTimeId::new(12345).to_id(IdKind::Group);
         let s = id_string(id);
         assert_eq!(parse_id(&s), Some(id));
         assert_eq!(parse_id("not-a-number"), None);

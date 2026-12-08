@@ -6,7 +6,8 @@
 
 pub mod model;
 
-// 系统级常量（时区）= 全项目唯一权威，业务代码只用这里的 SYSTEM_TZ_* 与 System*
+// 系统时区：常量真源在下面的 lib.rs 顶层（DEFAULT_TZ_OFFSET_MS），
+// system.rs 只做 SYSTEM_TZ_* / System* 的兼容重导出与守护测试。
 pub mod system;
 
 pub mod db;
@@ -40,3 +41,39 @@ pub use model as protocol;
 
 // 依赖重导出：下游（pangu 等）直接用 a11::rusqlite，避免版本漂移
 pub use rusqlite;
+
+// ============================================================
+// 默认时区常量与默认领域类型（crate 级，唯一权威）
+// ============================================================
+//
+// 用户 2026-12-08 定调：像 BeijingTimeId 一样定义「默认 TimeId」，
+// 时区常量放在 lib.rs，业务代码用默认别名，不再手写 `TimeId<{...}>` 泛型实参。
+// 泛型本身仍开放，需要别的时区时直接 `TimeId<{OTHER_OFFSET}>`，通用性不减。
+
+/// 系统默认时区偏移（毫秒）。当前定调 = 北京时间（UTC+8）。
+///
+/// 这是全项目唯一的时区偏移真源。业务代码不要直接写 `Timezone::BEIJING`
+/// 或裸数字，一律走 [`DefaultTimeId`] / [`DefaultId`] / [`DefaultBlock`] 等别名；
+/// 兼容名 `SYSTEM_TZ_OFFSET_MS` 由 `system.rs` 重导出，两者值恒等。
+pub const DEFAULT_TZ_OFFSET_MS: i64 = const_time::Timezone::BEIJING;
+
+/// 默认时区下的时间标识生成器（发号、块起点、ID 时间解码都用它）。
+pub type DefaultTimeId = model::id::TimeId<{ DEFAULT_TZ_OFFSET_MS }>;
+/// 默认时区下的 ID。
+pub type DefaultId = model::id::Id<{ DEFAULT_TZ_OFFSET_MS }>;
+/// 默认时区下的数据块（块链、流程全量块）。
+pub type DefaultBlock = model::sync::Block<{ DEFAULT_TZ_OFFSET_MS }>;
+/// 默认时区下的日期时间（显示还原、输入解析）。
+pub type DefaultDateTime = const_time::BeijingDateTime;
+/// 默认时区下的时间区间。
+pub type DefaultTimeRange = const_time::BeijingTimeRange;
+/// 默认时区下的用户。
+pub type DefaultUser = model::principal::User<{ DEFAULT_TZ_OFFSET_MS }>;
+/// 默认时区下的组（群 / 部门）。
+pub type DefaultGroup = model::principal::Group<{ DEFAULT_TZ_OFFSET_MS }>;
+/// 默认时区下的关系。
+pub type DefaultRelation = model::principal::Relation<{ DEFAULT_TZ_OFFSET_MS }>;
+/// 默认时区下的关系集。
+pub type DefaultRelationSet = model::principal::RelationSet<{ DEFAULT_TZ_OFFSET_MS }>;
+/// 默认时区下的终端。
+pub type DefaultTerminal = model::principal::Terminal<{ DEFAULT_TZ_OFFSET_MS }>;

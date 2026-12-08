@@ -47,11 +47,11 @@ impl<const OFFSET_MS: i64> Terminal<OFFSET_MS> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::id::TimeId;
+    use crate::{DefaultId, DefaultTimeId};
 
     /// 测试辅助：用时间值构造设备 id
-    fn dev_id(time: i64) -> Id<{ crate::system::SYSTEM_TZ_OFFSET_MS }> {
-        TimeId::<{ crate::system::SYSTEM_TZ_OFFSET_MS }>::new(time).to_id(IdKind::Terminal)
+    fn dev_id(time: i64) -> DefaultId {
+        DefaultTimeId::new(time).to_id(IdKind::Terminal)
     }
 
     #[test]
@@ -59,7 +59,7 @@ mod tests {
         let d = SystemTerminal::new(
             dev_id(1000),
             "PC-01".into(),
-            TimeId::<{ crate::system::SYSTEM_TZ_OFFSET_MS }>::new(1).to_id(IdKind::User),
+            DefaultTimeId::new(1).to_id(IdKind::User),
         );
         assert!(d.is_terminal());
         assert_eq!(d.name, "PC-01");
