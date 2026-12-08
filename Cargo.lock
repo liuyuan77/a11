@@ -1211,9 +1211,9 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "const-time"
-version = "1.0.0"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7525e04c8e88690759528138c92550dde1a73705a42bb3474cc8c1f5f06d7afa"
+checksum = "a74526423ea73cc5fc07bc7a799c71501acf1d7e4dc4c5ab7335291df72267c3"
 
 [[package]]
 name = "constant_time_eq"

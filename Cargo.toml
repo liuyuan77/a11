@@ -35,7 +35,9 @@ ammonia = "4.2"
 rfd = "0.15"
 
 # 独立零依赖时间库（全 const / 时区泛型 / i64 毫秒），从 crates.io 引用（源码在 E:\source\const-time）
-const-time = "1.0"
+# 1.2 起支持 tz-beijing/tz-utc feature 与 DEFAULT_OFFSET_MS / DefaultDateTime 等默认时区 API，
+# A11 的默认时区真源直接取 const_time::DEFAULT_OFFSET_MS，不再自己写死 Timezone::BEIJING。
+const-time = "1.2"
 # 鸿蒙：架构内核（领域模型 / 建库 / 花名册解析），server 与 pangu 共用
 a11-core = { path = "crates/a11-core" }
 # 设备采集核心：pangu / nvwa / asset 共用，只此一份

@@ -11,7 +11,7 @@
 //! （依赖 serde 与 Id/IdKind），仍由 `id` 模块提供。
 
 pub use const_time::{
-    BeijingDateTime as SystemDateTime, BeijingTimeRange as SystemTimeRange, DateTime, Duration,
+    DateTime, DefaultDateTime as SystemDateTime, DefaultTimeRange as SystemTimeRange, Duration,
     Period, TimeRange, Timezone, UtcDateTime, UtcTimeRange,
 };
 

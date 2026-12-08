@@ -5,8 +5,9 @@
 //! 本文件只把旧路径 `SYSTEM_TZ_OFFSET_MS` / `System*` 重导出过去，值完全等同，
 //! 让既有调用点零改动继续可用；新代码请用 `a11::Default*`。
 //!
-//! `Timezone::BEIJING` 只允许出现在 `lib.rs`（真源）与 server 的 `tls.rs`（证书必须 UTC），
-//! 别处出现即被 `no_second_timezone_in_business_code` 拦下。
+//! 默认时区真源在 const-time 的 `DEFAULT_OFFSET_MS`（`tz-beijing`/`tz-utc` feature），
+//! lib.rs 只是重导出；除 `lib.rs` 与 server 的 `tls.rs`（证书必须 UTC）外不得再写
+//! `Timezone::BEIJING` / `Timezone::DEFAULT`，由 `no_second_timezone_in_business_code` 拦下。
 //!
 //! # 为什么分两层
 //!
