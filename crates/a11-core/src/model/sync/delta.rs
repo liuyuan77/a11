@@ -84,11 +84,6 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
         serde_json::from_slice(&self.payload)
     }
 
-    /// 是否覆盖某版本（左闭右开）
-    pub fn covers(&self, version: TimeId<OFFSET_MS>) -> bool {
-        !version.is_before(&self.id) && version.is_before(&self.next_id)
-    }
-
     /// 是否到达资源当前版本
     pub fn is_latest(&self, resource_next_id: TimeId<OFFSET_MS>) -> bool {
         self.next_id == resource_next_id
@@ -222,18 +217,7 @@ mod tests {
         assert_eq!(back[0].abs_id(), 100);
     }
 
-    // ---------- 覆盖 / 长度 / 最新 ----------
-
-    #[test]
-    fn test_covers() {
-        let c = empty_cs(10, 20);
-        assert!(!c.covers(tid(9)));
-        assert!(c.covers(tid(10)));
-        assert!(c.covers(tid(15)));
-        assert!(c.covers(tid(19)));
-        assert!(!c.covers(tid(20)));
-        assert!(!c.covers(tid(21)));
-    }
+    // ---------- 长度 / 最新 ----------
 
     #[test]
     fn test_span() {
