@@ -23,8 +23,8 @@ use anyhow::{anyhow, Result};
 use rusqlite::{params, OptionalExtension};
 
 use a11::model::{
-    normalize_changes, Changes, IdKind, Message, RawChange, ResourceId,
-    ServerConversation as Conversation, ServerMsg, WireChanges, SystemTimeId,
+    normalize_changes, Delta, IdKind, Message, RawChange, ResourceId,
+    ServerConversation as Conversation, ServerMsg, WireDelta, SystemTimeId,
 };
 
 use crate::flow_engine::{
@@ -529,7 +529,7 @@ pub(crate) fn list_messages(
     }])
 }
 
-/// 增量变更汇总：**一个群（含 2 人私聊）一份会话资源**，下行按会话资源分块。
+/// 增量包：**一个群（含 2 人私聊）一份会话资源**，下行按会话资源分块。
 ///
 /// 每块自带块级 `resource_id` = 该群的会话资源 id（`ensure_conv_resource` 登记），
 /// 服务器据此分发、终端据此验身份；`cursors` 按该 id 分别记 `next_id`，
@@ -553,7 +553,7 @@ pub(crate) fn pull_blocks(
             .collect::<std::result::Result<Vec<_>, _>>()?
     };
 
-    let mut blocks: Vec<WireChanges> = Vec::new();
+    let mut blocks: Vec<WireDelta> = Vec::new();
     let mut has_more = false;
     for conv_raw in conversations {
         // 会话资源尚未登记（该群还没发过消息）则跳过——没有内容可同步。
@@ -612,9 +612,9 @@ pub(crate) fn pull_blocks(
         );
         // 块级归属 = 会话资源（一群一资源）；下层 change 仍指向具体消息实体。
         let owner = ResourceId::new(SystemTimeId::new(conv_res));
-        let cs = Changes::from_value(owner, start, end, &changes)
+        let cs = Delta::from_value(owner, start, end, &changes)
             .map_err(|e| anyhow!("聊天载荷编码失败：{e}"))?;
-        blocks.push(WireChanges::from_domain(&cs).map_err(|e| anyhow!(e))?);
+        blocks.push(WireDelta::from_domain(&cs).map_err(|e| anyhow!(e))?);
     }
     Ok(vec![ServerMsg::Blocks { blocks, has_more }])
 }

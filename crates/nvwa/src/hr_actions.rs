@@ -94,9 +94,9 @@ fn drain_rows(conn: &Connection) -> Result<Vec<(u8, String, String)>, String> {
 
 /// 把队列压缩成一个待上传块（不发送、不清队列）。
 ///
-/// `start` / `next_id` 为变更汇总区间坐标：start 用首动作时的游标（这里统一用 "0" 之外
-/// 的时间戳），next_id 用压缩块最大资源 id，交给调用方决定。返回 (WireChanges, 压缩后条数)。
-pub fn compress_pending() -> Result<(a11::model::WireChanges, usize), String> {
+/// `start` / `next_id` 为增量包区间坐标：start 用首动作时的游标（这里统一用 "0" 之外
+/// 的时间戳），next_id 用压缩块最大资源 id，交给调用方决定。返回 (WireDelta, 压缩后条数)。
+pub fn compress_pending() -> Result<(a11::model::WireDelta, usize), String> {
     let conn = open()?;
     let rows = drain_rows(&conn)?;
     if rows.is_empty() {
@@ -109,7 +109,7 @@ pub fn compress_pending() -> Result<(a11::model::WireChanges, usize), String> {
         actions.push(HrAction { op: ChangeOp::from_u8(*op).unwrap(), resource: resource.clone(), fields: fmap });
     }
     // 区间坐标：start = 队列最小 seq 对应的时间不可得，这里用 "0" 保留给全量包；
-    // 增量变更汇总 start 用当前时间，next_id 用 start 后 +1（块坐标只作单调标识，链序另由服务端 seq 维护）。
+    // 增量包 start 用当前时间，next_id 用 start 后 +1（块坐标只作单调标识，链序另由服务端 seq 维护）。
     let now = a11::util::datetime_i64();
     let start = now.to_string();
     let next_id = (now + 1).to_string();

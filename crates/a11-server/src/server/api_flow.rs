@@ -27,7 +27,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use rusqlite::params;
 
-use a11::model::{block_id_from_wire, FlowView, ServerMsg, WireChanges};
+use a11::model::{block_id_from_wire, FlowView, ServerMsg, WireDelta};
 use a11::util::{to_raw, to_wire};
 
 use crate::flow_engine::{self, FlowSpec};
@@ -41,7 +41,7 @@ struct ConfirmPayload {
     device_id: String,
     /// 基线游标（块的起点 id），供拥有者设备做三方合并的 merge-base。
     base: String,
-    block: WireChanges,
+    block: WireDelta,
     /// 提交人（登录 uid，raw；0 = 1 号匿名资产工具）
     #[serde(default)]
     submitter: i64,
@@ -210,7 +210,7 @@ pub(crate) fn submit_flow(
     state: &AppState,
     session: &Arc<Session>,
     device_id: &str,
-    block: &WireChanges,
+    block: &WireDelta,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
     let me_raw = to_raw(&me)?;
@@ -431,7 +431,7 @@ pub(crate) fn resolve_flow(
     session: &Arc<Session>,
     flow_id: &str,
     device_id: &str,
-    block: &WireChanges,
+    block: &WireDelta,
     owner_wire: &str,
 ) -> Result<Vec<ServerMsg>> {
     let uploader = session.current_uid()?;
@@ -644,8 +644,8 @@ mod tests {
     use a11::model::ChangeOp;
     use std::time::Duration;
 
-    fn sample_block() -> WireChanges {
-        WireChanges {
+    fn sample_block() -> WireDelta {
+        WireDelta {
             resource_id: a11::model::block_id_to_wire(1),
             id: "100".to_string(),
             next_id: "101".to_string(),
@@ -658,7 +658,7 @@ mod tests {
     }
 
     /// 一台设备的采集块（resource = 设备 id，payload 含终端资产列）。
-    fn device_block(tid: i64, now: i64) -> WireChanges {
+    fn device_block(tid: i64, now: i64) -> WireDelta {
         let payload = serde_json::json!({
             "terminal_id": tid,
             "cpu_model": "i7-12700",
@@ -669,7 +669,7 @@ mod tests {
             "os_version": "Windows 11",
             "os_install_time": now,
         });
-        WireChanges {
+        WireDelta {
             resource_id: a11::model::block_id_to_wire(2),
             id: (now - 1).to_string(),
             next_id: now.to_string(),

@@ -11,7 +11,7 @@
 //!   已有记录不会被覆盖。
 //!
 //! 存储策略：`storage_mode` 1=增量（过程物）/ 2=全量（结果物）。
-//! 注意"是否全量包"另由 `Changes.id == 0` 判定，与 storage_mode 无关。
+//! 注意"是否全量包"另由 `Delta.id == 0` 判定，与 storage_mode 无关。
 
 use anyhow::Result;
 use rusqlite::{params, Connection};

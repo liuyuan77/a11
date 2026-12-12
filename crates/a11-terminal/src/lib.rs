@@ -319,8 +319,8 @@ impl LocalTerminal {
     /// - payload = IT 协议固定列 JSON（与服务端 `IT_ASSET_COLUMNS` 对齐），
     ///   人工确认字段一律留空 / 0——机器采集的字段机器填，人工字段 IT 填；
     /// - `id` / `end` = 当前北京时间 time-id（非全量包 `"0"`，不触发归档）。
-    pub fn asset_block(&self, terminal_id: i64, now: i64) -> a11::model::WireChanges {
-        use a11::model::{block_id_to_wire, payload_to_wire, SystemTimeId, WireChanges, WireChange};
+    pub fn asset_block(&self, terminal_id: i64, now: i64) -> a11::model::WireDelta {
+        use a11::model::{block_id_to_wire, payload_to_wire, SystemTimeId, WireDelta, WireChange};
         let payload = serde_json::json!({
             "terminal_id": terminal_id,
             "cpu_model": self.cpu_model,
@@ -340,7 +340,7 @@ impl LocalTerminal {
             "purchase_date": 0,
         });
         let next_id = SystemTimeId::new(now);
-        WireChanges {
+        WireDelta {
             // 块级归属：采集内容是 IT 资产台账，走 IT 资源固定 ID（以流程发给 IT）。
             resource_id: a11::model::block_id_to_wire(
                 a11::model::RESOURCE_ID_IT.as_i64(),

@@ -20,19 +20,19 @@
 //! # 文件结构
 //!
 //! - `raw_change`：`RawChange`（变更原子）+ `normalize_changes` / `find_change` 集合工具
-//! - `changes`：顶层变更汇总 [`Changes`]（区间 + 归属 + 不透明字节载荷）
+//! - `delta`：顶层增量包 [`Delta`]（区间 + 归属 + 不透明字节载荷）
 //! - `merge3`：三方合并（预留能力，输入 `Vec<RawChange>`）
 //!
-//! 载荷编解码直接用 serde：`Changes::from_value` / `into_value` 泛型约束是
+//! 载荷编解码直接用 serde：`Delta::from_value` / `into_value` 泛型约束是
 //! `Serialize` / `DeserializeOwned`，**serde 的 trait 就是接口**，不自造编解码 trait。
 //! 变更项集合直接用 `Vec<RawChange>`（serde 为裸数组），无专用包装类型；
-//! `Changes` 不认识 `RawChange`，结构化视图由调用方显式 `into_value::<Vec<RawChange>>()` 取得。
+//! `Delta` 不认识 `RawChange`，结构化视图由调用方显式 `into_value::<Vec<RawChange>>()` 取得。
 
-mod changes;
+mod delta;
 mod merge3;
 mod raw_change;
 
-pub use changes::{Changes, SystemChanges};
+pub use delta::{Delta, SystemDelta};
 pub use merge3::{merge3, MergeConflict, MergeResult};
 pub use raw_change::{find_change, normalize_changes, RawChange};
 

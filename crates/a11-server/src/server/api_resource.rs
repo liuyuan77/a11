@@ -22,7 +22,7 @@ use anyhow::{anyhow, Context, Result};
 use rusqlite::params;
 
 use a11::model::{
-    block_id_to_wire, IdKind, ResourceTypeView, ResourceView, ServerMsg, WireChanges, WireChange,
+    block_id_to_wire, IdKind, ResourceTypeView, ResourceView, ServerMsg, WireDelta, WireChange,
     RESOURCE_ID_IDENTITY,
 };
 use a11::util::{to_raw, to_wire};
@@ -183,7 +183,7 @@ fn is_it_asset_kind(kind: u16) -> bool {
 /// - `into_domain` 统一解 base64/十进制 resource；按 op 处理：删→标记删除，增/改/标记→投影字段。
 /// - 只投影固定资产列；指纹字段（machine_guid/system_uuid/cpu/mac/disk serial）不投影。
 /// - `terminal_id` 取 payload 的 `terminal_id`（资产行携带的归属终端），缺省用资源 id 自身。
-pub(crate) fn project_it_block(block: &WireChanges) -> Result<Vec<ProjectedAsset>> {
+pub(crate) fn project_it_block(block: &WireDelta) -> Result<Vec<ProjectedAsset>> {
     let domain = block.into_domain().map_err(|e| anyhow!(e))?;
     let items: Vec<a11::model::RawChange> = domain.into_value().map_err(|e| anyhow!(e))?;
     let mut out = Vec::new();
@@ -309,7 +309,7 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
 
     // 块级 resource_id = 身份库固定资源锚点（这是谁的货）；
     // change 内 resource 仍用 User kind 的 PANGU_ID 作下层来源锚。
-    let wire = WireChanges {
+    let wire = WireDelta {
         resource_id: block_id_to_wire(RESOURCE_ID_IDENTITY.as_i64()),
         id: "0".to_string(),
         next_id: a11::util::datetime_i64().to_string(),
@@ -365,7 +365,7 @@ pub(crate) fn pull_identity_block(state: &AppState) -> Result<Vec<ServerMsg>> {
     drop(db);
     let blocks = rows
         .into_iter()
-        .filter_map(|json| serde_json::from_str::<WireChanges>(&json).ok())
+        .filter_map(|json| serde_json::from_str::<WireDelta>(&json).ok())
         .collect();
     Ok(vec![ServerMsg::Blocks { blocks, has_more: false }])
 }
@@ -406,7 +406,7 @@ pub(crate) fn store_projected_assets(state: &AppState, assets: &[ProjectedAsset]
 /// 身份库 `main.terminals` 只是 11 列副本，服务器日常读写副本；但 IT 资源的完整
 /// 资产字段属于源库（用户 12/06 定调），所以块落库后同步写回源库，再由
 /// `a11::db::project_sources` 把锚点+归属投影进副本（这里只写源库字段）。
-pub(crate) fn store_projected_source_terminals(state: &AppState, block: &WireChanges) -> Result<()> {
+pub(crate) fn store_projected_source_terminals(state: &AppState, block: &WireDelta) -> Result<()> {
     let domain = block.clone().into_domain().map_err(|e| anyhow!(e))?;
     let items: Vec<a11::model::RawChange> = domain.into_value().map_err(|e| anyhow!(e))?;
     let mut writes: Vec<(i64, Vec<(String, String, bool)>)> = Vec::new();
@@ -647,7 +647,7 @@ pub(crate) fn push_it_block(
     state: &AppState,
     session: &Arc<Session>,
     device_id: &str,
-    block: &WireChanges,
+    block: &WireDelta,
 ) -> Result<Vec<ServerMsg>> {
     let uploader =
         crate::api_sync::check_write_auth(state, session, device_id, SCOPE_IT)?;
@@ -940,7 +940,7 @@ mod tests {
         let payload = base64::engine::general_purpose::STANDARD.encode(
             serde_json::to_vec(&fields).unwrap(),
         );
-        let block = WireChanges {
+        let block = WireDelta {
             resource_id: block_id_to_wire(RESOURCE_ID_IT.as_i64()),
             id: "0".to_string(),
             next_id: "200".to_string(),
@@ -967,7 +967,7 @@ mod tests {
     #[test]
     fn project_it_block_delete_is_empty_values() {
         let tid = (0x0008u64 << 48) | 200; // Monitor kind
-        let block = WireChanges {
+        let block = WireDelta {
             resource_id: block_id_to_wire(RESOURCE_ID_IT.as_i64()),
             id: "0".to_string(),
             next_id: "200".to_string(),
@@ -987,7 +987,7 @@ mod tests {
         use base64::Engine;
         let uid = (0x0000u64 << 48) | 300; // User kind：非 IT 资产，跳过
         let payload = base64::engine::general_purpose::STANDARD.encode(b"{}");
-        let block = WireChanges {
+        let block = WireDelta {
             resource_id: block_id_to_wire(RESOURCE_ID_IT.as_i64()),
             id: "0".to_string(),
             next_id: "200".to_string(),

@@ -30,13 +30,13 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use rusqlite::params;
 
-use a11::model::{IdKind, ServerMsg, WireChanges};
+use a11::model::{IdKind, ServerMsg, WireDelta};
 use a11::terminal::STATE_ABNORMAL;
 use a11::util::{guid_text_to_blob, to_raw, to_wire};
 
 use crate::state::{AppState, Session};
 
-/// 当前链表（服务器中转库 res schema）。每块一行，整条 WireChanges JSON 存储。
+/// 当前链表（服务器中转库 res schema）。每块一行，整条 WireDelta JSON 存储。
 const CHAIN_TABLE: &str = "hr_chain";
 /// 历史表：全量包（start=0）到达时，当前链整表搬入此处，历史不丢。
 const HISTORY_TABLE: &str = "hr_chain_history";
@@ -217,7 +217,7 @@ pub(crate) fn push_hr_block(
     state: &AppState,
     session: &Arc<Session>,
     device_id: &str,
-    block: &WireChanges,
+    block: &WireDelta,
 ) -> Result<Vec<ServerMsg>> {
     let uploader = check_write_auth(state, session, device_id, crate::api_resource::SCOPE_HR)?;
     ensure_tables(state)?;
@@ -308,7 +308,7 @@ pub(crate) fn pull_hr_blocks(
     let blocks = rows
         .into_iter()
         .take(limit.clamp(1, 200))
-        .filter_map(|(_, json)| serde_json::from_str::<WireChanges>(&json).ok())
+        .filter_map(|(_, json)| serde_json::from_str::<WireDelta>(&json).ok())
         .collect();
     Ok(vec![ServerMsg::HrBlocks { blocks, has_more, cursor }])
 }
@@ -318,8 +318,8 @@ mod tests {
     use super::*;
     use a11::model::WireChange;
 
-    fn sample_block(id: &str) -> WireChanges {
-        WireChanges {
+    fn sample_block(id: &str) -> WireDelta {
+        WireDelta {
             resource_id: a11::model::block_id_to_wire(1),
             id: id.to_string(),
             next_id: "999".to_string(),

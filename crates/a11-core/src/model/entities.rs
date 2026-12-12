@@ -10,7 +10,7 @@
 //!
 //! ## 两类 id 承载（12/05 定稿，见知识库《IT资源库与服务器身份设计定稿说明》6.6）
 //!
-//! - **块协议内部句柄**（`WireChanges` 的 id/end/resource、块游标）：统一 **base64**
+//! - **块协议内部句柄**（`WireDelta` 的 id/end/resource、块游标）：统一 **base64**
 //!   字符串，作为不透明句柄回传，前端不做数值解读。编解码用本文件专有的
 //!   `encode_wire_id` / `decode_wire_id`，**不影响全局 `id_string` / `parse_id`**。
 //! - **工号 / 身份标识**（`Login.id` / `UserView.id` 等）：保持**十进制**，
@@ -45,7 +45,7 @@ pub fn parse_id(s: &str) -> Option<DefaultId> {
 
 /// 块协议 id（i64）→ 线上 base64 字符串。
 ///
-/// 用于 `WireChanges.id/end` 与 `WireChange.resource`：这些是内部句柄，
+/// 用于 `WireDelta.id/end` 与 `WireChange.resource`：这些是内部句柄，
 /// 前端当不透明串回传、不做数值解读。工号等身份标识不走这里。
 pub fn block_id_to_wire(raw: i64) -> String {
     b64().encode(raw.to_le_bytes())
@@ -121,7 +121,7 @@ pub struct WireChange {
     pub payload: String,
 }
 
-/// 线上变更汇总：领域 `sync::Changes` 的传输视图。
+/// 线上增量包：领域 `sync::Delta` 的传输视图。
 ///
 /// - `resource_id`：这块是谁的货（目标资源 id），base64(8 字节小端) 承载；
 ///   服务器据此查路由分发、终端据此做接收身份比对。
@@ -129,24 +129,24 @@ pub struct WireChange {
 ///   前端当不透明串回传，不做数值解读。
 /// - `changes`：净变化集合。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireChanges {
+pub struct WireDelta {
     pub resource_id: String,
     pub id: String,
     pub next_id: String,
     pub changes: Vec<WireChange>,
 }
 
-impl WireChanges {
-    /// 领域变更汇总 → 线上变更汇总。resource_id / id / next_id / change.resource
+impl WireDelta {
+    /// 领域增量包 → 线上增量包。resource_id / id / next_id / change.resource
     /// 以 base64 承载，payload 转 base64。
     ///
-    /// 领域 `Changes.changes` 是不透明字节；这里显式按 `Vec<RawChange>` 解码，
-    /// 再转成线上结构。编解码知识属于**转换层**，不属于 `Changes` 本身。
-    pub fn from_domain(cs: &crate::sync::SystemChanges) -> Result<Self, String> {
+    /// 领域 `Delta.changes` 是不透明字节；这里显式按 `Vec<RawChange>` 解码，
+    /// 再转成线上结构。编解码知识属于**转换层**，不属于 `Delta` 本身。
+    pub fn from_domain(cs: &crate::sync::SystemDelta) -> Result<Self, String> {
         use crate::sync::RawChange;
         let items: Vec<RawChange> = cs
             .into_value()
-            .map_err(|e| format!("变更汇总载荷解码失败：{e}"))?;
+            .map_err(|e| format!("增量包载荷解码失败：{e}"))?;
         Ok(Self {
             resource_id: block_id_to_wire(cs.resource_id.as_i64()),
             id: block_id_to_wire(cs.id.as_i64()),
@@ -162,14 +162,14 @@ impl WireChanges {
         })
     }
 
-    /// 线上变更汇总 → 领域变更汇总（base64 与十进制均可解，见 [`block_id_from_wire`]）。
+    /// 线上增量包 → 领域增量包（base64 与十进制均可解，见 [`block_id_from_wire`]）。
     ///
     /// 校验：resource_id 必填且可解、op ∈ 1..=4、change.resource 合法且为正、
     /// 区间非空（next_id > id）、payload base64 合法；
     /// 同一 resource 的重复 change 由 [`normalize_changes`] 去重（后者覆盖）。
-    pub fn into_domain(&self) -> Result<crate::sync::SystemChanges, String> {
+    pub fn into_domain(&self) -> Result<crate::sync::SystemDelta, String> {
         use crate::model::{ChangeOp, ResourceId};
-        use crate::sync::{normalize_changes, Changes, RawChange};
+        use crate::sync::{normalize_changes, Delta, RawChange};
 
         if self.resource_id.is_empty() {
             return Err("块缺少 resource_id（上层归属必填）".to_string());
@@ -200,13 +200,13 @@ impl WireChanges {
             changes.push(RawChange { op, resource, payload });
         }
 
-        Changes::from_value(
+        Delta::from_value(
             ResourceId::new(DefaultTimeId::new(resource_id_raw)),
             DefaultTimeId::new(id_raw),
             DefaultTimeId::new(next_id_raw),
             &normalize_changes(changes),
         )
-        .map_err(|e| format!("变更汇总载荷编码失败：{e}"))
+        .map_err(|e| format!("增量包载荷编码失败：{e}"))
     }
 }
 
@@ -215,7 +215,7 @@ mod tests {
     use super::*;
     use crate::id::{IdKind, TimeId};
     use crate::resource::ResourceId;
-    use crate::sync::{normalize_changes, Changes, RawChange};
+    use crate::sync::{normalize_changes, Delta, RawChange};
 
     const OWNER: i64 = 123456;
 
@@ -239,9 +239,9 @@ mod tests {
         let owner = rid(OWNER);
         let change_res = ResourceId::new(TimeId::<U>::new(150));
         let changes = normalize_changes(vec![RawChange::alive(change_res, b"hello".to_vec())]);
-        let cs = Changes::from_value(owner, start, next, &changes).unwrap();
+        let cs = Delta::from_value(owner, start, next, &changes).unwrap();
 
-        let wire = WireChanges::from_domain(&cs).unwrap();
+        let wire = WireDelta::from_domain(&cs).unwrap();
         // resource_id/id/next_id/resource 走 base64（块协议专用），不再是裸十进制
         assert_eq!(wire.resource_id, block_id_to_wire(OWNER));
         assert_eq!(wire.id, block_id_to_wire(100));
@@ -285,8 +285,8 @@ mod tests {
             op: u8,
             res: &str,
             payload: &str,
-        ) -> WireChanges {
-            WireChanges {
+        ) -> WireDelta {
+            WireDelta {
                 resource_id: resource_id.to_string(),
                 id: id.to_string(),
                 next_id: next_id.to_string(),
@@ -330,8 +330,8 @@ mod tests {
             RawChange::insert(ResourceId::new(TimeId::<U>::new(150)), b"a".to_vec()),
             RawChange::delete(ResourceId::new(TimeId::<U>::new(160))),
         ]);
-        let cs = Changes::from_value(rid(OWNER), start, next, &changes).unwrap();
-        let wire = WireChanges::from_domain(&cs).unwrap();
+        let cs = Delta::from_value(rid(OWNER), start, next, &changes).unwrap();
+        let wire = WireDelta::from_domain(&cs).unwrap();
         assert_eq!(wire.resource_id, block_id_to_wire(OWNER));
         assert_eq!(wire.changes[0].op, 1);
         assert_eq!(wire.changes[1].op, 3);

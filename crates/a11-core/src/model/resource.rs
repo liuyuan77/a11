@@ -11,7 +11,7 @@ use crate::{DefaultId, DefaultTimeId};
 
 /// 资源统一标识：包装 TimeId，供 sync::RawChange 使用。
 ///
-/// - 正数：正常资源（新增 / 修改，由与 Changes.id 比较决定）
+/// - 正数：正常资源（新增 / 修改，由与 Delta.id 比较决定）
 /// - 负数：删除标记（`-ID`，绝对值为资源时间）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]

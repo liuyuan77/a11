@@ -6,7 +6,7 @@
 //! - 时间类型直接来自 const-time，由 crate 根重导出（`crate::DateTime` 等）
 //! - `principal`：User / Group / Terminal / Relation / RelationSet
 //! - `resource` ：ResourceId / Resource / ResourceKind（资源类型是数据）
-//! - `sync`     ：Changes / RawChange（区间块增量同步，变更项为 Vec<RawChange>）
+//! - `sync`     ：Delta / RawChange（区间块增量同步，变更项为 Vec<RawChange>）
 //! - `messages`：通讯包 ClientMsg / ServerMsg 与线上视图 DTO
 //! - `identity` ：登录标识（IdCard 62 位压缩 / 手机号压缩 / 四类判别）
 //! - `entities` ：Message + 实体聚合别名
@@ -48,7 +48,7 @@ pub use resource::{
 };
 
 pub use sync::{
-    find_change, merge3, normalize_changes, AdvanceError, SystemChanges, Changes, MergeConflict,
+    find_change, merge3, normalize_changes, AdvanceError, SystemDelta, Delta, MergeConflict,
     MergeError, MergeResult, RawChange,
 };
 
@@ -63,5 +63,5 @@ pub use identity::{normalize_enterprise_email, valid_card, IdCard, HUMAN_THRESHO
 pub use messages::UserView as UserInfo;
 pub use entities::{
     block_id_from_wire, block_id_to_wire, id_string, parse_id, payload_to_wire, Message,
-    ServerConversation, WireChanges, WireChange,
+    ServerConversation, WireDelta, WireChange,
 };
