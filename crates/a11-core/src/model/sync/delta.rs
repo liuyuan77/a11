@@ -84,11 +84,6 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
         serde_json::from_slice(&self.payload)
     }
 
-    /// 是否到达资源当前版本
-    pub fn is_latest(&self, resource_next_id: TimeId<OFFSET_MS>) -> bool {
-        self.next_id == resource_next_id
-    }
-
     /// 区间长度（版本跨度）
     pub fn span(&self) -> i64 {
         self.next_id.as_i64() - self.id.as_i64()
@@ -222,13 +217,6 @@ mod tests {
     #[test]
     fn test_span() {
         assert_eq!(empty_cs(10, 20).span(), 10);
-    }
-
-    #[test]
-    fn test_is_latest() {
-        let c = empty_cs(10, 20);
-        assert!(c.is_latest(tid(20)));
-        assert!(!c.is_latest(tid(21)));
     }
 
     // ---------- 连续性（同资源 + 序号）----------
