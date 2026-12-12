@@ -39,8 +39,11 @@ pub struct Delta<const OFFSET_MS: i64> {
     pub payload: Vec<u8>,
 }
 
-// 默认时区下的增量包：权威定义在 `crate::system`，这里重导出便于 `model::sync` 路径使用。
-pub use crate::system::SystemDelta;
+/// 默认时区下的增量包（块链、流程全量变更）。
+///
+/// 时区真源在 [`crate::DEFAULT_TZ_OFFSET_MS`]（= `const_time::DEFAULT_OFFSET_MS`，当前 UTC+8）。
+/// 定义与载体内聚在此处；业务统一用此名，不再另设 `Default*` 英文别名。
+pub type SystemDelta = Delta<{ crate::DEFAULT_TZ_OFFSET_MS }>;
 
 impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
     /// 新建增量包（字节载荷原样存放）

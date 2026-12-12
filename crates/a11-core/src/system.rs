@@ -45,8 +45,8 @@ pub const SYSTEM_TZ_LABEL: &str = "北京时间（UTC+8）";
 pub use crate::DefaultId as SystemId;
 /// 兼容名：见 [`crate::DefaultTimeId`]
 pub use crate::DefaultTimeId as SystemTimeId;
-/// 默认时区下的增量包（见 [`crate::DefaultDelta`]）。
-pub use crate::DefaultDelta as SystemDelta;
+/// 默认时区下的增量包（定义在 [`crate::sync::SystemDelta`]，这里重导出兼容旧路径）。
+pub use crate::sync::SystemDelta;
 /// 兼容名：见 [`crate::DefaultDateTime`]
 pub use crate::DefaultDateTime as SystemDateTime;
 /// 兼容名：见 [`crate::DefaultTimeRange`]
@@ -159,11 +159,11 @@ mod tests {
         let id: SystemId = crate::DefaultId::from_raw(42);
         let _same: crate::DefaultId = id;
         let owner = crate::resource::ResourceId::new(crate::DefaultTimeId::new(1));
-        let cs: SystemDelta = crate::DefaultDelta::empty(
+        let cs: SystemDelta = crate::sync::Delta::empty(
             owner,
             crate::DefaultTimeId::new(1),
             crate::DefaultTimeId::new(2),
         );
-        let _same2: crate::DefaultDelta = cs;
+        let _same2: crate::sync::Delta<{ SYSTEM_TZ_OFFSET_MS }> = cs;
     }
 }
