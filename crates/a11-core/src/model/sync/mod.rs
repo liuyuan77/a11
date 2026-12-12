@@ -32,7 +32,7 @@ mod delta;
 mod merge3;
 mod raw_change;
 
-pub use delta::{Delta, SystemDelta};
+pub use delta::{endpoint, endpoint_time, Delta, SystemDelta};
 pub use merge3::{merge3, MergeConflict, MergeResult};
 pub use raw_change::{find_change, normalize_changes, RawChange};
 

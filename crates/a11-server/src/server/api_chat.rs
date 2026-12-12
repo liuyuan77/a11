@@ -23,8 +23,8 @@ use anyhow::{anyhow, Result};
 use rusqlite::{params, OptionalExtension};
 
 use a11::model::{
-    normalize_changes, Delta, IdKind, Message, RawChange, ResourceId,
-    ServerConversation as Conversation, ServerMsg, WireDelta, SystemTimeId,
+    endpoint, normalize_changes, Delta, Id, IdKind, Message, RawChange, ResourceId,
+    ServerConversation as Conversation, ServerMsg, WireDelta,
 };
 
 use crate::flow_engine::{
@@ -598,20 +598,20 @@ pub(crate) fn pull_blocks(
             }
         }
 
-        let start = SystemTimeId::new(since_raw);
-        let end = SystemTimeId::new(to_raw(&page.last().unwrap().id)?);
+        let start = endpoint(since_raw);
+        let end = endpoint(to_raw(&page.last().unwrap().id)?);
         let changes = normalize_changes(
             page.iter()
                 .map(|m| {
                     let raw = to_raw(&m.id)?;
-                    let rid = ResourceId::new(SystemTimeId::new(raw));
+                    let rid = ResourceId::new(Id::from_raw(raw));
                     let payload = serde_json::to_vec(m)?;
                     Ok(RawChange::alive(rid, payload))
                 })
                 .collect::<Result<Vec<_>>>()?,
         );
         // 块级归属 = 会话资源（一群一资源）；下层 change 仍指向具体消息实体。
-        let owner = ResourceId::new(SystemTimeId::new(conv_res));
+        let owner = ResourceId::new(Id::from_raw(conv_res));
         let cs = Delta::from_value(owner, start, end, &changes)
             .map_err(|e| anyhow!("聊天载荷编码失败：{e}"))?;
         blocks.push(WireDelta::from_domain(&cs).map_err(|e| anyhow!(e))?);

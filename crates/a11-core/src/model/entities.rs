@@ -22,7 +22,8 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 use crate::id::Id;
-use crate::{DefaultId, DefaultTimeId};
+use crate::sync::{endpoint, endpoint_time};
+use crate::DefaultId;
 
 /// 线上 payload 使用的 base64 引擎（标准字母表，带 padding）。
 fn b64() -> base64::engine::general_purpose::GeneralPurpose {
@@ -149,13 +150,13 @@ impl WireDelta {
             .map_err(|e| format!("增量包载荷解码失败：{e}"))?;
         Ok(Self {
             resource_id: block_id_to_wire(cs.resource_id.as_i64()),
-            id: block_id_to_wire(cs.id.as_i64()),
-            next_id: block_id_to_wire(cs.next_id.as_i64()),
+            id: block_id_to_wire(endpoint_time(cs.id)),
+            next_id: block_id_to_wire(endpoint_time(cs.next_id)),
             changes: items
                 .iter()
                 .map(|c| WireChange {
                     op: c.op.as_u8(),
-                    resource: block_id_to_wire(c.resource.time_id.as_i64()),
+                    resource: block_id_to_wire(c.resource.as_i64()),
                     payload: b64().encode(&c.payload),
                 })
                 .collect(),
@@ -196,14 +197,14 @@ impl WireDelta {
             let payload = b64()
                 .decode(&c.payload)
                 .map_err(|_| format!("payload base64 非法：{}", c.resource))?;
-            let resource = ResourceId::new(DefaultTimeId::new(res_raw));
+            let resource = ResourceId::new(DefaultId::from_raw(res_raw));
             changes.push(RawChange { op, resource, payload });
         }
 
         Delta::from_value(
-            ResourceId::new(DefaultTimeId::new(resource_id_raw)),
-            DefaultTimeId::new(id_raw),
-            DefaultTimeId::new(next_id_raw),
+            ResourceId::new(DefaultId::from_raw(resource_id_raw)),
+            endpoint(id_raw),
+            endpoint(next_id_raw),
             &normalize_changes(changes),
         )
         .map_err(|e| format!("增量包载荷编码失败：{e}"))
@@ -213,19 +214,19 @@ impl WireDelta {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::id::{IdKind, TimeId};
+    use crate::id::IdKind;
     use crate::resource::ResourceId;
     use crate::sync::{normalize_changes, Delta, RawChange};
 
     const OWNER: i64 = 123456;
 
     fn rid(v: i64) -> ResourceId {
-        ResourceId::new(TimeId::<{ crate::DEFAULT_TZ_OFFSET_MS }>::new(v))
+        ResourceId::new(DefaultId::from_raw(v))
     }
 
     #[test]
     fn test_id_roundtrip() {
-        let id = DefaultTimeId::new(12345).to_id(IdKind::Group);
+        let id = DefaultId::from_raw(((IdKind::Group as i64) << 48) | 12345);
         let s = id_string(id);
         assert_eq!(parse_id(&s), Some(id));
         assert_eq!(parse_id("not-a-number"), None);
@@ -233,11 +234,10 @@ mod tests {
 
     #[test]
     fn test_wire_changes_from_domain_base64_and_roundtrip() {
-        use crate::system::SYSTEM_TZ_OFFSET_MS as U;
-        let start = TimeId::<U>::new(100);
-        let next = TimeId::<U>::new(200);
+        let start = endpoint(100);
+        let next = endpoint(200);
         let owner = rid(OWNER);
-        let change_res = ResourceId::new(TimeId::<U>::new(150));
+        let change_res = ResourceId::new(DefaultId::from_raw(150));
         let changes = normalize_changes(vec![RawChange::alive(change_res, b"hello".to_vec())]);
         let cs = Delta::from_value(owner, start, next, &changes).unwrap();
 
@@ -254,8 +254,8 @@ mod tests {
         // 反向：domain → wire → domain 无损往返
         let back = wire.into_domain().unwrap();
         assert_eq!(back.resource_id, owner);
-        assert_eq!(back.id.as_i64(), 100);
-        assert_eq!(back.next_id.as_i64(), 200);
+        assert_eq!(endpoint_time(back.id), 100);
+        assert_eq!(endpoint_time(back.next_id), 200);
         let back_items: Vec<RawChange> = back.into_value().unwrap();
         assert_eq!(back_items.len(), 1);
         let found = crate::sync::find_change(&back_items, 150).unwrap();
@@ -312,23 +312,21 @@ mod tests {
 
     #[test]
     fn test_wire_change_delete_has_op_and_positive_id() {
-        use crate::system::SYSTEM_TZ_OFFSET_MS as U;
-        let rid = ResourceId::new(TimeId::<U>::new(150));
+        let rid = ResourceId::new(DefaultId::from_raw(150));
         let change = RawChange::delete(rid);
         assert_eq!(change.op, crate::model::ChangeOp::Delete);
         // id 恒为正，操作由 op 给出
-        assert_eq!(change.resource.time_id.as_i64(), 150);
+        assert_eq!(change.resource.as_i64(), 150);
         assert!(change.payload.is_empty());
     }
 
     #[test]
     fn test_wire_changes_carries_op() {
-        use crate::system::SYSTEM_TZ_OFFSET_MS as U;
-        let start = TimeId::<U>::new(100);
-        let next = TimeId::<U>::new(200);
+        let start = endpoint(100);
+        let next = endpoint(200);
         let changes = normalize_changes(vec![
-            RawChange::insert(ResourceId::new(TimeId::<U>::new(150)), b"a".to_vec()),
-            RawChange::delete(ResourceId::new(TimeId::<U>::new(160))),
+            RawChange::insert(ResourceId::new(DefaultId::from_raw(150)), b"a".to_vec()),
+            RawChange::delete(ResourceId::new(DefaultId::from_raw(160))),
         ]);
         let cs = Delta::from_value(rid(OWNER), start, next, &changes).unwrap();
         let wire = WireDelta::from_domain(&cs).unwrap();

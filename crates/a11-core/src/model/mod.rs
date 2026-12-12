@@ -48,8 +48,8 @@ pub use resource::{
 };
 
 pub use sync::{
-    find_change, merge3, normalize_changes, AdvanceError, SystemDelta, Delta, MergeConflict,
-    MergeError, MergeResult, RawChange,
+    endpoint, endpoint_time, find_change, merge3, normalize_changes, AdvanceError, SystemDelta,
+    Delta, MergeConflict, MergeError, MergeResult, RawChange,
 };
 
 pub use messages::{

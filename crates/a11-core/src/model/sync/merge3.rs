@@ -107,14 +107,11 @@ pub fn merge3(base: &[RawChange], ours: &[RawChange], theirs: &[RawChange]) -> M
 mod tests {
     use super::*;
     use crate::principal::ResourceId;
-    use crate::id::TimeId;
-    use crate::system::SYSTEM_TZ_OFFSET_MS;
+    use crate::id::Id;
     use crate::model::ChangeOp;
 
-    const U: i64 = SYSTEM_TZ_OFFSET_MS;
-
     fn rid(v: i64) -> ResourceId {
-        ResourceId::new(TimeId::<U>::new(v))
+        ResourceId::new(Id::from_raw(v))
     }
     fn upd(id: i64, payload: &str) -> RawChange {
         RawChange {

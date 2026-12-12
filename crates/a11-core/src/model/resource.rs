@@ -9,37 +9,29 @@ use serde::{Deserialize, Serialize};
 use crate::id::IdKind;
 use crate::{DefaultId, DefaultTimeId};
 
-/// 资源统一标识：包装 TimeId，供 sync::RawChange 使用。
+/// 资源统一标识：包装完整 [`Id`]，供 sync::RawChange 使用。
 ///
-/// - 正数：正常资源（新增 / 修改，由与 Delta.id 比较决定）
-/// - 负数：删除标记（`-ID`，绝对值为资源时间）
+/// 恒为正、只作资源标识；增删语义由 [`ChangeOp`](crate::model::ChangeOp) 表达，
+/// 不再用负数编码删除标记。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ResourceId {
-    pub time_id: DefaultTimeId,
+    pub id: DefaultId,
 }
 
 impl ResourceId {
-    pub const fn new(time_id: DefaultTimeId) -> Self {
-        Self { time_id }
+    pub const fn new(id: DefaultId) -> Self {
+        Self { id }
     }
 
     pub const fn as_i64(&self) -> i64 {
-        self.time_id.as_i64()
-    }
-
-    pub const fn is_delete(&self) -> bool {
-        self.time_id.is_delete()
-    }
-
-    pub const fn abs(&self) -> i64 {
-        self.time_id.abs()
+        self.id.as_i64()
     }
 }
 
-impl From<DefaultTimeId> for ResourceId {
-    fn from(t: DefaultTimeId) -> Self {
-        Self::new(t)
+impl From<DefaultId> for ResourceId {
+    fn from(id: DefaultId) -> Self {
+        Self::new(id)
     }
 }
 
@@ -54,7 +46,7 @@ impl From<DefaultTimeId> for ResourceId {
 
 /// 固定资源锚点：高位 = Resource kind(0x0002)，低位 = time。
 pub const fn fixed_resource_id(time: i64) -> ResourceId {
-    ResourceId::new(DefaultTimeId::new(((IdKind::Resource as i64) << 48) | time))
+    ResourceId::new(DefaultId::from_raw(((IdKind::Resource as i64) << 48) | time))
 }
 
 /// 身份库固定资源 ID（time = 1）。
@@ -132,13 +124,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_resource_id_delete() {
-        let rid = ResourceId::new(DefaultTimeId::new(100));
-        assert!(!rid.is_delete());
-        assert_eq!(rid.abs(), 100);
-        let del = ResourceId::new(rid.time_id.to_delete());
-        assert!(del.is_delete());
-        assert_eq!(del.abs(), 100);
+    fn test_resource_id_wraps_full_id() {
+        let raw = ((IdKind::Resource as i64) << 48) | 100;
+        let rid = ResourceId::new(DefaultId::from_raw(raw));
+        assert_eq!(rid.as_i64(), raw);
+        assert_eq!(rid.id.kind(), Some(IdKind::Resource));
     }
 
     #[test]

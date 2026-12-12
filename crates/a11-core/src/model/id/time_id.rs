@@ -49,10 +49,10 @@ pub use crate::system::{SystemTimeId, SYSTEM_TZ_OFFSET_MS};
 )]
 #[serde(transparent)]
 pub struct TimeId<const OFFSET_MS: i64> {
-    /// 目前为止发出的最大时间值（48 位毫秒）
+    /// 目前为止发出的最大时间值（48 位毫秒，恒非负）
     ///
-    /// 私有字段：语义约束（48 位上限、负数 = 删除标记、单调性）
-    /// 只能通过 `new` / `from_id` / `add1_id` / `next_id` 维护。
+    /// 私有字段：只能通过 `new` / `from_id` / `add1_id` / `next_id` 维护。
+    /// 本类型是纯发号器：只负责产出 [`Id`]，区间比较与实体标识都是 `Id` 的职责。
     last: i64,
 }
 
@@ -65,20 +65,6 @@ impl<const OFFSET_MS: i64> TimeId<OFFSET_MS> {
     /// 当前最大值
     pub const fn as_i64(&self) -> i64 {
         self.last
-    }
-
-    // ============================================================
-    // 比较
-    // ============================================================
-
-    /// self 在 other 之前
-    pub const fn is_before(&self, other: &Self) -> bool {
-        self.last < other.last
-    }
-
-    /// self 在 other 之后
-    pub const fn is_after(&self, other: &Self) -> bool {
-        self.last > other.last
     }
 
     // ============================================================
@@ -137,24 +123,6 @@ impl<const OFFSET_MS: i64> TimeId<OFFSET_MS> {
         Self { last: id.time_bits() }
     }
 
-    // ============================================================
-    // 删除标记（sync::RawChange 依赖）
-    // ============================================================
-
-    /// 是否为删除标记（负数）。
-    pub const fn is_delete(&self) -> bool {
-        self.last < 0
-    }
-
-    /// 绝对值（删除标记的绝对值是真实资源时间）。
-    pub const fn abs(&self) -> i64 {
-        self.last.abs()
-    }
-
-    /// 转为删除标记（取负）。
-    pub const fn to_delete(&self) -> Self {
-        Self { last: -self.last }
-    }
 }
 
 // ============================================================
@@ -191,15 +159,6 @@ mod tests {
     fn test_default() {
         let id = TimeId::<U>::default();
         assert_eq!(id.as_i64(), 0);
-    }
-
-    #[test]
-    fn test_compare() {
-        let a = TimeId::<U>::new(100);
-        let b = TimeId::<U>::new(200);
-        assert!(a.is_before(&b));
-        assert!(b.is_after(&a));
-        assert!(!a.is_after(&b));
     }
 
     // ---------- 只读编码 ----------

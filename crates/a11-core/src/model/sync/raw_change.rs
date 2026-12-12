@@ -52,10 +52,6 @@ impl RawChange {
 
     /// 兼容旧调用：消息同步场景里每条消息都是新资源，等价于 `insert`。
     pub fn alive(resource: ResourceId, payload: Vec<u8>) -> Self {
-        debug_assert!(
-            !resource.is_delete(),
-            "RawChange::alive: resource must be positive"
-        );
         Self::insert(resource, payload)
     }
 
@@ -76,7 +72,7 @@ impl RawChange {
 
     /// 资源 id（恒为正）。
     pub const fn abs_id(&self) -> i64 {
-        self.resource.abs()
+        self.resource.as_i64()
     }
 }
 
@@ -111,13 +107,10 @@ pub fn find_change<'a>(v: &'a [RawChange], abs_id: i64) -> Option<&'a RawChange>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::id::TimeId;
-    use crate::system::SYSTEM_TZ_OFFSET_MS;
-
-    const U: i64 = SYSTEM_TZ_OFFSET_MS;
+    use crate::id::Id;
 
     fn rid(v: i64) -> ResourceId {
-        ResourceId::new(TimeId::<U>::new(v))
+        ResourceId::new(Id::from_raw(v))
     }
 
     #[test]

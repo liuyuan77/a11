@@ -24,6 +24,7 @@
 //! 0x0010  Server        服务器实例（time-id 生成，部署时固化；多实例各一个 Server:id）
 //! 0x0011  Flow          流程实例（临时资源：体量小、全量块、move 语义流转）
 //! 0x0012  Group         组（会话 / 项目；不再承载部门）
+//! 0x0013  Delta         增量包区间端点（块链游标 id，不落实体表）
 //!
 //! 0x3FFF  （保留，不分配）  它同时是提取 kind 的掩码满值 `(id>>48)&0x3FFF`，
 //!                        留作"非法 / 通配"哨兵；`from_u16(0x3FFF)` 必须返回 None。
@@ -275,6 +276,13 @@ pub enum IdKind {
     /// **编号 0x0012，不用 0x3FFF**：0x3FFF 是 14 位满值、又是提取 kind 的
     /// 掩码本身，占用它会让"未知 kind"无法表示，也堵死通配哨兵。
     Group = 0x0012,
+
+    /// 增量包区间端点
+    ///
+    /// `Delta.id` / `Delta.next_id` 的专用 kind：块链版本游标，不指向实体，
+    /// 不落任何业务表。独立占号后，端点 id 与实体 id 按 kind 一眼可分，
+    /// 也避免端点与 User / Resource 等真实实体撞域。
+    Delta = 0x0013,
 }
 
 // ============================================================
@@ -304,6 +312,7 @@ impl IdKind {
             0x0010 => Some(Self::Server),
             0x0011 => Some(Self::Flow),
             0x0012 => Some(Self::Group),
+            0x0013 => Some(Self::Delta),
             // 0x3FFF 保留：掩码满值 + 通配哨兵，故意不映射任何实体。
             _ => None,
         }
@@ -386,7 +395,7 @@ mod tests {
     /// 全部 kind 的唯一登记表（代码侧真源）。新增 kind 必须同时改三处：
     /// 枚举值、`from_u16`、本数组；再到知识库 `IdKind分配清单.md` 登记一行。
     /// 下面三条守护测试会挡住重复、漏登记、跳号与占用保留位。
-    const ALL_KINDS: [IdKind; 19] = [
+    const ALL_KINDS: [IdKind; 20] = [
         IdKind::User,
         IdKind::Terminal,
         IdKind::Resource,
@@ -406,6 +415,7 @@ mod tests {
         IdKind::Server,
         IdKind::Flow,
         IdKind::Group,
+        IdKind::Delta,
     ];
 
     #[test]
