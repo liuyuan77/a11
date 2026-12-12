@@ -47,10 +47,7 @@ pub use resource::{
     RESOURCE_ID_IT,
 };
 
-pub use sync::{
-    find_change, merge3, normalize_changes, SystemDelta, Delta, MergeConflict, MergeError,
-    MergeResult, RawChange,
-};
+pub use sync::{find_change, normalize_changes, SystemDelta, Delta, RawChange};
 
 pub use messages::{
     ClientMsg, DepartmentView, DeviceInfo, DeviceUserView, DispatchView, FlowRow, FlowStepRow,

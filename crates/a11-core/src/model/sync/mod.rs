@@ -21,7 +21,6 @@
 //!
 //! - `raw_change`：`RawChange`（变更原子）+ `normalize_changes` / `find_change` 集合工具
 //! - `delta`：顶层增量包 [`Delta`]（区间 + 归属 + 不透明字节载荷）
-//! - `merge3`：三方合并（预留能力，输入 `Vec<RawChange>`）
 //!
 //! 载荷编解码直接用 serde：`Delta::from_value` / `into_value` 泛型约束是
 //! `Serialize` / `DeserializeOwned`，**serde 的 trait 就是接口**，不自造编解码 trait。
@@ -29,43 +28,7 @@
 //! `Delta` 不认识 `RawChange`，结构化视图由调用方显式 `into_value::<Vec<RawChange>>()` 取得。
 
 mod delta;
-mod merge3;
 mod raw_change;
 
 pub use delta::{Delta, SystemDelta};
-pub use merge3::{merge3, MergeConflict, MergeResult};
 pub use raw_change::{find_change, normalize_changes, RawChange};
-
-// ============================================================
-// 错误类型
-// ============================================================
-
-/// 合并错误
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MergeError {
-    /// 资源不同（self.resource_id != next.resource_id）——跨资源拒合，防串货
-    DifferentResource {
-        expected: i64,
-        got: i64,
-    },
-    /// 不连续（self.next_id != next.id）
-    NotContinuous {
-        expected: i64,
-        got: i64,
-    },
-}
-
-impl std::fmt::Display for MergeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::DifferentResource { expected, got } => {
-                write!(f, "different resource: expected={}, got={}", expected, got)
-            }
-            Self::NotContinuous { expected, got } => {
-                write!(f, "not continuous: expected id={}, got id={}", expected, got)
-            }
-        }
-    }
-}
-
-impl std::error::Error for MergeError {}
