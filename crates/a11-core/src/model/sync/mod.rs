@@ -69,25 +69,3 @@ impl std::fmt::Display for MergeError {
 }
 
 impl std::error::Error for MergeError {}
-
-/// 推进错误
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AdvanceError {
-    /// 非单调推进
-    NotMonotonic {
-        current: i64,
-        got: i64,
-    },
-}
-
-impl std::fmt::Display for AdvanceError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotMonotonic { current, got } => {
-                write!(f, "not monotonic: current={}, got={}", current, got)
-            }
-        }
-    }
-}
-
-impl std::error::Error for AdvanceError {}

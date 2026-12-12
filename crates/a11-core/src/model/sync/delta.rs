@@ -23,8 +23,6 @@ use serde::Serialize;
 use crate::id::{Id, IdKind, TimeId};
 use crate::resource::ResourceId;
 
-use super::AdvanceError;
-
 // ============================================================
 // Delta
 // ============================================================
@@ -95,23 +93,6 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
     /// 是否与下一增量包连续：同资源且 `self.next_id == next.id`
     pub fn is_continuous_with(&self, next: &Self) -> bool {
         self.resource_id == next.resource_id && self.next_id == next.id
-    }
-
-    /// 推进 `next_id`（单调）
-    ///
-    /// 前置：`new_next_id > self.next_id`
-    pub fn advance_next_id(
-        &mut self,
-        new_next_id: Id<OFFSET_MS>,
-    ) -> Result<(), AdvanceError> {
-        if endpoint_time(new_next_id) <= endpoint_time(self.next_id) {
-            return Err(AdvanceError::NotMonotonic {
-                current: endpoint_time(self.next_id),
-                got: endpoint_time(new_next_id),
-            });
-        }
-        self.next_id = new_next_id;
-        Ok(())
     }
 }
 
@@ -226,20 +207,4 @@ mod tests {
         b.resource_id = rid(2000);
         assert!(!a.is_continuous_with(&b));
     }
-
-    // ---------- 推进 ----------
-
-    #[test]
-    fn test_advance_next_id() {
-        let mut c = empty_cs(10, 20);
-        c.advance_next_id(tid(30)).unwrap();
-        assert_eq!(endpoint_time(c.next_id), 30);
-    }
-
-    #[test]
-    fn test_advance_next_id_not_monotonic() {
-        let mut c = empty_cs(10, 20);
-        assert!(c.advance_next_id(tid(15)).is_err());
-    }
-
 }
