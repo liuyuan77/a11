@@ -19,7 +19,7 @@
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use crate::id::{Id, IdKind, TimeId};
+use crate::id::Id;
 use crate::resource::ResourceId;
 
 // ============================================================
@@ -43,16 +43,6 @@ pub struct Delta<const OFFSET_MS: i64> {
     pub payload: Vec<u8>,
 }
 
-/// 由裸时间游标构造 Delta 端点 id（带 `IdKind::Delta`）。
-pub fn endpoint<const OFFSET_MS: i64>(time: i64) -> Id<OFFSET_MS> {
-    TimeId::<OFFSET_MS>::new(time).to_id(IdKind::Delta)
-}
-
-/// 取 Delta 端点 id 的裸时间游标。
-pub fn endpoint_time<const OFFSET_MS: i64>(id: Id<OFFSET_MS>) -> i64 {
-    id.time_bits()
-}
-
 /// 默认时区下的增量包（块链、流程全量变更）。
 ///
 /// 时区真源在 [`crate::DEFAULT_TZ_OFFSET_MS`]（= `const_time::DEFAULT_OFFSET_MS`，当前 UTC+8）。
@@ -70,7 +60,7 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
         next_id: Id<OFFSET_MS>,
         payload: Vec<u8>,
     ) -> Self {
-        assert!(endpoint_time(next_id) > endpoint_time(id), "next_id must be > id");
+        assert!(next_id.time_bits() > id.time_bits(), "next_id must be > id");
         Self { resource_id, id, next_id, payload }
     }
 
@@ -116,6 +106,7 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
 mod tests {
     use super::*;
     use serde::Deserialize;
+    use crate::id::{IdKind, TimeId};
     use crate::sync::{normalize_changes, RawChange};
     use crate::system::SYSTEM_TZ_OFFSET_MS;
 
@@ -123,7 +114,7 @@ mod tests {
     const OWNER: i64 = 1000; // 汇总级归属资源
 
     fn tid(v: i64) -> Id<U> {
-        endpoint(v)
+        TimeId::<U>::new(v).to_id(IdKind::Delta)
     }
 
     fn rid(v: i64) -> ResourceId {
@@ -147,8 +138,8 @@ mod tests {
     fn test_new_opaque_bytes() {
         let c = Delta::new(rid(OWNER), tid(10), tid(20), vec![1, 2, 3]);
         assert_eq!(c.resource_id, rid(OWNER));
-        assert_eq!(endpoint_time(c.id), 10);
-        assert_eq!(endpoint_time(c.next_id), 20);
+        assert_eq!(c.id.time_bits(), 10);
+        assert_eq!(c.next_id.time_bits(), 20);
         assert_eq!(c.payload, vec![1, 2, 3]); // 字节原样存放
     }
 

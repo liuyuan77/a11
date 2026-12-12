@@ -23,8 +23,8 @@ use anyhow::{anyhow, Result};
 use rusqlite::{params, OptionalExtension};
 
 use a11::model::{
-    endpoint, normalize_changes, Delta, Id, IdKind, Message, RawChange, ResourceId,
-    ServerConversation as Conversation, ServerMsg, WireDelta,
+    normalize_changes, Delta, Id, IdKind, Message, RawChange, ResourceId,
+    ServerConversation as Conversation, ServerMsg, TimeId, WireDelta,
 };
 
 use crate::flow_engine::{
@@ -598,8 +598,8 @@ pub(crate) fn pull_blocks(
             }
         }
 
-        let start = endpoint(since_raw);
-        let end = endpoint(to_raw(&page.last().unwrap().id)?);
+        let start = TimeId::new(since_raw).to_id(IdKind::Delta);
+        let end = TimeId::new(to_raw(&page.last().unwrap().id)?).to_id(IdKind::Delta);
         let changes = normalize_changes(
             page.iter()
                 .map(|m| {

@@ -21,8 +21,7 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
-use crate::id::Id;
-use crate::sync::{endpoint, endpoint_time};
+use crate::id::{Id, IdKind, TimeId};
 use crate::DefaultId;
 
 /// 线上 payload 使用的 base64 引擎（标准字母表，带 padding）。
@@ -150,8 +149,8 @@ impl WireDelta {
             .map_err(|e| format!("增量包载荷解码失败：{e}"))?;
         Ok(Self {
             resource_id: block_id_to_wire(cs.resource_id.as_i64()),
-            id: block_id_to_wire(endpoint_time(cs.id)),
-            next_id: block_id_to_wire(endpoint_time(cs.next_id)),
+            id: block_id_to_wire(cs.id.time_bits()),
+            next_id: block_id_to_wire(cs.next_id.time_bits()),
             changes: items
                 .iter()
                 .map(|c| WireChange {
@@ -203,8 +202,8 @@ impl WireDelta {
 
         Delta::from_value(
             ResourceId::new(DefaultId::from_raw(resource_id_raw)),
-            endpoint(id_raw),
-            endpoint(next_id_raw),
+            TimeId::new(id_raw).to_id(IdKind::Delta),
+            TimeId::new(next_id_raw).to_id(IdKind::Delta),
             &normalize_changes(changes),
         )
         .map_err(|e| format!("增量包载荷编码失败：{e}"))
@@ -234,8 +233,8 @@ mod tests {
 
     #[test]
     fn test_wire_changes_from_domain_base64_and_roundtrip() {
-        let start = endpoint(100);
-        let next = endpoint(200);
+        let start = TimeId::new(100).to_id(IdKind::Delta);
+        let next = TimeId::new(200).to_id(IdKind::Delta);
         let owner = rid(OWNER);
         let change_res = ResourceId::new(DefaultId::from_raw(150));
         let changes = normalize_changes(vec![RawChange::alive(change_res, b"hello".to_vec())]);
@@ -254,8 +253,8 @@ mod tests {
         // 反向：domain → wire → domain 无损往返
         let back = wire.into_domain().unwrap();
         assert_eq!(back.resource_id, owner);
-        assert_eq!(endpoint_time(back.id), 100);
-        assert_eq!(endpoint_time(back.next_id), 200);
+        assert_eq!(back.id.time_bits(), 100);
+        assert_eq!(back.next_id.time_bits(), 200);
         let back_items: Vec<RawChange> = back.into_value().unwrap();
         assert_eq!(back_items.len(), 1);
         let found = crate::sync::find_change(&back_items, 150).unwrap();
@@ -322,8 +321,8 @@ mod tests {
 
     #[test]
     fn test_wire_changes_carries_op() {
-        let start = endpoint(100);
-        let next = endpoint(200);
+        let start = TimeId::new(100).to_id(IdKind::Delta);
+        let next = TimeId::new(200).to_id(IdKind::Delta);
         let changes = normalize_changes(vec![
             RawChange::insert(ResourceId::new(DefaultId::from_raw(150)), b"a".to_vec()),
             RawChange::delete(ResourceId::new(DefaultId::from_raw(160))),
