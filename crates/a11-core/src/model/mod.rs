@@ -7,7 +7,7 @@
 //! - `principal`：User / Group / Terminal / Relation / RelationSet
 //! - `resource` ：ResourceId / Resource / ResourceKind（资源类型是数据）
 //! - `sync`     ：Changes / RawChange（区间块增量同步，变更项为 Vec<RawChange>）
-//! - `delta`    ：通讯包 ClientMsg / ServerMsg
+//! - `messages`：通讯包 ClientMsg / ServerMsg 与线上视图 DTO
 //! - `identity` ：登录标识（IdCard 62 位压缩 / 手机号压缩 / 四类判别）
 //! - `entities` ：Message + 实体聚合别名
 
@@ -17,7 +17,7 @@ pub mod id;
 pub mod principal;
 pub mod resource;
 pub mod sync;
-pub mod delta;
+pub mod messages;
 pub mod identity;
 pub mod entities;
 
@@ -52,7 +52,7 @@ pub use sync::{
     MergeError, MergeResult, RawChange,
 };
 
-pub use delta::{
+pub use messages::{
     ClientMsg, DepartmentView, DeviceInfo, DeviceUserView, DispatchView, FlowRow, FlowStepRow,
     FlowView, IdCardRecord, ImportSkipped, ImportUser, MdFileView, MigrationView, ResourceTypeView,
     ResourceView, ServerMsg, UserView,
@@ -60,7 +60,7 @@ pub use delta::{
 // 身份内核：身份证 i64 压缩 + 企业邮箱完整地址规范化
 pub use identity::{normalize_enterprise_email, valid_card, IdCard, HUMAN_THRESHOLD};
 // 兼容别名：既有 server/client 仍以 UserInfo 指代线上用户视图
-pub use delta::UserView as UserInfo;
+pub use messages::UserView as UserInfo;
 pub use entities::{
     block_id_from_wire, block_id_to_wire, id_string, parse_id, payload_to_wire, Message,
     ServerConversation, WireChanges, WireChange,

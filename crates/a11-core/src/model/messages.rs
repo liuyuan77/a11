@@ -1,4 +1,4 @@
-//! 通讯包（ClientMsg / ServerMsg）
+//! 通讯包与线上视图（ClientMsg / ServerMsg）——消息协议层
 //!
 //! 严格保持既有 JSON 行协议：请求带 `cmd`，响应带 `evt`，字段名 snake_case。
 //! 身份字段（id / user_id / member_ids / conv_id）在线上用十进制字符串承载，

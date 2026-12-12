@@ -44,7 +44,7 @@ pub use crate::enroll::{build_account, clean_phone, validate_row};
 #[cfg(test)]
 use crate::model::valid_card;
 
-/// 用户清单行（协议结构定义在 model::delta，上传预览与确认导入共用）
+/// 用户清单行（协议结构定义在 model::messages，上传预览与确认导入共用）
 pub use crate::model::ImportUser as RosterUser;
 /// 未导入行（姓名 / 部门 / 电话 / 原因），供人工补录对照
 pub use crate::model::ImportSkipped;
