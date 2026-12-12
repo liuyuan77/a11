@@ -159,10 +159,11 @@ mod tests {
         let id: SystemId = crate::DefaultId::from_raw(42);
         let _same: crate::DefaultId = id;
         let owner = crate::resource::ResourceId::new(crate::DefaultId::from_raw(1));
-        let cs: SystemDelta = crate::sync::Delta::empty(
+        let cs: SystemDelta = crate::sync::Delta::new(
             owner,
             crate::sync::endpoint(1),
             crate::sync::endpoint(2),
+            Vec::new(),
         );
         let _same2: crate::sync::Delta<{ SYSTEM_TZ_OFFSET_MS }> = cs;
     }

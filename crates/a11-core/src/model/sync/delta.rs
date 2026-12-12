@@ -77,15 +77,6 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
         Self { resource_id, id, next_id, payload }
     }
 
-    /// 空增量包（字节载荷为空）
-    pub fn empty(
-        resource_id: ResourceId,
-        id: Id<OFFSET_MS>,
-        next_id: Id<OFFSET_MS>,
-    ) -> Self {
-        Self::new(resource_id, id, next_id, Vec::new())
-    }
-
     /// 由任意可序列化值构造（serde_json 编成不透明字节）
     pub fn from_value<T: Serialize + ?Sized>(
         resource_id: ResourceId,
@@ -157,7 +148,7 @@ mod tests {
     }
 
     fn empty_cs(id: i64, next_id: i64) -> Delta<U> {
-        Delta::empty(rid(OWNER), tid(id), tid(next_id))
+        Delta::new(rid(OWNER), tid(id), tid(next_id), Vec::new())
     }
 
     /// 测试用值：证明 Delta 可承载任意 serde 值，不止变更项
