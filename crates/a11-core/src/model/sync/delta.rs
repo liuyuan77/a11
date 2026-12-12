@@ -15,7 +15,6 @@
 //!
 //! # 不变量
 //! - `next_id > id`（按裸时间比较，区间非空）
-//! - 连续性判定先比 `resource_id` 相同再比序号，跨资源拒合
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -88,11 +87,6 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
     /// 把不透明字节反序列化成调用方指定的类型 `T`
     pub fn into_value<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
         serde_json::from_slice(&self.payload)
-    }
-
-    /// 是否与下一增量包连续：同资源且 `self.next_id == next.id`
-    pub fn is_continuous_with(&self, next: &Self) -> bool {
-        self.resource_id == next.resource_id && self.next_id == next.id
     }
 }
 
@@ -186,25 +180,5 @@ mod tests {
         let back: Vec<RawChange> = c.into_value().unwrap();
         assert_eq!(back.len(), 2);
         assert_eq!(back[0].abs_id(), 100);
-    }
-
-    // ---------- 连续性（同资源 + 序号）----------
-
-    #[test]
-    fn test_is_continuous() {
-        let a = empty_cs(10, 20);
-        let b = empty_cs(20, 30);
-        let c = empty_cs(25, 30);
-        assert!(a.is_continuous_with(&b));
-        assert!(!a.is_continuous_with(&c));
-    }
-
-    #[test]
-    fn test_not_continuous_different_resource() {
-        // 序号连续但资源不同 → 不连续（张三的货不接李四链）
-        let a = empty_cs(10, 20);
-        let mut b = empty_cs(20, 30);
-        b.resource_id = rid(2000);
-        assert!(!a.is_continuous_with(&b));
     }
 }
