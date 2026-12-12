@@ -92,16 +92,6 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
         serde_json::from_slice(&self.payload)
     }
 
-    /// 区间长度（版本跨度）
-    pub fn span(&self) -> i64 {
-        endpoint_time(self.next_id) - endpoint_time(self.id)
-    }
-
-    /// 载荷是否为空（只看字节）
-    pub fn is_empty(&self) -> bool {
-        self.payload.is_empty()
-    }
-
     /// 是否与下一增量包连续：同资源且 `self.next_id == next.id`
     pub fn is_continuous_with(&self, next: &Self) -> bool {
         self.resource_id == next.resource_id && self.next_id == next.id
@@ -167,14 +157,12 @@ mod tests {
         assert_eq!(endpoint_time(c.id), 10);
         assert_eq!(endpoint_time(c.next_id), 20);
         assert_eq!(c.payload, vec![1, 2, 3]); // 字节原样存放
-        assert!(!c.is_empty());
     }
 
     #[test]
-    fn test_empty() {
+    fn test_empty_payload() {
         let c = empty_cs(10, 20);
         assert!(c.payload.is_empty());
-        assert!(c.is_empty());
     }
 
     #[test]
@@ -217,13 +205,6 @@ mod tests {
         let back: Vec<RawChange> = c.into_value().unwrap();
         assert_eq!(back.len(), 2);
         assert_eq!(back[0].abs_id(), 100);
-    }
-
-    // ---------- 长度 / 最新 ----------
-
-    #[test]
-    fn test_span() {
-        assert_eq!(empty_cs(10, 20).span(), 10);
     }
 
     // ---------- 连续性（同资源 + 序号）----------
