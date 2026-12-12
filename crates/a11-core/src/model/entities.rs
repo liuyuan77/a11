@@ -111,7 +111,7 @@ pub struct ServerConversation {
 
 /// 线上变更项：领域 `sync::RawChange` 的传输视图。
 ///
-/// - `op`：操作类型数字（1 增 / 2 改 / 3 删 / 4 修改标记），见 `sync::ChangeOp`。
+/// - `op`：操作类型数字（1 增 / 2 改 / 3 删 / 4 修改标记），见 `model::ChangeOp`。
 /// - `resource`：资源 id 十进制字符串（恒为正，不再靠负数表示删除），避免 JS 精度丢失。
 /// - `payload`：base64 编码的原始字节，内容由资源类型决定（消息场景为序列化的 Message JSON）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,8 +168,8 @@ impl WireChanges {
     /// 区间非空（next_id > id）、payload base64 合法；
     /// 同一 resource 的重复 change 由 [`normalize_changes`] 去重（后者覆盖）。
     pub fn into_domain(&self) -> Result<crate::sync::SystemChanges, String> {
-        use crate::model::ResourceId;
-        use crate::sync::{normalize_changes, ChangeOp, Changes, RawChange};
+        use crate::model::{ChangeOp, ResourceId};
+        use crate::sync::{normalize_changes, Changes, RawChange};
 
         if self.resource_id.is_empty() {
             return Err("块缺少 resource_id（上层归属必填）".to_string());
@@ -315,7 +315,7 @@ mod tests {
         use crate::time::SYSTEM_TZ_OFFSET_MS as U;
         let rid = ResourceId::new(TimeId::<U>::new(150));
         let change = RawChange::delete(rid);
-        assert_eq!(change.op, crate::sync::ChangeOp::Delete);
+        assert_eq!(change.op, crate::model::ChangeOp::Delete);
         // id 恒为正，操作由 op 给出
         assert_eq!(change.resource.time_id.as_i64(), 150);
         assert!(change.payload.is_empty());

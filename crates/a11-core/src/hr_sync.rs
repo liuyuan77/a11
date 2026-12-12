@@ -20,7 +20,7 @@ use crate::model::{
     block_id_to_wire, normalize_changes, parse_id, SystemTimeId, RawChange, ResourceId, WireChanges,
     WireChange, RESOURCE_ID_HR,
 };
-use crate::sync::ChangeOp;
+use crate::model::ChangeOp;
 
 /// 一次编辑动作（尚未编码成增量记录）。
 ///

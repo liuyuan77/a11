@@ -108,7 +108,7 @@ mod tests {
     use super::*;
     use crate::principal::ResourceId;
     use crate::time::{TimeId, SYSTEM_TZ_OFFSET_MS};
-    use crate::sync::ChangeOp;
+    use crate::model::ChangeOp;
 
     const U: i64 = SYSTEM_TZ_OFFSET_MS;
 

@@ -641,7 +641,7 @@ fn append_audit(
 mod tests {
     use super::*;
     use a11::model::{block_id_to_wire, payload_to_wire, SystemTimeId, ClientMsg, WireChange};
-    use a11::sync::ChangeOp;
+    use a11::model::ChangeOp;
     use std::time::Duration;
 
     fn sample_block() -> WireChanges {

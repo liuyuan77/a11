@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 use a11::rusqlite::{params, Connection};
 use a11::hr_sync::{actions_to_changes, fields, HrAction};
-use a11::sync::ChangeOp;
+use a11::model::ChangeOp;
 use serde_json::Value;
 
 const DB_FILE: &str = "a11_hr_actions.db";

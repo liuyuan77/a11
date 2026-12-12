@@ -132,7 +132,7 @@ pub fn push_local_assets(p: &UploadParams) -> Result<String> {
 mod tests {
     use super::*;
     use a11::model::RawChange;
-    use a11::sync::ChangeOp;
+    use a11::model::ChangeOp;
 
     fn sample() -> LocalTerminal {
         serde_json::from_value(serde_json::json!({

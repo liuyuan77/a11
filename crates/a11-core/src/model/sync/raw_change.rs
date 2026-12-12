@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::principal::ResourceId;
 
-use super::ChangeOp;
+use crate::model::ChangeOp;
 
 // ============================================================
 // RawChange

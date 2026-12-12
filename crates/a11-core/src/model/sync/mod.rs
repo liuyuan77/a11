@@ -4,7 +4,8 @@
 //!
 //! # 变更语义（显式 `ChangeOp`）
 //!
-//! `resource`（id）恒为正、只作资源标识；操作由 [`ChangeOp`] 字段给出：
+//! `resource`（id）恒为正、只作资源标识；操作由 `crate::model::ChangeOp` 字段给出
+//!（操作枚举属内容语义，定义在 `model/change_op.rs`，不在本同步模块）：
 //!
 //! - **Insert(1)** → 增，payload = 整行快照
 //! - **Update(2)** → 改，payload = 整行快照
@@ -18,8 +19,6 @@
 //!
 //! # 文件结构
 //!
-//! - `change_op`：`ChangeOp` 操作枚举
-//! - `raw_change`：`RawChange`
 //! - `raw_change`：`RawChange`（变更原子）+ `normalize_changes` / `find_change` 集合工具
 //! - `changes`：顶层变更汇总 [`Changes`]（区间 + 归属 + 不透明字节载荷）
 //! - `merge3`：三方合并（预留能力，输入 `Vec<RawChange>`）
@@ -29,12 +28,10 @@
 //! 变更项集合直接用 `Vec<RawChange>`（serde 为裸数组），无专用包装类型；
 //! `Changes` 不认识 `RawChange`，结构化视图由调用方显式 `into_value::<Vec<RawChange>>()` 取得。
 
-mod change_op;
 mod changes;
 mod merge3;
 mod raw_change;
 
-pub use change_op::ChangeOp;
 pub use changes::{Changes, SystemChanges};
 pub use merge3::{merge3, MergeConflict, MergeResult};
 pub use raw_change::{find_change, normalize_changes, RawChange};

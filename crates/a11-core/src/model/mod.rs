@@ -12,6 +12,7 @@
 //! - `entities` ：Message + 实体聚合别名
 
 pub mod primitives;
+pub mod change_op;
 pub mod id;
 pub mod time;
 pub mod principal;
@@ -22,6 +23,9 @@ pub mod identity;
 pub mod entities;
 
 pub use primitives::{Marked, MarkedStr, Rgba8, SignalStatus};
+
+// 内容层的操作语义（增/改/删/标记），不属于同步机制
+pub use change_op::ChangeOp;
 
 pub use id::{
     SystemId, SystemTimeId, DEPARTMENT_ROOT_ID, Id, IdKind, TimeId, is_department_root,

@@ -1461,7 +1461,7 @@ mod tests {
             id: "200".to_string(),
             next_id: end.to_string(),
             changes: vec![a11::model::WireChange {
-                op: a11::sync::ChangeOp::Update.as_u8(),
+                op: a11::model::ChangeOp::Update.as_u8(),
                 resource: a11::model::block_id_to_wire(1),
                 payload: "e30=".to_string(),
             }],
