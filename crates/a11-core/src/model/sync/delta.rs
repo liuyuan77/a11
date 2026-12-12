@@ -78,23 +78,23 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
     }
 
     /// 取不透明载荷字节（借用，不拷贝）
-    pub fn into_bytes(&self) -> &[u8] {
+    pub fn as_bytes(&self) -> &[u8] {
         &self.payload
     }
 
-    /// 由任意可序列化值构造（serde_json 编成不透明字节，建立在字节层之上）
+    /// 由任意可序列化值构造（serde_json 编成不透明字节）
     pub fn from_value<T: Serialize + ?Sized>(
         resource_id: ResourceId,
         id: Id<OFFSET_MS>,
         next_id: Id<OFFSET_MS>,
         value: &T,
     ) -> Result<Self, serde_json::Error> {
-        Ok(Self::from_bytes(resource_id, id, next_id, &serde_json::to_vec(value)?))
+        Ok(Self::new(resource_id, id, next_id, serde_json::to_vec(value)?))
     }
 
-    /// 把不透明字节反序列化成调用方指定的类型 `T`（建立在字节层之上）
+    /// 把不透明字节反序列化成调用方指定的类型 `T`
     pub fn into_value<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
-        serde_json::from_slice(self.into_bytes())
+        serde_json::from_slice(self.as_bytes())
     }
 }
 
@@ -161,12 +161,12 @@ mod tests {
     fn test_bytes_roundtrip() {
         let bytes = [1u8, 2, 3, 4];
         let c = Delta::from_bytes(rid(OWNER), tid(10), tid(20), &bytes);
-        assert_eq!(c.into_bytes(), &bytes);
+        assert_eq!(c.as_bytes(), &bytes);
         // 切片被拷贝：改动入参不影响载荷
         let mut src = bytes;
         src[0] = 9;
         assert_eq!(src[0], 9);
-        assert_eq!(c.into_bytes()[0], 1);
+        assert_eq!(c.as_bytes()[0], 1);
     }
 
     // ---------- 值编解码（serde 即接口）----------
