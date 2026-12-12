@@ -1,0 +1,25 @@
+# a11-semantic：本地语义理解底座（大赛成果核心）
+#
+# 独立 crate，不进 a11-core —— 避免 fastembed/ONNX Runtime 污染 server/pangu/nvwa。
+# 当前唯一使用者：asset（信息设备台账智能对齐）；后续 server 做项目记忆体时按需接入。
+#
+# 模型不随 crate 编译，运行时由 SemanticEngine::open(model_dir) 传入目录：
+#   目录需含 model.onnx / tokenizer.json / config.json /
+#            special_tokens_map.json / tokenizer_config.json
+# 模型来自魔搭 ModelScope 的 Xenova/bge-small-zh-v1.5（离线可用，详见大赛设计文档）。
+
+[package]
+name = "a11-semantic"
+version.workspace = true
+edition.workspace = true
+description = "a11-semantic：本地语义理解底座——字段语义对齐、品牌识别归一、可复用语义向量（离线）"
+
+[lib]
+name = "a11_semantic"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+regex.workspace = true
+fastembed.workspace = true

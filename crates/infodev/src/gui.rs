@@ -1,0 +1,419 @@
+//! infodev-gui：信息设备台账智能对齐工具 —— 独立 GUI 离线版。
+//!
+//! 双击运行：选台账 Excel →（可选）指定模型目录/表头行 → 点「开始对齐」
+//! → 查看字段对齐与品牌归一结果 → 点「导出标准表 / 对齐报告」。
+//!
+//! 定位：IT 资源拥有者（女娲桌面 IT 权限）使用的辅助插件。
+//! AI 只做提示与建议，确认权始终在 IT 人员——界面上所有低置信项都标 ⚠ 待确认。
+//!
+//! 模型按需加载：点「开始对齐」时在后台线程现建实例，不常驻内存，
+//! 也规避 SemanticEngine 非 Sync 不能跨线程共享的限制。
+
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
+
+use eframe::egui;
+use infodev::{
+    export_report, export_standard, missing_model_files, process, AlignResult, ProcessOptions,
+};
+
+/// 默认模型目录（与生产部署一致，程序旁 model 文件夹）。
+const DEFAULT_MODEL: &str = r"D:\Program Files\a11\model";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Tab {
+    Fields,
+    Models,
+}
+
+struct GuiApp {
+    input: Option<PathBuf>,
+    model_dir: String,
+    header_row: String,
+    tab: Tab,
+    status: String,
+    busy: bool,
+    result: Option<AlignResult>,
+    rx: Option<Receiver<Result<AlignResult, String>>>,
+}
+
+impl Default for GuiApp {
+    fn default() -> Self {
+        Self {
+            input: None,
+            model_dir: DEFAULT_MODEL.to_string(),
+            header_row: String::new(),
+            tab: Tab::Fields,
+            status: "请选择台账 Excel，然后点击「开始对齐」".to_string(),
+            busy: false,
+            result: None,
+            rx: None,
+        }
+    }
+}
+
+impl GuiApp {
+    /// 演示模式：启动时即带台账路径，自动开始对齐（窗口打开即见结果）。
+    fn with_auto(input: PathBuf, model_dir: PathBuf) -> Self {
+        let mut app = Self {
+            input: Some(input),
+            model_dir: model_dir.display().to_string(),
+            ..Default::default()
+        };
+        app.start_process();
+        app
+    }
+
+    fn start_process(&mut self) {
+        if self.busy {
+            return;
+        }
+        let input = match &self.input {
+            Some(p) => p.clone(),
+            None => {
+                self.status = "请先选择台账 Excel 文件".to_string();
+                return;
+            }
+        };
+        let model_dir = PathBuf::from(&self.model_dir);
+        let missing = missing_model_files(&model_dir);
+        if !missing.is_empty() {
+            self.status = format!(
+                "模型目录缺文件：{}。请把模型目录指向含 model.onnx 的文件夹。",
+                missing.join(", ")
+            );
+            return;
+        }
+        let header_row = self.header_row.trim().parse::<usize>().ok();
+        if !self.header_row.trim().is_empty() && header_row.is_none() {
+            self.status = "表头行须为整数（1 起），留空表示自动探测".to_string();
+            return;
+        }
+
+        self.busy = true;
+        self.status = "正在加载模型并对齐……（首次约 2-3 秒）".to_string();
+        self.result = None;
+
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        std::thread::spawn(move || {
+            let opts = ProcessOptions {
+                model_dir,
+                header_row,
+                preview_limit: 40,
+            };
+            let outcome = process(&input, &opts).map_err(|e| format!("{:#}", e));
+            let _ = tx.send(outcome);
+        });
+    }
+
+    fn poll_result(&mut self) {
+        let done = match &self.rx {
+            Some(rx) => rx.try_recv().ok(),
+            None => None,
+        };
+        if let Some(outcome) = done {
+            self.rx = None;
+            self.busy = false;
+            match outcome {
+                Ok(r) => {
+                    self.status = format!(
+                        "对齐完成：{} 列字段、{} 行型号，{} 行待人工确认",
+                        r.alignments.len(),
+                        r.normalized_rows,
+                        r.low_confidence_rows
+                    );
+                    self.result = Some(r);
+                }
+                Err(e) => self.status = format!("对齐失败：{}", e),
+            }
+        }
+    }
+
+    fn do_export(&mut self, report: bool) {
+        let result = match &self.result {
+            Some(r) => r.clone(),
+            None => {
+                self.status = "请先完成对齐，再导出".to_string();
+                return;
+            }
+        };
+        let input = match &self.input {
+            Some(p) => p.clone(),
+            None => return,
+        };
+        let default_name = if report { "对齐报告.json" } else { "标准信息设备台账.xlsx" };
+        let mut dialog = rfd::FileDialog::new().set_file_name(default_name);
+        if report {
+            dialog = dialog.add_filter("JSON", &["json"]);
+        } else {
+            dialog = dialog.add_filter("Excel", &["xlsx"]);
+        }
+        let path = match dialog.save_file() {
+            Some(p) => p,
+            None => return,
+        };
+        let outcome = if report {
+            export_report(&path, &result)
+        } else {
+            export_standard(&path, &input, &result)
+        };
+        self.status = match outcome {
+            Ok(()) => format!("已导出：{}", path.display()),
+            Err(e) => format!("导出失败：{}", e),
+        };
+    }
+}
+
+impl eframe::App for GuiApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_result();
+
+        let mut pick_clicked = false;
+        let mut start_clicked = false;
+        let mut export_std = false;
+        let mut export_rep = false;
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading("信息设备台账智能对齐工具");
+            ui.label(
+                egui::RichText::new(
+                    "IT 辅助插件 · AI 只提示不越权 · 所有待确认项均标 ⚠，确认权在 IT 人员",
+                )
+                .small()
+                .weak(),
+            );
+            ui.separator();
+
+            // 文件选择
+            ui.horizontal(|ui| {
+                ui.label("台账 Excel：");
+                let shown = self
+                    .input
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "（未选择）".to_string());
+                ui.label(truncate(&shown, 70));
+                pick_clicked = ui.button("选择文件…").clicked();
+            });
+
+            // 模型目录
+            ui.horizontal(|ui| {
+                ui.label("模型目录：");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.model_dir)
+                        .desired_width(420.0)
+                        .hint_text(r"D:\Program Files\a11\model"),
+                );
+            });
+
+            // 表头行
+            ui.horizontal(|ui| {
+                ui.label("表头行：");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.header_row)
+                        .desired_width(60.0)
+                        .hint_text("自动"),
+                );
+                ui.label("（1 起；留空自动探测）");
+            });
+
+            ui.horizontal(|ui| {
+                start_clicked = ui
+                    .button(if self.busy { "处理中…" } else { "开始对齐" })
+                    .clicked();
+                if self.busy {
+                    ui.spinner();
+                }
+            });
+
+            ui.separator();
+            ui.colored_label(
+                if self.status.contains("失败") || self.status.contains("缺文件") {
+                    egui::Color32::from_rgb(200, 60, 60)
+                } else {
+                    egui::Color32::from_rgb(40, 130, 60)
+                },
+                &self.status,
+            );
+
+            if let Some(r) = &self.result {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.tab, Tab::Fields, "字段对齐");
+                    ui.selectable_value(&mut self.tab, Tab::Models, "品牌型号归一");
+                });
+
+                match self.tab {
+                    Tab::Fields => {
+                        egui::Grid::new("fields_grid")
+                            .striped(true)
+                            .num_columns(5)
+                            .show(ui, |ui| {
+                                ui.strong("原始列名");
+                                ui.strong("识别为标准字段");
+                                ui.strong("置信度");
+                                ui.strong("来源");
+                                ui.strong("状态");
+                                ui.end_row();
+                                for a in &r.alignments {
+                                    ui.label(&a.raw);
+                                    ui.label(a.standard.as_deref().unwrap_or("—"));
+                                    ui.label(format!("{:.3}", a.confidence));
+                                    ui.label(&a.source);
+                                    if a.needs_review {
+                                        ui.colored_label(
+                                            egui::Color32::from_rgb(200, 130, 0),
+                                            "⚠ 待确认",
+                                        );
+                                    } else {
+                                        ui.label("自动");
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    }
+                    Tab::Models => {
+                        if r.normalize_preview.is_empty() {
+                            ui.label("（未识别到「品牌及型号」列）");
+                        } else {
+                            egui::Grid::new("models_grid")
+                                .striped(true)
+                                .num_columns(4)
+                                .show(ui, |ui| {
+                                    ui.strong("原始型号");
+                                    ui.strong("归一短格式");
+                                    ui.strong("置信度");
+                                    ui.strong("状态");
+                                    ui.end_row();
+                                    for m in &r.normalize_preview {
+                                        ui.label(truncate(&m.raw, 46));
+                                        ui.label(&m.short);
+                                        ui.label(format!("{:.2}", m.confidence));
+                                        if m.needs_review {
+                                            ui.colored_label(
+                                                egui::Color32::from_rgb(200, 130, 0),
+                                                "⚠ 待确认",
+                                            );
+                                        } else {
+                                            ui.label("自动");
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
+                            ui.label(format!(
+                                "共归一 {} 行，其中 {} 行低置信待人工确认（上表仅显示前 {} 行）",
+                                r.normalized_rows,
+                                r.low_confidence_rows,
+                                r.normalize_preview.len()
+                            ));
+                        }
+                    }
+                }
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    export_std = ui.button("导出标准表…").clicked();
+                    export_rep = ui.button("导出对齐报告…").clicked();
+                });
+            }
+        });
+
+        if pick_clicked {
+            if let Some(p) = rfd::FileDialog::new()
+                .add_filter("Excel", &["xlsx", "xls"])
+                .pick_file()
+            {
+                self.input = Some(p);
+                self.status = "已选择台账，点击「开始对齐」".to_string();
+            }
+        }
+        if start_clicked {
+            self.start_process();
+        }
+        if export_std {
+            self.do_export(false);
+        }
+        if export_rep {
+            self.do_export(true);
+        }
+    }
+}
+
+/// egui 内置字体不含汉字，加载系统中文字体（找到第一个存在的就用）。
+fn load_cjk_fonts(ctx: &egui::Context) {
+    const CANDIDATES: &[&str] = &[
+        r"C:\Windows\Fonts\msyh.ttc",
+        r"C:\Windows\Fonts\simhei.ttf",
+        r"C:\Windows\Fonts\simsun.ttc",
+        r"C:\Windows\Fonts\deng.ttf",
+    ];
+    for path in CANDIDATES {
+        if let Ok(bytes) = std::fs::read(path) {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert(
+                "cjk".to_owned(),
+                egui::FontData::from_owned(bytes).into(),
+            );
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                fonts.families.entry(family).or_default().push("cjk".to_owned());
+            }
+            ctx.set_fonts(fonts);
+            return;
+        }
+    }
+    eprintln!("[警告] 未找到系统中文字体，界面中文可能显示为方框");
+}
+
+fn run_gui_with(initial: GuiApp) -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1080.0, 760.0])
+            .with_title("infodev · 信息设备台账智能对齐（IT 辅助插件）"),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "infodev-gui",
+        options,
+        Box::new(move |cc| {
+            load_cjk_fonts(&cc.egui_ctx);
+            Ok(Box::new(initial))
+        }),
+    )
+}
+
+fn main() -> eframe::Result {
+    // 演示模式：infodev-gui --in <台账.xlsx> [--model <目录>] 自动加载并对齐
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut auto_in: Option<PathBuf> = None;
+    let mut auto_model: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--in" if i + 1 < args.len() => {
+                auto_in = Some(PathBuf::from(&args[i + 1]));
+                i += 1;
+            }
+            "--model" if i + 1 < args.len() => {
+                auto_model = Some(PathBuf::from(&args[i + 1]));
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let initial = match auto_in {
+        Some(p) => GuiApp::with_auto(p, auto_model.unwrap_or_else(|| PathBuf::from(DEFAULT_MODEL))),
+        None => GuiApp::default(),
+    };
+    run_gui_with(initial)
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max {
+        s.to_string()
+    } else {
+        format!("{}…", chars[..max].iter().collect::<String>())
+    }
+}

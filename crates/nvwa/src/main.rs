@@ -33,6 +33,7 @@ mod content_db;
 mod hr_actions;
 mod md;
 mod offline;
+mod plugin;
 
 use bridge::{AppRuntime, Bridge, DeviceVerdict};
 use offline::{days_to_ms, decide_beat, decide_start, BeatAction, OfflineGrant, Probe, StartMode, DEFAULT_VALID_DAYS};
@@ -658,6 +659,30 @@ fn bridge_events(app: AppHandle) -> Result<String, String> {
     app.state::<AppRuntime>().with_bridge(|b| b.events())
 }
 
+// ---- 资源类型插件（女娲按 resource_types.id 装载，内置 kind 无插件） ----
+
+/// 刷新资源类型清单：从服务端拉取，存进插件宿主，返回已装载插件列表。
+/// 资源类型是数据（id 即插件号），内置 IdKind 不在此清单、无插件。
+#[tauri::command]
+fn refresh_resource_types(app: AppHandle) -> Result<Vec<plugin::LoadedPluginView>, String> {
+    let rt = app.state::<AppRuntime>();
+    let types = rt.with_bridge(|b| b.list_resource_types())?;
+    rt.plugin_host().set_types(types);
+    Ok(rt.plugin_host().loaded_plugins())
+}
+
+/// 查询当前已装载的插件（不联网，读本地清单快照）。
+#[tauri::command]
+fn loaded_plugins(app: AppHandle) -> Result<Vec<plugin::LoadedPluginView>, String> {
+    Ok(app.state::<AppRuntime>().plugin_host().loaded_plugins())
+}
+
+/// 查询资源类型清单本身（不联网，读本地快照）。内置 IdKind 不在此清单。
+#[tauri::command]
+fn resource_type_list(app: AppHandle) -> Result<Vec<a11::model::ResourceTypeView>, String> {
+    Ok(app.state::<AppRuntime>().plugin_host().resource_types())
+}
+
 // ---- 人事增量：编辑动作暂存 → 点保存压缩上传 ----
 
 /// 暂存一条人事编辑动作（编辑时调用，不联网）。
@@ -749,6 +774,9 @@ fn main() {
             recheck_device,
             bridge_cmd,
             bridge_events,
+            refresh_resource_types,
+            loaded_plugins,
+            resource_type_list,
             offline_ready,
             hr_stage_action,
             hr_pending_count,

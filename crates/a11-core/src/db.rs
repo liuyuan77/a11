@@ -1163,6 +1163,13 @@ fn init_db_at(
         println!("[盘古] 已注入资产工具匿名用户（id=1，初始密码 1）");
     }
 
+    // 资源类型开天播种（2026-12-11）：resource_types 是数据、id 即插件号。
+    // 只插标准清单，幂等；不覆盖已有记录（与服务端 type_id 的 INSERT OR IGNORE 同口径）。
+    let seeded = crate::resource_types::seed_resource_types(&conn)?;
+    if seeded > 0 {
+        println!("[盘古] 已播种 {seeded} 条标准资源类型（资源类型是数据，id 即插件号）");
+    }
+
     // 兜底设备 Terminal:0：写 IT 源库，再投影进身份副本。
     conn.execute(
         "INSERT OR IGNORE INTO res.terminals (id, machine_guid) VALUES (?1, x'')",

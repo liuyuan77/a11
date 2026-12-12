@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use a11_plugin::ResourceTypeView;
+
 use super::entities::{Message, ServerConversation, WireChanges};
 
 /// 线上用户视图：登录只用工号 id，界面一律用 `name` 展示。
@@ -316,6 +318,10 @@ pub enum ClientMsg {
     MdWrite { path: String, content: String },
     /// 删除 md 文件（登录可用）。
     MdDelete { path: String },
+    /// ===== 资源类型清单（女娲按 resource_types.id 装载插件）=====
+    /// 拉取服务端全部资源类型。资源类型是数据（id 即插件号），不是内置 IdKind；
+    /// 内置类型完全集成在代码里、不在此清单。登录可用。
+    ListResourceTypes {},
     /// 设备握手（nvwa Rust 直连，设备线①）：上报资产指纹，服务端跑认定状态机。
     /// 免登录、免 Cookie；machine_guid 为空或 nil 时回落兜底设备 Terminal:0。
     /// 锚点：machine_guid / system_uuid / cpu / macs / disk_serials；设备 SN 已取消。
@@ -488,6 +494,8 @@ pub enum ServerMsg {
     },
     /// 流程已由拥有者合并回写、关单。
     FlowResolved { flow_id: String },
+    /// 资源类型清单（响应 ListResourceTypes）。id 即插件号，女娲据此装载对应插件。
+    ResourceTypes { items: Vec<ResourceTypeView> },
     /// 待绑定资源列表（拥有人登录后勾选，绑到当前设备的「资源修改终端」）。
     UnboundResources { resources: Vec<ResourceView> },
     /// 资源绑定结果：resource_id 已绑到 device_id。

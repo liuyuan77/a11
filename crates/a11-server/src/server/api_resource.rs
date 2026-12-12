@@ -22,11 +22,11 @@ use anyhow::{anyhow, Context, Result};
 use rusqlite::params;
 
 use a11::model::{
-    block_id_to_wire, IdKind, ResourceView, ServerMsg, WireChanges, WireChange,
+    block_id_to_wire, IdKind, ResourceTypeView, ResourceView, ServerMsg, WireChanges, WireChange,
     RESOURCE_ID_IDENTITY,
 };
 use a11::util::{to_raw, to_wire};
-use a11::sync::ChangeOp;
+use a11::model::ChangeOp;
 
 use crate::state::{AppState, Session};
 
@@ -472,6 +472,25 @@ pub(crate) fn store_projected_source_terminals(state: &AppState, block: &WireCha
         }
     }
     Ok(())
+}
+
+/// 列出全部资源类型（响应 ClientMsg::ListResourceTypes）。
+///
+/// 资源类型是数据、id 即插件号；内置 IdKind 不在此表。任何登录用户可读
+/// （清单只用于女娲按类型装载插件、决定界面入口，不含权限——写权仍服务端判）。
+pub(crate) fn list_resource_types(state: &AppState) -> Result<Vec<ServerMsg>> {
+    let rows = a11::resource_types::list_resource_types(&state.db.lock().unwrap())?;
+    let items = rows
+        .into_iter()
+        .map(|(id, code, name, storage_mode, schema_json)| ResourceTypeView {
+            id: id.to_string(),
+            code,
+            name,
+            storage_mode,
+            schema_json,
+        })
+        .collect();
+    Ok(vec![ServerMsg::ResourceTypes { items }])
 }
 
 /// 某 scope 的展示名（也是资源行的 name）。

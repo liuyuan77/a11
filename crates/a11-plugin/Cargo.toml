@@ -1,0 +1,27 @@
+# a11-plugin：资源类型插件契约（骨架）
+#
+# 定位（2026-12-11 用户定调）：
+# - 插件号 = resource_types.id（数据表记录），不是 IdKind。
+# - 内置 IdKind（User/Terminal/Resource/Server/Flow/Group…）是编译期集成代码，
+#   完全写死在程序里，没有插件，也不进注册表。
+# - 网页版走 WireChanges 定制解码（无插件）；女娲按 resource_types.id 装载插件。
+# - Changes 是统一通信底座；Changes.id == 0 即全量包，无其它标记。
+# - 骨架优先：本 crate 只做编译期 trait + 静态注册表；独立进程 IPC 留下一阶段。
+#
+# 零重量依赖：只依赖 serde，不碰 fastembed / ONNX / 网络，任何组件都能安全依赖。
+
+[package]
+name = "a11-plugin"
+version.workspace = true
+edition.workspace = true
+description = "a11-plugin：资源类型插件契约——按 resource_types.id 装载的插件骨架（trait + 注册表）"
+
+[lib]
+name = "a11_plugin"
+path = "src/lib.rs"
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

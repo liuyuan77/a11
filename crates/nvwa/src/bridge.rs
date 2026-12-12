@@ -134,6 +134,37 @@ impl Bridge {
         self.get("/api/events")
     }
 
+    /// 拉取服务端资源类型清单（女娲据此按 resource_types.id 装载插件）。
+    ///
+    /// 走登录态会话（cookie jar）；返回响应里的 `resource_types` 事件载荷。
+    pub fn list_resource_types(&self) -> Result<Vec<a11::model::ResourceTypeView>, String> {
+        let body = r#"{"cmd":"list_resource_types"}"#;
+        let resp = self.cmd(body)?;
+        let json: serde_json::Value =
+            serde_json::from_str(&resp).map_err(|e| format!("响应格式错误：{e}"))?;
+        let responses = json
+            .get("responses")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| "响应缺少 responses 数组".to_string())?;
+        for r in responses {
+            if r.get("evt").and_then(|v| v.as_str()) != Some("resource_types") {
+                continue;
+            }
+            let items = r
+                .get("items")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| "resource_types 响应缺少 items".to_string())?;
+            return items
+                .iter()
+                .map(|item| {
+                    serde_json::from_value(item.clone())
+                        .map_err(|e| format!("资源类型项解析失败：{e}"))
+                })
+                .collect();
+        }
+        Err("服务器未返回资源类型清单".to_string())
+    }
+
     fn post(&self, path: &str, body: &str) -> Result<String, String> {
         let url = format!("{}{}", self.server_url, path);
         let resp = self
@@ -168,6 +199,8 @@ impl Bridge {
 pub struct AppRuntime {
     bridge: Mutex<Option<Bridge>>,
     verdict: Mutex<Option<DeviceVerdict>>,
+    /// 资源类型插件宿主（按 resource_types.id 装载）。
+    plugin_host: crate::plugin::PluginHost,
 }
 
 impl AppRuntime {
@@ -175,7 +208,13 @@ impl AppRuntime {
         Self {
             bridge: Mutex::new(None),
             verdict: Mutex::new(None),
+            plugin_host: crate::plugin::PluginHost::new(),
         }
+    }
+
+    /// 插件宿主（供 Tauri command 装载 / 查询）。
+    pub fn plugin_host(&self) -> &crate::plugin::PluginHost {
+        &self.plugin_host
     }
 
     pub fn set_bridge(&self, bridge: Bridge) {

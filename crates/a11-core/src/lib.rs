@@ -13,6 +13,8 @@ pub mod system;
 pub mod db;
 pub mod transfer;
 pub mod terminal;
+// 资源类型清单与开天播种（资源类型是数据，id 即插件号）
+pub mod resource_types;
 pub mod enroll;
 pub mod util;
 pub mod md;

@@ -170,6 +170,17 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
     let mut ids = SystemTimeId::new(0);
     let conn = a11::db::create_db_at(db_path, &mut ids).context("建库失败")?;
     println!("[pangu] 人事库 / IT 源库 / 身份副本就绪：{db_path}");
+    // 资源类型清单（资源类型是数据、id 即插件号）；内置 IdKind 不在此清单。
+    match a11::resource_types::list_resource_types(&conn) {
+        Ok(types) => {
+            let summary: Vec<String> = types
+                .iter()
+                .map(|(id, code, _, mode, _)| format!("{code}(id={id},mode={mode})"))
+                .collect();
+            println!("[pangu] 资源类型清单（id 即插件号）：{}", summary.join("、"));
+        }
+        Err(e) => eprintln!("[pangu] 资源类型清单读取失败（不影响建库）：{e:#}"),
+    }
     // 本机设备补录写 IT 源库（完整字段），再随投影进入身份副本。
     let it_path = a11::db::resource_db_path(db_path);
     if let Ok(it_conn) = a11::rusqlite::Connection::open(&it_path) {

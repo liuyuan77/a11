@@ -2,9 +2,12 @@
 resolver = "3"
 members = [
     "crates/a11-core",
+    "crates/a11-semantic",
+    "crates/a11-plugin",
     "crates/a11-terminal",
     "crates/a11-server",
     "crates/asset",
+    "crates/infodev",
     "crates/pangu",
     "crates/nvwa",
 ]
@@ -33,12 +36,23 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
 pulldown-cmark = "0.12"
 ammonia = "4.2"
 rfd = "0.15"
+# 本地语义底座（大赛成果）：fastembed 7.x + ONNX Runtime，仅 a11-semantic 使用，
+# 不挂到 a11-core，避免 server/pangu/nvwa 连带背模型依赖。
+fastembed = "7"
+regex = "1"
 
 # 独立零依赖时间库（全 const / 时区泛型 / i64 毫秒），从 crates.io 引用（源码在 E:\source\const-time）
 # 1.2 起支持 tz-beijing/tz-utc feature 与 DEFAULT_OFFSET_MS / DefaultDateTime 等默认时区 API，
 # A11 的默认时区真源直接取 const_time::DEFAULT_OFFSET_MS，不再自己写死 Timezone::BEIJING。
-const-time = "1.2"
+# 1.2.1 新增 win32 优化时钟（GetSystemTimePreciseAsFileTime）：当前库规则 win32 与 std 互斥，
+# std 保持打开时该优化暂不生效；先启用 feature 占位，等 const-time 下次调整 win32 规则后自动生效。
+# tz-beijing 需显式开启。
+const-time = { version = "1.2.1", features = ["win32", "tz-beijing"] }
 # 鸿蒙：架构内核（领域模型 / 建库 / 花名册解析），server 与 pangu 共用
 a11-core = { path = "crates/a11-core" }
 # 设备采集核心：pangu / nvwa / asset 共用，只此一份
 a11-terminal = { path = "crates/a11-terminal" }
+# 本地语义底座：infodev 使用（大赛成果）
+a11-semantic = { path = "crates/a11-semantic" }
+# 资源类型插件契约（骨架）：pangu/server/nvwa 共用，按 resource_types.id 装载
+a11-plugin = { path = "crates/a11-plugin" }
