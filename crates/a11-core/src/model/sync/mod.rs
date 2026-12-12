@@ -19,7 +19,7 @@
 //!
 //! # 文件结构
 //!
-//! - `raw_change`：`RawChange`（变更原子）+ `normalize_changes` / `find_change` 集合工具
+//! - `raw_change`：`RawChange`（变更原子）+ `normalize_changes` 集合工具
 //! - `delta`：顶层增量包 [`Delta`]（区间 + 归属 + 不透明字节载荷）
 //!
 //! 载荷编解码直接用 serde：`Delta::from_value` / `into_value` 泛型约束是
@@ -31,4 +31,4 @@ mod delta;
 mod raw_change;
 
 pub use delta::{Delta, SystemDelta};
-pub use raw_change::{find_change, normalize_changes, RawChange};
+pub use raw_change::{normalize_changes, RawChange};

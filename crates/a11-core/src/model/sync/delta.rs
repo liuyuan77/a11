@@ -195,9 +195,10 @@ mod tests {
         assert!(back.is_empty());
 
         // 多条变更 normalize 后作为值
+        let op = crate::model::ChangeOp::Insert;
         let many = normalize_changes(vec![
-            RawChange::insert(rid(200), vec![2]),
-            RawChange::insert(rid(100), vec![1]),
+            RawChange { op, resource: rid(200), payload: vec![2] },
+            RawChange { op, resource: rid(100), payload: vec![1] },
         ]);
         let c = Delta::from_value(rid(OWNER), tid(10), tid(20), &many).unwrap();
         let back: Vec<RawChange> = c.into_value().unwrap();

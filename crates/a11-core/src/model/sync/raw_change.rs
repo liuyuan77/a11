@@ -30,44 +30,9 @@ pub struct RawChange {
 }
 
 impl RawChange {
-    /// 增：新资源，首次出现。
-    pub fn insert(resource: ResourceId, payload: Vec<u8>) -> Self {
-        Self { op: ChangeOp::Insert, resource, payload }
-    }
-
-    /// 改：已存在资源，按 id 覆盖。
-    pub fn update(resource: ResourceId, payload: Vec<u8>) -> Self {
-        Self { op: ChangeOp::Update, resource, payload }
-    }
-
-    /// 删：标记资源删除，payload 为空。
-    pub fn delete(resource: ResourceId) -> Self {
-        Self { op: ChangeOp::Delete, resource, payload: Vec::new() }
-    }
-
-    /// 修改标记：只改状态/确认位，不动档案主体。
-    pub fn mark(resource: ResourceId, payload: Vec<u8>) -> Self {
-        Self { op: ChangeOp::Mark, resource, payload }
-    }
-
-    /// 兼容旧调用：消息同步场景里每条消息都是新资源，等价于 `insert`。
+    /// 消息同步场景：每条消息都是新资源，等价于 Insert。
     pub fn alive(resource: ResourceId, payload: Vec<u8>) -> Self {
-        Self::insert(resource, payload)
-    }
-
-    /// 兼容旧调用：等价于 `delete`（新 API 见 [`RawChange::delete`]）。
-    pub fn deleted(resource: ResourceId) -> Self {
-        Self::delete(resource)
-    }
-
-    /// 是否删除标记。
-    pub const fn is_delete(&self) -> bool {
-        self.op.is_delete()
-    }
-
-    /// 是否修改标记。
-    pub const fn is_mark(&self) -> bool {
-        self.op.is_mark()
+        Self { op: ChangeOp::Insert, resource, payload }
     }
 
     /// 资源 id（恒为正）。
@@ -93,13 +58,6 @@ pub fn normalize_changes(v: Vec<RawChange>) -> Vec<RawChange> {
     map.into_values().collect()
 }
 
-/// 按 `abs_id` 查找（列表须已规范化升序）。
-pub fn find_change<'a>(v: &'a [RawChange], abs_id: i64) -> Option<&'a RawChange> {
-    v.binary_search_by_key(&abs_id, |c| c.abs_id())
-        .ok()
-        .map(|i| &v[i])
-}
-
 // ============================================================
 // 测试
 // ============================================================
@@ -113,76 +71,48 @@ mod tests {
         ResourceId::new(Id::from_raw(v))
     }
 
+    fn mk(op: ChangeOp, id: i64, payload: Vec<u8>) -> RawChange {
+        RawChange { op, resource: rid(id), payload }
+    }
+
     #[test]
-    fn test_insert() {
-        let c = RawChange::insert(rid(100), vec![1, 2, 3]);
+    fn test_alive_is_insert() {
+        let c = RawChange::alive(rid(100), vec![1, 2, 3]);
         assert_eq!(c.op, ChangeOp::Insert);
-        assert!(!c.is_delete());
         assert_eq!(c.abs_id(), 100);
         assert_eq!(c.resource.as_i64(), 100);
         assert_eq!(c.payload, vec![1, 2, 3]);
     }
 
     #[test]
-    fn test_update() {
-        let c = RawChange::update(rid(100), vec![9]);
-        assert_eq!(c.op, ChangeOp::Update);
-        assert!(!c.is_delete());
-        assert_eq!(c.abs_id(), 100);
-    }
-
-    #[test]
-    fn test_delete() {
-        let c = RawChange::delete(rid(100));
+    fn test_delete_op_keeps_positive_id() {
+        let c = mk(ChangeOp::Delete, 100, vec![]);
         assert_eq!(c.op, ChangeOp::Delete);
-        assert!(c.is_delete());
-        assert_eq!(c.abs_id(), 100);
-        // id 恒为正，不再靠负数表示删除
-        assert_eq!(c.resource.as_i64(), 100);
+        assert_eq!(c.abs_id(), 100); // id 恒为正，不靠负数表示删除
         assert!(c.payload.is_empty());
-    }
-
-    #[test]
-    fn test_mark() {
-        let c = RawChange::mark(rid(100), vec![7]);
-        assert_eq!(c.op, ChangeOp::Mark);
-        assert!(c.is_mark());
-        assert!(!c.is_delete());
-        assert_eq!(c.payload, vec![7]);
-    }
-
-    #[test]
-    fn test_compat_aliases() {
-        let a = RawChange::alive(rid(100), vec![1]);
-        assert_eq!(a.op, ChangeOp::Insert);
-        let d = RawChange::deleted(rid(100));
-        assert_eq!(d.op, ChangeOp::Delete);
-        assert_eq!(d.abs_id(), 100);
     }
 
     #[test]
     fn test_normalize_changes_dedup_and_sort() {
         let v = vec![
-            RawChange::insert(rid(300), vec![3]),
-            RawChange::insert(rid(100), vec![1]),
-            RawChange::update(rid(300), vec![9]),
+            mk(ChangeOp::Insert, 300, vec![3]),
+            mk(ChangeOp::Insert, 100, vec![1]),
+            mk(ChangeOp::Update, 300, vec![9]),
         ];
-        let n = super::normalize_changes(v);
+        let n = normalize_changes(v);
         assert_eq!(n.len(), 2);
         assert_eq!(n[0].abs_id(), 100);
         assert_eq!(n[1].abs_id(), 300);
         assert_eq!(n[1].payload, vec![9], "同 id 后者覆盖");
-        assert_eq!(find_change(&n, 300).unwrap().payload, vec![9]);
-        assert!(find_change(&n, 999).is_none());
     }
 
     #[test]
     fn test_serde_roundtrip() {
         for c in [
-            RawChange::insert(rid(100), vec![1]),
-            RawChange::update(rid(101), vec![2]),
-            RawChange::delete(rid(102)),
-            RawChange::mark(rid(103), vec![4]),
+            mk(ChangeOp::Insert, 100, vec![1]),
+            mk(ChangeOp::Update, 101, vec![2]),
+            mk(ChangeOp::Delete, 102, vec![]),
+            mk(ChangeOp::Mark, 103, vec![4]),
         ] {
             let j = serde_json::to_string(&c).unwrap();
             let back: RawChange = serde_json::from_str(&j).unwrap();

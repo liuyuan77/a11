@@ -257,7 +257,7 @@ mod tests {
         assert_eq!(back.next_id.time_bits(), 200);
         let back_items: Vec<RawChange> = back.into_value().unwrap();
         assert_eq!(back_items.len(), 1);
-        let found = crate::sync::find_change(&back_items, 150).unwrap();
+        let found = back_items.iter().find(|c| c.abs_id() == 150).unwrap();
         assert_eq!(found.payload, b"hello");
     }
 
@@ -312,7 +312,7 @@ mod tests {
     #[test]
     fn test_wire_change_delete_has_op_and_positive_id() {
         let rid = ResourceId::new(DefaultId::from_raw(150));
-        let change = RawChange::delete(rid);
+        let change = RawChange { op: crate::model::ChangeOp::Delete, resource: rid, payload: vec![] };
         assert_eq!(change.op, crate::model::ChangeOp::Delete);
         // id 恒为正，操作由 op 给出
         assert_eq!(change.resource.as_i64(), 150);
@@ -324,8 +324,16 @@ mod tests {
         let start = TimeId::new(100).to_id(IdKind::Delta);
         let next = TimeId::new(200).to_id(IdKind::Delta);
         let changes = normalize_changes(vec![
-            RawChange::insert(ResourceId::new(DefaultId::from_raw(150)), b"a".to_vec()),
-            RawChange::delete(ResourceId::new(DefaultId::from_raw(160))),
+            RawChange {
+                op: crate::model::ChangeOp::Insert,
+                resource: ResourceId::new(DefaultId::from_raw(150)),
+                payload: b"a".to_vec(),
+            },
+            RawChange {
+                op: crate::model::ChangeOp::Delete,
+                resource: ResourceId::new(DefaultId::from_raw(160)),
+                payload: vec![],
+            },
         ]);
         let cs = Delta::from_value(rid(OWNER), start, next, &changes).unwrap();
         let wire = WireDelta::from_domain(&cs).unwrap();
