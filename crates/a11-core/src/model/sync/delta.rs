@@ -74,19 +74,37 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
         Self { resource_id, id, next_id, payload }
     }
 
-    /// 由任意可序列化值构造（serde_json 编成不透明字节）
+    /// 由不透明字节切片构造（字节层入口，切片拷贝进载荷）
+    ///
+    /// # Panics
+    /// `next_id <= id` 时 panic（区间必须非空）
+    pub fn from_bytes(
+        resource_id: ResourceId,
+        id: Id<OFFSET_MS>,
+        next_id: Id<OFFSET_MS>,
+        bytes: &[u8],
+    ) -> Self {
+        Self::new(resource_id, id, next_id, bytes.to_vec())
+    }
+
+    /// 取不透明载荷字节（借用，不拷贝）
+    pub fn into_bytes(&self) -> &[u8] {
+        &self.payload
+    }
+
+    /// 由任意可序列化值构造（serde_json 编成不透明字节，建立在字节层之上）
     pub fn from_value<T: Serialize + ?Sized>(
         resource_id: ResourceId,
         id: Id<OFFSET_MS>,
         next_id: Id<OFFSET_MS>,
         value: &T,
     ) -> Result<Self, serde_json::Error> {
-        Ok(Self::new(resource_id, id, next_id, serde_json::to_vec(value)?))
+        Ok(Self::from_bytes(resource_id, id, next_id, &serde_json::to_vec(value)?))
     }
 
-    /// 把不透明字节反序列化成调用方指定的类型 `T`
+    /// 把不透明字节反序列化成调用方指定的类型 `T`（建立在字节层之上）
     pub fn into_value<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
-        serde_json::from_slice(&self.payload)
+        serde_json::from_slice(self.into_bytes())
     }
 }
 
@@ -144,6 +162,20 @@ mod tests {
     #[should_panic(expected = "next_id must be > id")]
     fn test_new_invalid_range() {
         let _ = Delta::new(rid(OWNER), tid(20), tid(10), Vec::new());
+    }
+
+    // ---------- 字节层进出 ----------
+
+    #[test]
+    fn test_bytes_roundtrip() {
+        let bytes = [1u8, 2, 3, 4];
+        let c = Delta::from_bytes(rid(OWNER), tid(10), tid(20), &bytes);
+        assert_eq!(c.into_bytes(), &bytes);
+        // 切片被拷贝：改动入参不影响载荷
+        let mut src = bytes;
+        src[0] = 9;
+        assert_eq!(src[0], 9);
+        assert_eq!(c.into_bytes()[0], 1);
     }
 
     // ---------- 值编解码（serde 即接口）----------
