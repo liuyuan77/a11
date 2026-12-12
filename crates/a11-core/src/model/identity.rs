@@ -29,7 +29,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::time::{SystemDateTime, Duration};
+use const_time::{DefaultDateTime as SystemDateTime, Duration};
 
 // ============================================================
 // 位布局常量（与旧版 readxlsx::id_card 完全一致）

@@ -334,7 +334,7 @@ fn csv_field(s: &str) -> String {
 /// 列：姓名 / 号码（纯数字）/ 分组显示（4 位一组）。PANGU（0 号）是系统账号不列入。
 fn export_number_csv(conn: &a11::rusqlite::Connection, db_path: &str) -> anyhow::Result<String> {
     use a11::db::group_digits;
-    use a11::model::SystemDateTime;
+    use const_time::DefaultDateTime as SystemDateTime;
     use std::fmt::Write as _;
 
     let mut stmt = conn.prepare(

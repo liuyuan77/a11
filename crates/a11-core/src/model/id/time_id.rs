@@ -21,7 +21,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::time::DateTime;
+use const_time::DateTime;
 
 use super::id::{Id, KIND_SHIFT, TIME_MASK};
 use super::IdKind;
@@ -31,7 +31,8 @@ use super::IdKind;
 // ============================================================
 
 // 常量与别名的**权威定义**在 `crate::system`（系统级单一入口）。
-// 这里只重导出，保持 `crate::id::SYSTEM_TZ_OFFSET_MS` / `crate::time::` 的旧路径可用。
+// 这里只重导出，保持 `crate::id::SYSTEM_TZ_OFFSET_MS` 的旧路径可用。
+// 纯时间类型（DateTime 等）已直连 const-time，不再走中间层。
 pub use crate::system::{SystemTimeId, SYSTEM_TZ_OFFSET_MS};
 
 // ============================================================

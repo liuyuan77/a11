@@ -111,7 +111,8 @@ pub fn find_change<'a>(v: &'a [RawChange], abs_id: i64) -> Option<&'a RawChange>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time::{TimeId, SYSTEM_TZ_OFFSET_MS};
+    use crate::id::TimeId;
+    use crate::system::SYSTEM_TZ_OFFSET_MS;
 
     const U: i64 = SYSTEM_TZ_OFFSET_MS;
 

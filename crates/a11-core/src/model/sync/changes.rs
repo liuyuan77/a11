@@ -30,8 +30,8 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::id::TimeId;
 use crate::resource::ResourceId;
-use crate::time::TimeId;
 
 use super::AdvanceError;
 
@@ -151,7 +151,8 @@ impl<const OFFSET_MS: i64> Changes<OFFSET_MS> {
 mod tests {
     use super::*;
     use crate::sync::{normalize_changes, RawChange};
-    use crate::time::{TimeId, SYSTEM_TZ_OFFSET_MS};
+    use crate::id::TimeId;
+    use crate::system::SYSTEM_TZ_OFFSET_MS;
 
     const U: i64 = SYSTEM_TZ_OFFSET_MS;
     const OWNER: i64 = 1000; // 汇总级归属资源

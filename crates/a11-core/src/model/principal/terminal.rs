@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::{Id, IdKind};
-use crate::time::DateTime;
+use const_time::DateTime;
 
 /// 北京时间设备
 pub use crate::system::SystemTerminal;

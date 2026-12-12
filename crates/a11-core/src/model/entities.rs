@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn test_wire_changes_from_domain_base64_and_roundtrip() {
-        use crate::time::SYSTEM_TZ_OFFSET_MS as U;
+        use crate::system::SYSTEM_TZ_OFFSET_MS as U;
         let start = TimeId::<U>::new(100);
         let next = TimeId::<U>::new(200);
         let owner = rid(OWNER);
@@ -312,7 +312,7 @@ mod tests {
 
     #[test]
     fn test_wire_change_delete_has_op_and_positive_id() {
-        use crate::time::SYSTEM_TZ_OFFSET_MS as U;
+        use crate::system::SYSTEM_TZ_OFFSET_MS as U;
         let rid = ResourceId::new(TimeId::<U>::new(150));
         let change = RawChange::delete(rid);
         assert_eq!(change.op, crate::model::ChangeOp::Delete);
@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn test_wire_changes_carries_op() {
-        use crate::time::SYSTEM_TZ_OFFSET_MS as U;
+        use crate::system::SYSTEM_TZ_OFFSET_MS as U;
         let start = TimeId::<U>::new(100);
         let next = TimeId::<U>::new(200);
         let changes = normalize_changes(vec![

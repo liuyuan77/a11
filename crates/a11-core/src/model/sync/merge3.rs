@@ -107,7 +107,8 @@ pub fn merge3(base: &[RawChange], ours: &[RawChange], theirs: &[RawChange]) -> M
 mod tests {
     use super::*;
     use crate::principal::ResourceId;
-    use crate::time::{TimeId, SYSTEM_TZ_OFFSET_MS};
+    use crate::id::TimeId;
+    use crate::system::SYSTEM_TZ_OFFSET_MS;
     use crate::model::ChangeOp;
 
     const U: i64 = SYSTEM_TZ_OFFSET_MS;

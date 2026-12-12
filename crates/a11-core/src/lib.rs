@@ -1,8 +1,8 @@
 //! a11 共享库：客户端与服务端共用的领域模型与线路协议。
 //!
 //! 领域内核按 `D:\source\a11\src-tauri\bridge` 的既有设计移植到 `model/`。
-//! 内核内部沿用 `crate::time` / `crate::id` / `crate::principal` / `crate::sync`
-//! 这类根级引用，这里把 model 的子模块再导出为根级别名，使内核零改动即可编译。
+//! 内核内部沿用 `crate::id` / `crate::principal` / `crate::sync` 这类根级引用；
+//! 纯时间类型直连 const-time，由本文件统一重导出为根级别名（见下方「时间类型」段）。
 
 pub mod model;
 
@@ -36,7 +36,18 @@ pub use model::id;
 pub use model::principal;
 pub use model::resource;
 pub use model::sync;
-pub use model::time;
+
+// ============================================================
+// 时间类型：直接来自 const-time（不再经过 model/time.rs 中间层）
+// ============================================================
+// 纯时间类型统一从 const-time 重导出。这里在守护白名单内，
+// 是唯一允许出现 Timezone / UtcDateTime 等业务禁用符号的重导出点
+// （业务代码只用 Default* 别名，见下方与 system.rs）。
+pub use const_time::{
+    DateTime, Duration, Period, TimeRange, Timezone, UtcDateTime, UtcTimeRange,
+};
+// 注：DefaultDateTime / DefaultTimeRange 由下方 `pub type` 定义（等价 const_time 的同名类型），
+// 作为系统默认时区别名，避免与重导出重复。
 
 // 兼容旧协议路径：既有 a11::protocol::X 引用继续可用
 pub use model as protocol;

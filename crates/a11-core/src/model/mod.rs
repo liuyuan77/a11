@@ -3,7 +3,7 @@
 //! 分层：
 //! - `primitives`：自有基元 Rgba8 / SignalStatus / Marked
 //! - `id`       ：IdKind + i64 位编码 Id + TimeId 生成器（带时区泛型）
-//! - `time`     ：DateTime / Duration / Period / TimeRange / Timezone
+//! - 时间类型直接来自 const-time，由 crate 根重导出（`crate::DateTime` 等）
 //! - `principal`：User / Group / Terminal / Relation / RelationSet
 //! - `resource` ：ResourceId / Resource / ResourceKind（资源类型是数据）
 //! - `sync`     ：Changes / RawChange（区间块增量同步，变更项为 Vec<RawChange>）
@@ -14,7 +14,6 @@
 pub mod primitives;
 pub mod change_op;
 pub mod id;
-pub mod time;
 pub mod principal;
 pub mod resource;
 pub mod sync;
@@ -31,9 +30,11 @@ pub use id::{
     SystemId, SystemTimeId, DEPARTMENT_ROOT_ID, Id, IdKind, TimeId, is_department_root,
 };
 
-pub use time::{
-    SystemDateTime, SystemTimeRange, DateTime, Duration, Period, TimeRange, Timezone,
-    UtcDateTime,
+// 时间类型直连 const-time：由 crate 根重导出（白名单），这里转发旧路径 a11::model::*。
+// SystemDateTime / SystemTimeRange 是 const-time Default* 的兼容别名。
+pub use crate::{
+    DateTime, DefaultDateTime as SystemDateTime, DefaultTimeRange as SystemTimeRange, Duration,
+    Period, TimeRange, Timezone, UtcDateTime,
 };
 
 pub use principal::{

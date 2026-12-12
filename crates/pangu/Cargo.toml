@@ -12,6 +12,8 @@ path = "src/main.rs"
 a11-core = { workspace = true, features = ["roster"] }
 a11-terminal.workspace = true
 anyhow.workspace = true
+# 时间类型直连 const-time（默认时区别名 DefaultDateTime）；不经过 a11 间接层
+const-time.workspace = true
 eframe = "0.31"
 rfd = "0.15"
 # 分发上传：0 号通道直连业务口（与 asset 同一套底座）
