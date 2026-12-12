@@ -140,7 +140,7 @@ impl WireDelta {
     /// 领域增量包 → 线上增量包。resource_id / id / next_id / change.resource
     /// 以 base64 承载，payload 转 base64。
     ///
-    /// 领域 `Delta.changes` 是不透明字节；这里显式按 `Vec<RawChange>` 解码，
+    /// 领域 `Delta.payload` 是不透明字节；这里显式按 `Vec<RawChange>` 解码，
     /// 再转成线上结构。编解码知识属于**转换层**，不属于 `Delta` 本身。
     pub fn from_domain(cs: &crate::sync::SystemDelta) -> Result<Self, String> {
         use crate::sync::RawChange;

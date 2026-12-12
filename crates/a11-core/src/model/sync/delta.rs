@@ -1,34 +1,18 @@
 //! 增量包（Delta）
 //!
-//! 增量包是同步的最小原子单元：某一份广义资源在 `[id, next_id)` 区间内的
-//! **净变化**——不是变更操作的集合，而是去掉中间过程后剩下的结果
+//! 同步的最小原子单元：某资源在 `[id, next_id)` 内的净变化——去掉中间过程后的结果
 //! （画了又删只剩删，删了又画只剩画）。
 //!
-//! # 设计要点：不关心内容
-//!
-//! [`Delta`] 是**纯载体**：`changes` 字段是不透明字节 `Vec<u8>`，本结构
-//! 不解释、不解析、不修改这些字节。这让同一套汇总能承载任何内容
-//! （变更项、消息、计划、流程载荷），内容格式由使用方定义。
-//!
-//! 需要结构化视图时显式走 [`Delta::from_value`] / [`Delta::into_value`]，
-//! 直接用 serde 的 `Serialize` / `Deserialize` 编解码——**serde 的 trait 就是接口**，
-//! 不再自造编解码 trait。值只要能序列化成字节，就能装进本载体。
-//!
-//! # 结构
-//!
-//! - `resource_id`：**上层归属**——这份汇总是谁的货（目标资源 ID，必填）。
-//!   没有它，`id` / `next_id` 会在各资源间打架（张三的货给了李四）；
-//!   它也是服务器分发的依据、终端接收时身份比对的源头。
-//! - `id` / `next_id`：资源内序号，左闭右开 `[id, next_id)`；`next_id` = 下一汇总起点。
-//! - `changes`：区间内的净变化载荷（不透明字节，Delta 不解释）。
+//! `Delta` 是纯载体：`payload` 为不透明字节 `Vec<u8>`，本结构不解释、不解析。
+//! 需要结构化视图时走 [`Delta::from_value`] / [`Delta::into_value`]，
+//! 载荷类型 `T` 的 serde 即编解码接口（`Delta` 自身不派生 serde）。
 //!
 //! # 不变量
-//!
-//! - `next_id > id`（区间非空）；
-//! - 连续性判定必须**先比 `resource_id` 相同**再比序号，跨资源拒合。
+//! - `next_id > id`（区间非空）
+//! - 连续性判定先比 `resource_id` 相同再比序号，跨资源拒合
 
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::id::TimeId;
 use crate::resource::ResourceId;
@@ -41,9 +25,9 @@ use super::AdvanceError;
 
 /// 增量包：某份资源在 `[id, next_id)` 的净变化载体。
 ///
-/// 泛型 `OFFSET_MS` 与时区 `TimeId` 保持一致；`resource_id` 复用 [`ResourceId`]
-/// （与 `RawChange.resource` 同一类型），高 14 位 `IdKind` 可参与协议分派。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `OFFSET_MS` 与时区 `TimeId` 保持一致；`resource_id` 复用 [`ResourceId`]
+/// （与 `RawChange.resource` 同类型），高 14 位 `IdKind` 可参与协议分派。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delta<const OFFSET_MS: i64> {
     /// 上层归属：这份汇总是谁的货（目标资源 ID，必填）。
     pub resource_id: ResourceId,
@@ -52,26 +36,25 @@ pub struct Delta<const OFFSET_MS: i64> {
     /// 区间终点（开）= 下一汇总起点
     pub next_id: TimeId<OFFSET_MS>,
     /// 不透明载荷：Delta 不解释这些字节，内容格式由使用方定义。
-    pub changes: Vec<u8>,
+    pub payload: Vec<u8>,
 }
 
 // 默认时区下的增量包：权威定义在 `crate::system`，这里重导出便于 `model::sync` 路径使用。
 pub use crate::system::SystemDelta;
 
 impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
-    /// 新建增量包（字节载荷原样存放，不做任何解释）
+    /// 新建增量包（字节载荷原样存放）
     ///
     /// # Panics
-    ///
     /// `next_id <= id` 时 panic（区间必须非空）
     pub fn new(
         resource_id: ResourceId,
         id: TimeId<OFFSET_MS>,
         next_id: TimeId<OFFSET_MS>,
-        changes: Vec<u8>,
+        payload: Vec<u8>,
     ) -> Self {
         assert!(next_id.is_after(&id), "next_id must be > id");
-        Self { resource_id, id, next_id, changes }
+        Self { resource_id, id, next_id, payload }
     }
 
     /// 空增量包（字节载荷为空）
@@ -80,12 +63,10 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
         id: TimeId<OFFSET_MS>,
         next_id: TimeId<OFFSET_MS>,
     ) -> Self {
-        Self { resource_id, id, next_id, changes: Vec::new() }
+        Self::new(resource_id, id, next_id, Vec::new())
     }
 
-    /// 由任意可序列化值构造：serde_json 编成不透明字节载荷。
-    ///
-    /// `Delta` 不认识 `T` 的具体类型，只要求它能序列化；接口即 serde 的 trait。
+    /// 由任意可序列化值构造（serde_json 编成不透明字节）
     pub fn from_value<T: Serialize + ?Sized>(
         resource_id: ResourceId,
         id: TimeId<OFFSET_MS>,
@@ -95,9 +76,9 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
         Ok(Self::new(resource_id, id, next_id, serde_json::to_vec(value)?))
     }
 
-    /// 把不透明字节载荷反序列化成调用方指定的类型 `T`。
+    /// 把不透明字节反序列化成调用方指定的类型 `T`
     pub fn into_value<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
-        serde_json::from_slice(&self.changes)
+        serde_json::from_slice(&self.payload)
     }
 
     /// 是否覆盖某版本（左闭右开）
@@ -115,12 +96,12 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
         self.next_id.as_i64() - self.id.as_i64()
     }
 
-    /// 载荷是否为空（只看字节，不解释内容）
+    /// 载荷是否为空（只看字节）
     pub fn is_empty(&self) -> bool {
-        self.changes.is_empty()
+        self.payload.is_empty()
     }
 
-    /// 是否与下一增量包连续：**同资源**且 `self.next_id == next.id`
+    /// 是否与下一增量包连续：同资源且 `self.next_id == next.id`
     pub fn is_continuous_with(&self, next: &Self) -> bool {
         self.resource_id == next.resource_id && self.next_id == next.id
     }
@@ -150,6 +131,7 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::Deserialize;
     use crate::sync::{normalize_changes, RawChange};
     use crate::id::TimeId;
     use crate::system::SYSTEM_TZ_OFFSET_MS;
@@ -169,7 +151,7 @@ mod tests {
         Delta::empty(rid(OWNER), tid(id), tid(next_id))
     }
 
-    // 测试用值：可序列化的普通结构（证明 Delta 可承载任意 serde 值，不止变更项）
+    /// 测试用值：证明 Delta 可承载任意 serde 值，不止变更项
     #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
     struct Point {
         x: i32,
@@ -184,15 +166,14 @@ mod tests {
         assert_eq!(c.resource_id, rid(OWNER));
         assert_eq!(c.id.as_i64(), 10);
         assert_eq!(c.next_id.as_i64(), 20);
-        // 字节原样存放，不解释
-        assert_eq!(c.changes, vec![1, 2, 3]);
+        assert_eq!(c.payload, vec![1, 2, 3]); // 字节原样存放
         assert!(!c.is_empty());
     }
 
     #[test]
     fn test_empty() {
         let c = empty_cs(10, 20);
-        assert!(c.changes.is_empty());
+        assert!(c.payload.is_empty());
         assert!(c.is_empty());
     }
 
@@ -202,11 +183,10 @@ mod tests {
         let _ = Delta::new(rid(OWNER), tid(20), tid(10), Vec::new());
     }
 
-    // ---------- 值编解码（from_value / into_value，serde 即接口）----------
+    // ---------- 值编解码（serde 即接口）----------
 
     #[test]
     fn test_value_roundtrip_arbitrary_type() {
-        // Delta 不认识 Point 的语义，只按 serde 编解码
         let p = Point { x: 3, y: 4 };
         let c = Delta::from_value(rid(OWNER), tid(10), tid(20), &p).unwrap();
         let back: Point = c.into_value().unwrap();
@@ -222,13 +202,13 @@ mod tests {
 
     #[test]
     fn test_change_items_as_value() {
-        // Vec<RawChange> 只是可序列化的一种值，不是 Delta 的捆绑字段
+        // Vec<RawChange> 只是可序列化的一种值
         let items: Vec<RawChange> = Vec::new();
         let c = Delta::from_value(rid(OWNER), tid(10), tid(20), &items).unwrap();
         let back: Vec<RawChange> = c.into_value().unwrap();
         assert!(back.is_empty());
 
-        // 多条变更走 normalize_changes 去重排序后作为值
+        // 多条变更 normalize 后作为值
         let many = normalize_changes(vec![
             RawChange::insert(rid(200), vec![2]),
             RawChange::insert(rid(100), vec![1]),
@@ -299,16 +279,4 @@ mod tests {
         assert!(c.advance_next_id(tid(15)).is_err());
     }
 
-    // ---------- 序列化（整块结构，与值编解码无关）----------
-
-    #[test]
-    fn test_serde_transparent_bytes() {
-        let c = Delta::new(rid(OWNER), tid(10), tid(20), vec![1, 2, 3]);
-        let json = serde_json::to_string(&c).unwrap();
-        let back: Delta<U> = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.resource_id, rid(OWNER));
-        assert_eq!(back.id.as_i64(), 10);
-        assert_eq!(back.next_id.as_i64(), 20);
-        assert_eq!(back.changes, vec![1, 2, 3]);
-    }
 }
