@@ -24,7 +24,7 @@ use rusqlite::{params, OptionalExtension};
 
 use a11::model::{
     normalize_changes, Delta, Id, IdKind, Message, RawChange, ResourceId,
-    ServerConversation as Conversation, ServerMsg, TimeId, WireDelta,
+    ServerConversation as Conversation, ServerMsg, TimeId, WebDelta,
 };
 
 use crate::flow_engine::{
@@ -553,7 +553,7 @@ pub(crate) fn pull_blocks(
             .collect::<std::result::Result<Vec<_>, _>>()?
     };
 
-    let mut blocks: Vec<WireDelta> = Vec::new();
+    let mut blocks: Vec<WebDelta> = Vec::new();
     let mut has_more = false;
     for conv_raw in conversations {
         // 会话资源尚未登记（该群还没发过消息）则跳过——没有内容可同步。
@@ -613,7 +613,7 @@ pub(crate) fn pull_blocks(
         let owner = ResourceId::new(Id::from_raw(conv_res));
         let cs = Delta::from_value(owner, start, end, &changes)
             .map_err(|e| anyhow!("聊天载荷编码失败：{e}"))?;
-        blocks.push(WireDelta::from_domain(&cs).map_err(|e| anyhow!(e))?);
+        blocks.push(WebDelta::from_domain(&cs).map_err(|e| anyhow!(e))?);
     }
     Ok(vec![ServerMsg::Blocks { blocks, has_more }])
 }

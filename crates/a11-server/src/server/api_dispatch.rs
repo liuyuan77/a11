@@ -26,7 +26,7 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::json;
 
 use a11::model::{
-    block_id_from_wire, DispatchView, ServerMsg, WireDelta, RESOURCE_ID_HR, RESOURCE_ID_IT,
+    block_id_from_wire, DispatchView, ServerMsg, WebDelta, RESOURCE_ID_HR, RESOURCE_ID_IT,
 };
 use a11::util::{to_raw, to_wire};
 
@@ -75,7 +75,7 @@ pub(crate) fn dispatch_content(
     scope: &str,
     target: &str,
     summary: &str,
-    block: &WireDelta,
+    block: &WebDelta,
 ) -> Result<Vec<ServerMsg>> {
     let me = require_pangu_channel(state, session)?;
     let target_raw = to_raw(target)?;
@@ -322,8 +322,8 @@ mod tests {
         s
     }
 
-    fn sample_block(now: i64) -> WireDelta {
-        WireDelta {
+    fn sample_block(now: i64) -> WebDelta {
+        WebDelta {
             resource_id: a11::model::block_id_to_wire(RESOURCE_ID_HR.as_i64()),
             id: (now - 1).to_string(),
             next_id: now.to_string(),
@@ -452,7 +452,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn pull_blocks(state: &AppState, scope: &str, me: i64) -> (Vec<WireDelta>, String) {
+    fn pull_blocks(state: &AppState, scope: &str, me: i64) -> (Vec<WebDelta>, String) {
         let msgs = crate::api_resource::pull_scope_blocks(state, scope, me, "", 200).unwrap();
         match &msgs[0] {
             ServerMsg::HrBlocks { blocks, cursor, .. } => (blocks.clone(), cursor.clone()),

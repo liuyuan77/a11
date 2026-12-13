@@ -17,7 +17,7 @@
 use serde_json::{Map, Value};
 
 use crate::model::{
-    block_id_to_wire, normalize_changes, parse_id, RawChange, WireDelta,
+    block_id_to_wire, normalize_changes, parse_id, RawChange, WebDelta,
     WireChange, RESOURCE_ID_HR,
 };
 use crate::model::ChangeOp;
@@ -155,8 +155,8 @@ pub fn compress_actions(actions: &[HrAction]) -> Result<Vec<RawChange>, String> 
 /// `start == "0"` 被服务端与前端直接识别（§0A），且 `next_id` 作为游标透传。
 /// 块级 `resource_id` 固定为人事资源锚点（这些块来自人事库）；
 /// 行资源 id 由写端内嵌在 `changes[].payload` 的 `__rid`，wire 不单列字段。
-pub fn to_wire_changes(changes: Vec<RawChange>, start: &str, next_id: &str) -> WireDelta {
-    WireDelta {
+pub fn to_wire_changes(changes: Vec<RawChange>, start: &str, next_id: &str) -> WebDelta {
+    WebDelta {
         resource_id: block_id_to_wire(RESOURCE_ID_HR.as_i64()),
         id: start.to_string(),
         next_id: next_id.to_string(),
@@ -174,7 +174,7 @@ pub fn to_wire_changes(changes: Vec<RawChange>, start: &str, next_id: &str) -> W
 }
 
 /// 一步到位：动作列表 → 压缩 → 线上增量包。
-pub fn actions_to_changes(actions: &[HrAction], start: &str, next_id: &str) -> Result<WireDelta, String> {
+pub fn actions_to_changes(actions: &[HrAction], start: &str, next_id: &str) -> Result<WebDelta, String> {
     let changes = compress_actions(actions)?;
     Ok(to_wire_changes(changes, start, next_id))
 }
