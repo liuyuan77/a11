@@ -2,12 +2,12 @@
 //!
 //! 严格对齐 `docs/人事库结构模板.md` §0A / §0B 的定稿口径：
 //!
-//! - **每个动作一条增量记录**：一次编辑动作 = 一条 [`RawChange`]，
-//!   `resource`（资源 id，恒正，高 14 位 IdKind 表明归属表）、
-//!   `op`（显式 [`ChangeOp`]，不再靠 id 正负编码）、
-//!   `payload`（整行快照 JSON，不用字段级 diff）。
-//! - **上传前压缩时间段内数据**：一段待上传动作里，同 `resource`
-//!   只保留最后一次（`normalize_changes` 同 abs_id 后者覆盖），压成一个块。
+//! - **每个动作一条增量记录**：一次编辑动作 = 一条 [`RawChange`] =
+//!   `op`（显式 [`ChangeOp`]，不再靠 id 正负编码）+ `payload`（整行快照 JSON，
+//!   资源 id 以 `__rid` 内嵌行内，高 14 位 IdKind 表明归属表）。
+//! - **上传前压缩时间段内数据**：一段待上传动作里，同 `__rid`
+//!   只保留最后一次（`normalize_changes` 按内嵌 rid 后者覆盖），压成一个块。
+//!   HR 是多表多行块，块级 `resource_id` 仍用固定人事锚点，不指向单行。
 //! - **出站裁剪**：身份证原文（`id_card`）不进 payload；字段集与列顺序
 //!   按建表列顺序固定（§4 待定项 9）。
 //!
@@ -17,7 +17,7 @@
 use serde_json::{Map, Value};
 
 use crate::model::{
-    block_id_to_wire, normalize_changes, parse_id, Id, RawChange, ResourceId, WireDelta,
+    block_id_to_wire, normalize_changes, parse_id, RawChange, WireDelta,
     WireChange, RESOURCE_ID_HR,
 };
 use crate::model::ChangeOp;
@@ -133,17 +133,17 @@ pub fn encode_action(action: &HrAction) -> Result<RawChange, String> {
     if raw <= 0 {
         return Err(format!("资源 id 必须为正：{}", action.resource));
     }
-    let resource = ResourceId::new(Id::from_raw(raw));
-    let payload = if action.op.carries_snapshot() {
+    // 整行快照（增/改）或空行（删/标记）；rid 统一内嵌，标记加在每行上。
+    let row = if action.op.carries_snapshot() {
         encode_payload(raw, &action.fields)
     } else {
         Vec::new()
     };
-    Ok(RawChange { op: action.op, resource, payload })
+    Ok(RawChange::new(action.op, raw, row))
 }
 
 /// 压缩一段时间内的动作：同 `resource` 只保留最后一次，按 resource 升序。
-/// 这就是「上传前先压缩时间段内的数据」——`normalize_changes` 按 abs_id 唯一 + 升序。
+/// 这就是「上传前先压缩时间段内的数据」——`normalize_changes` 按内嵌 __rid 唯一 + 升序。
 pub fn compress_actions(actions: &[HrAction]) -> Result<Vec<RawChange>, String> {
     let changes = actions.iter().map(encode_action).collect::<Result<Vec<_>, _>>()?;
     Ok(normalize_changes(changes))
@@ -162,13 +162,16 @@ pub fn to_wire_changes(changes: Vec<RawChange>, start: &str, next_id: &str) -> W
         next_id: next_id.to_string(),
         changes: changes
             .into_iter()
-            .map(|c| WireChange {
-                op: c.op.as_u8(),
-                resource: block_id_to_wire(c.abs_id()),
-                payload: base64::Engine::encode(
-                    &base64::engine::general_purpose::STANDARD,
-                    &c.payload,
-                ),
+            .map(|c| {
+                let rid = c.resource_id().expect("变更行必须内嵌资源 id");
+                WireChange {
+                    op: c.op.as_u8(),
+                    resource: block_id_to_wire(rid),
+                    payload: base64::Engine::encode(
+                        &base64::engine::general_purpose::STANDARD,
+                        &c.payload,
+                    ),
+                }
             })
             .collect(),
     }
@@ -218,7 +221,7 @@ mod tests {
         ]));
         let c = encode_action(&a).unwrap();
         assert_eq!(c.op, ChangeOp::Update);
-        assert_eq!(c.abs_id(), parse_id(&r).unwrap().as_i64());
+        assert_eq!(c.resource_id(), Some(parse_id(&r).unwrap().as_i64()));
         // payload 是整行快照 JSON（schema 内列保留）
         let v: Value = serde_json::from_slice(&c.payload).unwrap();
         assert_eq!(v["position"], "工程师");
@@ -248,7 +251,8 @@ mod tests {
         let changes = compress_actions(&actions).unwrap();
         assert_eq!(changes.len(), 1);
         assert_eq!(changes.as_slice()[0].op, ChangeOp::Delete, "最后一次动作定净操作");
-        assert!(changes.as_slice()[0].payload.is_empty());
+        // 删除行不再为空：payload 至少含 __rid，供 wire 还原 change.resource
+        assert_eq!(changes.as_slice()[0].resource_id(), Some(parse_id(&r).unwrap().as_i64()));
     }
 
     #[test]
@@ -272,7 +276,7 @@ mod tests {
         ];
         let changes = compress_actions(&actions).unwrap();
         assert_eq!(changes.len(), 2);
-        assert_eq!(changes.as_slice()[0].abs_id(), parse_id(&r2).unwrap().as_i64(), "按 id 升序");
+        assert_eq!(changes.as_slice()[0].resource_id(), Some(parse_id(&r2).unwrap().as_i64()), "按 id 升序");
     }
 
     #[test]

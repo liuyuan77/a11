@@ -660,6 +660,7 @@ mod tests {
     /// 一台设备的采集块（resource = 设备 id，payload 含终端资产列）。
     fn device_block(tid: i64, now: i64) -> WireDelta {
         let payload = serde_json::json!({
+            "__rid": tid,
             "terminal_id": tid,
             "cpu_model": "i7-12700",
             "brand_model": "Dell OptiPlex",

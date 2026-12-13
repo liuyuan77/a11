@@ -29,8 +29,8 @@ use crate::resource::ResourceId;
 /// 增量包：某份资源在 `[id, next_id)` 的净变化载体。
 ///
 /// `OFFSET_MS` 与时区 `Id` 保持一致；`resource_id` 复用 [`ResourceId`]
-/// （与 `RawChange.resource` 同类型）。三个 id 字段都是完整 [`Id`]，
-/// 端点裸时间从 `time_bits()` 取。
+/// 承载块级归属（行级资源 id 已内嵌在各 `RawChange.payload` 的 `__rid`）。
+/// 三个 id 字段都是完整 [`Id`]，端点裸时间从 `time_bits()` 取。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delta<const OFFSET_MS: i64> {
     /// 上层归属：这份汇总是谁的货（目标资源 ID，必填）。
@@ -197,12 +197,12 @@ mod tests {
         // 多条变更 normalize 后作为值
         let op = crate::model::ChangeOp::Insert;
         let many = normalize_changes(vec![
-            RawChange { op, resource: rid(200), payload: vec![2] },
-            RawChange { op, resource: rid(100), payload: vec![1] },
+            RawChange::new(op, 200, vec![2]),
+            RawChange::new(op, 100, vec![1]),
         ]);
         let c = Delta::from_value(rid(OWNER), tid(10), tid(20), &many).unwrap();
         let back: Vec<RawChange> = c.into_value().unwrap();
         assert_eq!(back.len(), 2);
-        assert_eq!(back[0].abs_id(), 100);
+        assert_eq!(back[0].resource_id(), Some(100));
     }
 }

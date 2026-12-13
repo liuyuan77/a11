@@ -322,6 +322,7 @@ impl LocalTerminal {
     pub fn asset_block(&self, terminal_id: i64, now: i64) -> a11::model::WireDelta {
         use a11::model::{block_id_to_wire, payload_to_wire, SystemTimeId, WireDelta, WireChange};
         let payload = serde_json::json!({
+            "__rid": terminal_id,
             "terminal_id": terminal_id,
             "cpu_model": self.cpu_model,
             "brand_model": self.brand_model,

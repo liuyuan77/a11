@@ -604,9 +604,8 @@ pub(crate) fn pull_blocks(
             page.iter()
                 .map(|m| {
                     let raw = to_raw(&m.id)?;
-                    let rid = ResourceId::new(Id::from_raw(raw));
                     let payload = serde_json::to_vec(m)?;
-                    Ok(RawChange::alive(rid, payload))
+                    Ok(RawChange::alive(raw, payload))
                 })
                 .collect::<Result<Vec<_>>>()?,
         );

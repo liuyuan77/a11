@@ -168,7 +168,7 @@ mod tests {
         let changes: Vec<RawChange> = domain.into_value().expect("载荷应按 Vec<RawChange> 解码");
         assert_eq!(changes.len(), 1);
         let c = &changes[0];
-        assert_eq!(c.resource.as_i64(), tid);
+        assert_eq!(c.resource_id(), Some(tid));
         assert_eq!(c.op, ChangeOp::Update);
         // payload 字段与服务端 IT_ASSET_COLUMNS 对齐
         let fields: serde_json::Value = serde_json::from_slice(&c.payload).unwrap();

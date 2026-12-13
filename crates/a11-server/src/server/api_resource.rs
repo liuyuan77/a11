@@ -188,11 +188,11 @@ pub(crate) fn project_it_block(block: &WireDelta) -> Result<Vec<ProjectedAsset>>
     let items: Vec<a11::model::RawChange> = domain.into_value().map_err(|e| anyhow!(e))?;
     let mut out = Vec::new();
     for change in items.iter() {
-        let kind = ((change.resource.as_i64() >> 48) & 0x3FFF) as u16;
+        let id = change.resource_id().ok_or_else(|| anyhow!("变更行缺少资源 id（__rid）"))?;
+        let kind = ((id >> 48) & 0x3FFF) as u16;
         if !is_it_asset_kind(kind) {
             continue;
         }
-        let id = change.resource.as_i64();
         if change.op.is_delete() {
             // 删除：以空字段集表达（调用方据此删除 it_assets 行）。
             out.push(ProjectedAsset { id, terminal_id: id, values: Vec::new() });
@@ -411,11 +411,11 @@ pub(crate) fn store_projected_source_terminals(state: &AppState, block: &WireDel
     let items: Vec<a11::model::RawChange> = domain.into_value().map_err(|e| anyhow!(e))?;
     let mut writes: Vec<(i64, Vec<(String, String, bool)>)> = Vec::new();
     for change in &items {
-        let kind = ((change.resource.as_i64() >> 48) & 0x3FFF) as u16;
+        let id = change.resource_id().ok_or_else(|| anyhow!("变更行缺少资源 id（__rid）"))?;
+        let kind = ((id >> 48) & 0x3FFF) as u16;
         if IdKind::from_u16(kind) != Some(IdKind::Terminal) {
             continue;
         }
-        let id = change.resource.as_i64();
         let fields: serde_json::Map<String, serde_json::Value> =
             serde_json::from_slice(&change.payload).unwrap_or_default();
         // 只取源库可写的列；指纹锚点机器产生，不接受人工块覆盖。
@@ -929,6 +929,7 @@ mod tests {
         // Terminal kind(0x0001) 的资源 id，payload 含资产列 + 指纹列 + 未知列。
         let tid = (0x0001u64 << 48) | 100;
         let fields = serde_json::json!({
+            "__rid": tid,
             "terminal_id": tid,
             "cpu_model": "i7-12700",
             "brand_model": "Dell OptiPlex",
@@ -967,6 +968,10 @@ mod tests {
     #[test]
     fn project_it_block_delete_is_empty_values() {
         let tid = (0x0008u64 << 48) | 200; // Monitor kind
+        let payload = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            serde_json::to_vec(&serde_json::json!({ "__rid": tid })).unwrap(),
+        );
         let block = WireDelta {
             resource_id: block_id_to_wire(RESOURCE_ID_IT.as_i64()),
             id: "0".to_string(),
@@ -974,7 +979,7 @@ mod tests {
             changes: vec![WireChange {
                 op: ChangeOp::Delete.as_u8(),
                 resource: block_id_to_wire(tid as i64),
-                payload: String::new(),
+                payload,
             }],
         };
         let projected = project_it_block(&block).unwrap();
@@ -986,7 +991,9 @@ mod tests {
     fn project_it_block_skips_non_asset_kinds() {
         use base64::Engine;
         let uid = (0x0000u64 << 48) | 300; // User kind：非 IT 资产，跳过
-        let payload = base64::engine::general_purpose::STANDARD.encode(b"{}");
+        let payload = base64::engine::general_purpose::STANDARD.encode(
+            serde_json::to_vec(&serde_json::json!({ "__rid": uid })).unwrap(),
+        );
         let block = WireDelta {
             resource_id: block_id_to_wire(RESOURCE_ID_IT.as_i64()),
             id: "0".to_string(),

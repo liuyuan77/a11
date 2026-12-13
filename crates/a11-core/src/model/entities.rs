@@ -147,18 +147,21 @@ impl WireDelta {
         let items: Vec<RawChange> = cs
             .into_value()
             .map_err(|e| format!("增量包载荷解码失败：{e}"))?;
+        let mut changes = Vec::with_capacity(items.len());
+        for c in &items {
+            let rid = c.resource_id()
+                .ok_or_else(|| "变更行缺少资源 id（payload 未内嵌 __rid）".to_string())?;
+            changes.push(WireChange {
+                op: c.op.as_u8(),
+                resource: block_id_to_wire(rid),
+                payload: b64().encode(&c.payload),
+            });
+        }
         Ok(Self {
             resource_id: block_id_to_wire(cs.resource_id.as_i64()),
             id: block_id_to_wire(cs.id.time_bits()),
             next_id: block_id_to_wire(cs.next_id.time_bits()),
-            changes: items
-                .iter()
-                .map(|c| WireChange {
-                    op: c.op.as_u8(),
-                    resource: block_id_to_wire(c.resource.as_i64()),
-                    payload: b64().encode(&c.payload),
-                })
-                .collect(),
+            changes,
         })
     }
 
@@ -166,7 +169,8 @@ impl WireDelta {
     ///
     /// 校验：resource_id 必填且可解、op ∈ 1..=4、change.resource 合法且为正、
     /// 区间非空（next_id > id）、payload base64 合法；
-    /// 同一 resource 的重复 change 由 [`normalize_changes`] 去重（后者覆盖）。
+    /// change.resource 是插件协议字段（仅校验合法性），领域载荷 payload 原样保留
+    /// （资源 id 已由写端内嵌 `__rid`）；同名重复项由 [`normalize_changes`] 去重。
     pub fn into_domain(&self) -> Result<crate::sync::SystemDelta, String> {
         use crate::model::{ChangeOp, ResourceId};
         use crate::sync::{normalize_changes, Delta, RawChange};
@@ -196,8 +200,9 @@ impl WireDelta {
             let payload = b64()
                 .decode(&c.payload)
                 .map_err(|_| format!("payload base64 非法：{}", c.resource))?;
-            let resource = ResourceId::new(DefaultId::from_raw(res_raw));
-            changes.push(RawChange { op, resource, payload });
+            // payload 原样保留：资源 id 由写端内嵌 __rid，wire 的 change.resource
+            // 只作协议校验，不回写领域载荷。
+            changes.push(RawChange { op, payload });
         }
 
         Delta::from_value(
@@ -236,8 +241,7 @@ mod tests {
         let start = TimeId::new(100).to_id(IdKind::Delta);
         let next = TimeId::new(200).to_id(IdKind::Delta);
         let owner = rid(OWNER);
-        let change_res = ResourceId::new(DefaultId::from_raw(150));
-        let changes = normalize_changes(vec![RawChange::alive(change_res, b"hello".to_vec())]);
+        let changes = normalize_changes(vec![RawChange::alive(150, br#"{"msg":"hello"}"#.to_vec())]);
         let cs = Delta::from_value(owner, start, next, &changes).unwrap();
 
         let wire = WireDelta::from_domain(&cs).unwrap();
@@ -248,7 +252,10 @@ mod tests {
         assert_ne!(wire.id, "100");
         assert_eq!(wire.changes.len(), 1);
         assert_eq!(wire.changes[0].resource, block_id_to_wire(150));
-        assert_eq!(b64().decode(&wire.changes[0].payload).unwrap(), b"hello");
+        let wire_payload = b64().decode(&wire.changes[0].payload).unwrap();
+        let wire_row: serde_json::Value = serde_json::from_slice(&wire_payload).unwrap();
+        assert_eq!(wire_row["msg"], "hello");
+        assert_eq!(wire_row["__rid"], 150);
 
         // 反向：domain → wire → domain 无损往返
         let back = wire.into_domain().unwrap();
@@ -257,8 +264,8 @@ mod tests {
         assert_eq!(back.next_id.time_bits(), 200);
         let back_items: Vec<RawChange> = back.into_value().unwrap();
         assert_eq!(back_items.len(), 1);
-        let found = back_items.iter().find(|c| c.abs_id() == 150).unwrap();
-        assert_eq!(found.payload, b"hello");
+        let found = back_items.iter().find(|c| c.resource_id() == Some(150)).unwrap();
+        assert_eq!(found.payload, wire_payload, "wire 往返 payload 原样无损");
     }
 
     #[test]
@@ -310,13 +317,11 @@ mod tests {
     }
 
     #[test]
-    fn test_wire_change_delete_has_op_and_positive_id() {
-        let rid = ResourceId::new(DefaultId::from_raw(150));
-        let change = RawChange { op: crate::model::ChangeOp::Delete, resource: rid, payload: vec![] };
+    fn test_wire_change_delete_has_op_and_rid() {
+        let change = RawChange::new(crate::model::ChangeOp::Delete, 150, vec![]);
         assert_eq!(change.op, crate::model::ChangeOp::Delete);
-        // id 恒为正，操作由 op 给出
-        assert_eq!(change.resource.as_i64(), 150);
-        assert!(change.payload.is_empty());
+        // 删除行也带 rid，操作由 op 给出
+        assert_eq!(change.resource_id(), Some(150));
     }
 
     #[test]
@@ -324,16 +329,8 @@ mod tests {
         let start = TimeId::new(100).to_id(IdKind::Delta);
         let next = TimeId::new(200).to_id(IdKind::Delta);
         let changes = normalize_changes(vec![
-            RawChange {
-                op: crate::model::ChangeOp::Insert,
-                resource: ResourceId::new(DefaultId::from_raw(150)),
-                payload: b"a".to_vec(),
-            },
-            RawChange {
-                op: crate::model::ChangeOp::Delete,
-                resource: ResourceId::new(DefaultId::from_raw(160)),
-                payload: vec![],
-            },
+            RawChange::new(crate::model::ChangeOp::Insert, 150, b"a".to_vec()),
+            RawChange::new(crate::model::ChangeOp::Delete, 160, vec![]),
         ]);
         let cs = Delta::from_value(rid(OWNER), start, next, &changes).unwrap();
         let wire = WireDelta::from_domain(&cs).unwrap();
