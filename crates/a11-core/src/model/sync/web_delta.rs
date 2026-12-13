@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::{IdKind, TimeId};
 use crate::model::{block_id_from_wire, block_id_to_wire, ChangeOp, ResourceId, WireChange};
-use crate::sync::{normalize_changes, Delta, RawChange, SystemDelta};
+use crate::sync::{normalize_changes, Delta, RawChange};
 use crate::DefaultId;
 
 /// 线上 payload 使用的 base64 引擎（标准字母表，带 padding）。
@@ -43,7 +43,7 @@ impl WebDelta {
     /// 领域 `Delta.payload` 是不透明字节；这里显式按 `Vec<RawChange>` 解码，
     /// 再转成线上结构。编解码知识属于**转换层**，不属于 `Delta` 本身。
     /// 行资源 id 由写端内嵌 `__rid`，wire 不用单列字段。
-    pub fn from_domain(cs: &SystemDelta) -> Result<Self, String> {
+    pub fn from_domain<const OFFSET_MS: i64>(cs: &Delta<OFFSET_MS>) -> Result<Self, String> {
         let items: Vec<RawChange> = cs
             .into_value()
             .map_err(|e| format!("增量包载荷解码失败：{e}"))?;
@@ -67,7 +67,7 @@ impl WebDelta {
     /// 校验：resource_id 必填且可解、op ∈ 1..=4、区间非空（next_id > id）、payload base64 合法；
     /// 领域载荷 payload 原样保留（资源 id 已由写端内嵌 `__rid`）；
     /// 同名重复项由 [`normalize_changes`] 去重。
-    pub fn into_domain(&self) -> Result<SystemDelta, String> {
+    pub fn into_domain<const OFFSET_MS: i64>(&self) -> Result<Delta<OFFSET_MS>, String> {
         if self.resource_id.is_empty() {
             return Err("块缺少 resource_id（上层归属必填）".to_string());
         }
@@ -104,8 +104,14 @@ impl WebDelta {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::system::SYSTEM_TZ_OFFSET_MS;
 
+    const U: i64 = SYSTEM_TZ_OFFSET_MS;
     const OWNER: i64 = 123456;
+
+    fn tid(v: i64) -> crate::id::Id<U> {
+        TimeId::<U>::new(v).to_id(IdKind::Delta)
+    }
 
     fn rid(v: i64) -> ResourceId {
         ResourceId::new(DefaultId::from_raw(v))
@@ -113,8 +119,8 @@ mod tests {
 
     #[test]
     fn test_web_delta_from_domain_base64_and_roundtrip() {
-        let start = TimeId::new(100).to_id(IdKind::Delta);
-        let next = TimeId::new(200).to_id(IdKind::Delta);
+        let start = tid(100);
+        let next = tid(200);
         let owner = rid(OWNER);
         let changes = normalize_changes(vec![RawChange::alive(150, br#"{"msg":"hello"}"#.to_vec())]);
         let cs = Delta::from_value(owner, start, next, &changes).unwrap();
@@ -132,7 +138,7 @@ mod tests {
         assert_eq!(wire_row["__rid"], 150);
 
         // 反向：domain → wire → domain 无损往返
-        let back = wire.into_domain().unwrap();
+        let back = wire.into_domain::<U>().unwrap();
         assert_eq!(back.resource_id, owner);
         assert_eq!(back.id.time_bits(), 100);
         assert_eq!(back.next_id.time_bits(), 200);
@@ -154,21 +160,21 @@ mod tests {
         }
         let rid_wire = block_id_to_wire(OWNER);
         // 缺 resource_id（上层归属必填）
-        assert!(wire("", "100", "200", 1, "aGVsbG8=").into_domain().is_err());
+        assert!(wire("", "100", "200", 1, "aGVsbG8=").into_domain::<U>().is_err());
         // 非法区间
-        assert!(wire(&rid_wire, "200", "100", 1, "aGVsbG8=").into_domain().is_err());
+        assert!(wire(&rid_wire, "200", "100", 1, "aGVsbG8=").into_domain::<U>().is_err());
         // 非法 op
-        assert!(wire(&rid_wire, "100", "200", 9, "aGVsbG8=").into_domain().is_err());
+        assert!(wire(&rid_wire, "100", "200", 9, "aGVsbG8=").into_domain::<U>().is_err());
         // 非法 payload base64
-        assert!(wire(&rid_wire, "100", "200", 1, "!!!").into_domain().is_err());
+        assert!(wire(&rid_wire, "100", "200", 1, "!!!").into_domain::<U>().is_err());
         // 全量包十进制 "0" 作起点可解
-        assert!(wire(&rid_wire, "0", "200", 1, "aGVsbG8=").into_domain().is_ok());
+        assert!(wire(&rid_wire, "0", "200", 1, "aGVsbG8=").into_domain::<U>().is_ok());
     }
 
     #[test]
     fn test_web_delta_carries_op() {
-        let start = TimeId::new(100).to_id(IdKind::Delta);
-        let next = TimeId::new(200).to_id(IdKind::Delta);
+        let start = tid(100);
+        let next = tid(200);
         let changes = normalize_changes(vec![
             RawChange::new(crate::model::ChangeOp::Insert, 150, b"a".to_vec()),
             RawChange::new(crate::model::ChangeOp::Delete, 160, vec![]),

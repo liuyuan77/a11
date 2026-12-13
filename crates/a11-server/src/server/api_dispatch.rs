@@ -26,7 +26,8 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::json;
 
 use a11::model::{
-    block_id_from_wire, DispatchView, ServerMsg, WebDelta, RESOURCE_ID_HR, RESOURCE_ID_IT,
+    block_id_to_wire, DispatchView, RawChange, ServerMsg, SystemDelta, RESOURCE_ID_HR,
+    RESOURCE_ID_IT,
 };
 use a11::util::{to_raw, to_wire};
 
@@ -75,7 +76,7 @@ pub(crate) fn dispatch_content(
     scope: &str,
     target: &str,
     summary: &str,
-    block: &WebDelta,
+    block: &SystemDelta,
 ) -> Result<Vec<ServerMsg>> {
     let me = require_pangu_channel(state, session)?;
     let target_raw = to_raw(target)?;
@@ -83,20 +84,14 @@ pub(crate) fn dispatch_content(
     if !matches!(scope, "hr" | "it") {
         return Err(anyhow!("分发 scope 只能是 hr / it，收到 {scope}"));
     }
-    if block.changes.is_empty() {
+    let changes: Vec<RawChange> = block.into_value()?;
+    if changes.is_empty() {
         return Err(anyhow!("内容块为空：没有可下发的变化"));
-    }
-    if block.resource_id.is_empty() {
-        return Err(anyhow!("内容块缺少 resource_id（上层归属必填）"));
-    }
-    if block.id.is_empty() || block.next_id.is_empty() {
-        return Err(anyhow!("内容块缺少 id/next_id 游标"));
     }
     // 服务器按块上 resource_id 路由分发：必须与目标 scope 的固定资源 ID 一致。
     // 这是「资源 id 是服务器分发的依据」——不符即拒，防「张三的货给了李四」。
     let expected = if scope == "hr" { RESOURCE_ID_HR } else { RESOURCE_ID_IT };
-    let got_raw = block_id_from_wire(&block.resource_id)
-        .ok_or_else(|| anyhow!("内容块 resource_id 无法识别"))?;
+    let got_raw = block.resource_id.as_i64();
     if got_raw != expected.as_i64() {
         return Err(anyhow!(
             "块 resource_id({got_raw}) 与分发 scope({scope}) 不符，期望 {}",
@@ -108,7 +103,9 @@ pub(crate) fn dispatch_content(
     crate::api_sync::ensure_chain_for(state, scope)?;
     let table = format!("{scope}_chain");
     let hist = format!("{scope}_chain_history");
-    let is_full = block.id == "0";
+    let is_full = block.id.time_bits() == 0;
+    let count = changes.len();
+    // Delta 自定义 serde 直接产出 Web 增量包 JSON（与 WebDelta 同形），不再中转。
     let payload = serde_json::to_string(block)?;
     let now = a11::util::datetime_i64();
     let uploader = to_wire(me);
@@ -133,7 +130,11 @@ pub(crate) fn dispatch_content(
                 "INSERT INTO res.{table} (start,next_id,block,device_id,uploader,created_at,target_user) \
                  VALUES (?1,?2,?3,'',?4,?5,?6)"
             ),
-            params![block.id, block.next_id, payload, uploader, now, target_raw],
+            params![
+                block_id_to_wire(block.id.time_bits()),
+                block_id_to_wire(block.next_id.time_bits()),
+                payload, uploader, now, target_raw
+            ],
         )?;
         let seq = tx.last_insert_rowid();
         tx.commit()?;
@@ -141,7 +142,7 @@ pub(crate) fn dispatch_content(
     };
 
     let summary = if summary.trim().is_empty() {
-        format!("{scope} 内容 {} 项", block.changes.len())
+        format!("{scope} 内容 {count} 项")
     } else {
         summary.trim().to_string()
     };
@@ -158,7 +159,7 @@ pub(crate) fn dispatch_content(
                 "scope": scope,
                 "seq": seq.to_string(),
                 "summary": summary,
-                "count": block.changes.len(),
+                "count": count,
             })
             .to_string(),
             action: "dispatch".to_string(),
@@ -172,9 +173,9 @@ pub(crate) fn dispatch_content(
         &format!(
             "scope={scope} target={} block={}..{} count={} seq={seq} flow={}",
             to_wire(target_raw),
-            block.id,
-            block.next_id,
-            block.changes.len(),
+            block_id_to_wire(block.id.time_bits()),
+            block_id_to_wire(block.next_id.time_bits()),
+            count,
             to_wire(flow_id)
         ),
     );
@@ -281,7 +282,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    use a11::model::SystemTimeId;
+    use a11::model::{ChangeOp, Delta, IdKind, SystemTimeId};
     use a11::util::to_raw;
 
     fn test_state(tag: &str) -> (AppState, std::path::PathBuf) {
@@ -322,16 +323,18 @@ mod tests {
         s
     }
 
-    fn sample_block(now: i64) -> WebDelta {
-        WebDelta {
-            resource_id: a11::model::block_id_to_wire(RESOURCE_ID_HR.as_i64()),
-            id: (now - 1).to_string(),
-            next_id: now.to_string(),
-            changes: vec![a11::model::WireChange {
-                op: 2,
-                payload: a11::model::payload_to_wire(br#"{"kind":"user","__rid":100}"#),
-            }],
-        }
+    fn sample_block(now: i64) -> SystemDelta {
+        Delta::from_value(
+            RESOURCE_ID_HR,
+            SystemTimeId::new(now - 1).to_id(IdKind::Delta),
+            SystemTimeId::new(now).to_id(IdKind::Delta),
+            &vec![RawChange::new(
+                ChangeOp::Update,
+                100,
+                br#"{"kind":"user","__rid":100}"#.to_vec(),
+            )],
+        )
+        .unwrap()
     }
 
     /// 定向：只有目标拉得到，别人（含发起人）拉不到。
@@ -452,7 +455,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn pull_blocks(state: &AppState, scope: &str, me: i64) -> (Vec<WebDelta>, String) {
+    fn pull_blocks(state: &AppState, scope: &str, me: i64) -> (Vec<SystemDelta>, String) {
         let msgs = crate::api_resource::pull_scope_blocks(state, scope, me, "", 200).unwrap();
         match &msgs[0] {
             ServerMsg::HrBlocks { blocks, cursor, .. } => (blocks.clone(), cursor.clone()),

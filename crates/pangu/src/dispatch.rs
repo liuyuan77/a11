@@ -22,8 +22,7 @@ use a11::rusqlite::types::ValueRef;
 use a11::rusqlite::{params, Connection, Params};
 
 use a11::model::{
-    block_id_to_wire, payload_to_wire, SystemTimeId, WebDelta, WireChange, RESOURCE_ID_HR,
-    RESOURCE_ID_IT,
+    ChangeOp, Delta, IdKind, RawChange, SystemTimeId, SystemDelta, RESOURCE_ID_HR, RESOURCE_ID_IT,
 };
 
 /// 一条可分发的人事记录（界面列表用）。
@@ -203,7 +202,7 @@ fn value_ref_to_json(v: ValueRef<'_>) -> serde_json::Value {
 }
 
 /// 多个人事记录合成一个块（一次指定一批内容，一条流程带多条变化）。
-pub fn build_hr_blocks(hr_db: &str, user_ids: &[i64], now: i64) -> Result<WebDelta> {
+pub fn build_hr_blocks(hr_db: &str, user_ids: &[i64], now: i64) -> Result<SystemDelta> {
     let conn = Connection::open(hr_db).with_context(|| format!("打开人事库失败：{hr_db}"))?;
     let mut changes = Vec::new();
     for id in user_ids {
@@ -214,7 +213,7 @@ pub fn build_hr_blocks(hr_db: &str, user_ids: &[i64], now: i64) -> Result<WebDel
 }
 
 /// 多台设备合成一个 IT 块。
-pub fn build_it_blocks(it_db: &str, terminal_ids: &[i64], now: i64) -> Result<WebDelta> {
+pub fn build_it_blocks(it_db: &str, terminal_ids: &[i64], now: i64) -> Result<SystemDelta> {
     let conn = Connection::open(it_db).with_context(|| format!("打开 IT 库失败：{it_db}"))?;
     let mut changes = Vec::new();
     for id in terminal_ids {
@@ -224,31 +223,31 @@ pub fn build_it_blocks(it_db: &str, terminal_ids: &[i64], now: i64) -> Result<We
     Ok(block_of(RESOURCE_ID_IT, changes, now))
 }
 
-fn change_of(resource: i64, mut payload: serde_json::Value) -> WireChange {
-    // 行资源 id 内嵌 payload（wire 不单列 resource）；顶层已有则沿用，否则写入。
+fn change_of(resource: i64, mut payload: serde_json::Value) -> RawChange {
+    // 行资源 id 内嵌 payload（领域 change 不单列 resource）；顶层已有则沿用，否则写入。
     if let Some(obj) = payload.as_object_mut() {
         obj.entry("__rid").or_insert_with(|| serde_json::json!(resource));
     }
-    WireChange {
-        op: 2, // Update
-        payload: payload_to_wire(payload.to_string().as_bytes()),
+    RawChange {
+        op: ChangeOp::Update,
+        payload: payload.to_string().into_bytes(),
     }
 }
 
 fn block_of(
     resource_id: a11::model::ResourceId,
-    changes: Vec<WireChange>,
+    changes: Vec<RawChange>,
     now: i64,
-) -> WebDelta {
-    let next_id = SystemTimeId::new(now);
-    WebDelta {
-        // 块级归属：hr / it 分发各用对应固定资源 ID。
-        resource_id: block_id_to_wire(resource_id.as_i64()),
-        // 最小区间：next_id 必须严格大于 id；`now-1` 与资产块同一约定。
-        id: (now - 1).to_string(),
-        next_id: next_id.as_i64().to_string(),
-        changes,
-    }
+) -> SystemDelta {
+    // 块级归属：hr / it 分发各用对应固定资源 ID。
+    // 最小区间：next_id 必须严格大于 id；`now-1` 与资产块同一约定。
+    Delta::from_value(
+        resource_id,
+        SystemTimeId::new(now - 1).to_id(IdKind::Delta),
+        SystemTimeId::new(now).to_id(IdKind::Delta),
+        &changes,
+    )
+    .expect("分发块载荷编码不应失败")
 }
 
 /// 上传一次分发：0 号无设备登录（盘古通道）→ `dispatch_content`。
@@ -260,7 +259,7 @@ pub fn upload_dispatch(
     scope: &str,
     target: i64,
     summary: &str,
-    block: &WebDelta,
+    block: &SystemDelta,
 ) -> Result<String> {
     let base = server.trim().trim_end_matches('/');
     if base.is_empty() {
@@ -376,14 +375,11 @@ mod tests {
 
     #[test]
     fn hr_block_carries_full_record() {
-        use base64::Engine;
         let (db, dir) = temp_hr("block");
         let b = build_hr_blocks(&db, &[100], 1_700_000_000_000).unwrap();
-        assert_eq!(b.changes.len(), 1);
-        let raw = base64::engine::general_purpose::STANDARD
-            .decode(&b.changes[0].payload)
-            .unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        let changes: Vec<RawChange> = b.into_value().unwrap();
+        assert_eq!(changes.len(), 1);
+        let v: serde_json::Value = serde_json::from_slice(&changes[0].payload).unwrap();
         assert_eq!(v["kind"], "user");
         assert_eq!(v["user"]["name"], "张三");
         assert_eq!(v["departments"][0]["name"], "IT部");

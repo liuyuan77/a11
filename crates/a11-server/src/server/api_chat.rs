@@ -24,7 +24,7 @@ use rusqlite::{params, OptionalExtension};
 
 use a11::model::{
     normalize_changes, Delta, Id, IdKind, Message, RawChange, ResourceId,
-    ServerConversation as Conversation, ServerMsg, TimeId, WebDelta,
+    ServerConversation as Conversation, ServerMsg, SystemTimeId, SystemDelta,
 };
 
 use crate::flow_engine::{
@@ -553,7 +553,7 @@ pub(crate) fn pull_blocks(
             .collect::<std::result::Result<Vec<_>, _>>()?
     };
 
-    let mut blocks: Vec<WebDelta> = Vec::new();
+    let mut blocks: Vec<SystemDelta> = Vec::new();
     let mut has_more = false;
     for conv_raw in conversations {
         // 会话资源尚未登记（该群还没发过消息）则跳过——没有内容可同步。
@@ -598,8 +598,8 @@ pub(crate) fn pull_blocks(
             }
         }
 
-        let start = TimeId::new(since_raw).to_id(IdKind::Delta);
-        let end = TimeId::new(to_raw(&page.last().unwrap().id)?).to_id(IdKind::Delta);
+        let start = SystemTimeId::new(since_raw).to_id(IdKind::Delta);
+        let end = SystemTimeId::new(to_raw(&page.last().unwrap().id)?).to_id(IdKind::Delta);
         let changes = normalize_changes(
             page.iter()
                 .map(|m| {
@@ -613,7 +613,7 @@ pub(crate) fn pull_blocks(
         let owner = ResourceId::new(Id::from_raw(conv_res));
         let cs = Delta::from_value(owner, start, end, &changes)
             .map_err(|e| anyhow!("聊天载荷编码失败：{e}"))?;
-        blocks.push(WebDelta::from_domain(&cs).map_err(|e| anyhow!(e))?);
+        blocks.push(cs);
     }
     Ok(vec![ServerMsg::Blocks { blocks, has_more }])
 }

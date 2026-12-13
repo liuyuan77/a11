@@ -22,7 +22,7 @@ use anyhow::{anyhow, Context, Result};
 use rusqlite::params;
 
 use a11::model::{
-    block_id_to_wire, IdKind, ResourceTypeView, ResourceView, ServerMsg, WebDelta, WireChange,
+    block_id_to_wire, IdKind, ResourceTypeView, ResourceView, ServerMsg, SystemDelta,
     RESOURCE_ID_IDENTITY,
 };
 use a11::util::{to_raw, to_wire};
@@ -180,12 +180,11 @@ fn is_it_asset_kind(kind: u16) -> bool {
 
 /// 从 IT 块解出资产投影（纯函数，不碰库）。
 ///
-/// - `into_domain` 统一解 base64/十进制 resource；按 op 处理：删→标记删除，增/改/标记→投影字段。
+/// - 载荷按 `Vec<RawChange>` 解码；按 op 处理：删→标记删除，增/改/标记→投影字段。
 /// - 只投影固定资产列；指纹字段（machine_guid/system_uuid/cpu/mac/disk serial）不投影。
 /// - `terminal_id` 取 payload 的 `terminal_id`（资产行携带的归属终端），缺省用资源 id 自身。
-pub(crate) fn project_it_block(block: &WebDelta) -> Result<Vec<ProjectedAsset>> {
-    let domain = block.into_domain().map_err(|e| anyhow!(e))?;
-    let items: Vec<a11::model::RawChange> = domain.into_value().map_err(|e| anyhow!(e))?;
+pub(crate) fn project_it_block(block: &SystemDelta) -> Result<Vec<ProjectedAsset>> {
+    let items: Vec<a11::model::RawChange> = block.into_value().map_err(|e| anyhow!(e))?;
     let mut out = Vec::new();
     for change in items.iter() {
         let id = change.resource_id().ok_or_else(|| anyhow!("变更行缺少资源 id（__rid）"))?;
@@ -299,8 +298,6 @@ pub(crate) fn pull_scope_blocks(
 ///   因此链上恒 1 块（与 hr_chain 全量包同规律，见定稿 4.5）；
 /// - 幂等：同一毫秒内重复生成只保留最新一块。
 pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
-    use base64::Engine;
-
     ensure_tables(state)?;
     let users = crate::query::users_snapshot(state)?;
     let departments = crate::query::departments_snapshot(state)?;
@@ -308,17 +305,20 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     let payload = serde_json::to_vec(&snapshot)?;
 
     // 块级 resource_id = 身份库固定资源锚点（这是谁的货）。
-    let wire = WebDelta {
-        resource_id: block_id_to_wire(RESOURCE_ID_IDENTITY.as_i64()),
-        id: "0".to_string(),
-        next_id: a11::util::datetime_i64().to_string(),
-        changes: vec![WireChange {
-            op: ChangeOp::Insert.as_u8(),
-            payload: base64::engine::general_purpose::STANDARD.encode(&payload),
-        }],
-    };
-    let block_json = serde_json::to_string(&wire)?;
+    // 快照 JSON 作为一个 Insert 变更的载荷，wire 上即 changes[0].payload（前端直读）。
     let now = a11::util::datetime_i64();
+    let change = a11::model::RawChange {
+        op: ChangeOp::Insert,
+        payload,
+    };
+    let block = a11::model::Delta::from_value(
+        RESOURCE_ID_IDENTITY,
+        a11::model::SystemTimeId::new(0).to_id(a11::model::IdKind::Delta),
+        a11::model::SystemTimeId::new(now).to_id(a11::model::IdKind::Delta),
+        &vec![change],
+    )?;
+    let block_json = serde_json::to_string(&block)?;
+    let next_id_wire = block_id_to_wire(block.next_id.time_bits());
 
     let chain = chain_table(SCOPE_IDENTITY);
     let hist = history_table(SCOPE_IDENTITY);
@@ -338,11 +338,11 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
             "INSERT INTO res.{chain} (start,next_id,block,device_id,uploader,created_at) \
              VALUES ('0',?1,?2,'server','server',?3)"
         ),
-        params![wire.next_id, block_json, now],
+        params![next_id_wire, block_json, now],
     )?;
     tx.commit()?;
     drop(db);
-    state.audit("identity_snapshot", "server", &format!("全量身份块 next_id={}", wire.next_id));
+    state.audit("identity_snapshot", "server", &format!("全量身份块 next_id={next_id_wire}"));
     Ok(())
 }
 
@@ -363,7 +363,7 @@ pub(crate) fn pull_identity_block(state: &AppState) -> Result<Vec<ServerMsg>> {
     drop(db);
     let blocks = rows
         .into_iter()
-        .filter_map(|json| serde_json::from_str::<WebDelta>(&json).ok())
+        .filter_map(|json| serde_json::from_str::<SystemDelta>(&json).ok())
         .collect();
     Ok(vec![ServerMsg::Blocks { blocks, has_more: false }])
 }
@@ -404,9 +404,8 @@ pub(crate) fn store_projected_assets(state: &AppState, assets: &[ProjectedAsset]
 /// 身份库 `main.terminals` 只是 11 列副本，服务器日常读写副本；但 IT 资源的完整
 /// 资产字段属于源库（用户 12/06 定调），所以块落库后同步写回源库，再由
 /// `a11::db::project_sources` 把锚点+归属投影进副本（这里只写源库字段）。
-pub(crate) fn store_projected_source_terminals(state: &AppState, block: &WebDelta) -> Result<()> {
-    let domain = block.clone().into_domain().map_err(|e| anyhow!(e))?;
-    let items: Vec<a11::model::RawChange> = domain.into_value().map_err(|e| anyhow!(e))?;
+pub(crate) fn store_projected_source_terminals(state: &AppState, block: &SystemDelta) -> Result<()> {
+    let items: Vec<a11::model::RawChange> = block.into_value().map_err(|e| anyhow!(e))?;
     let mut writes: Vec<(i64, Vec<(String, String, bool)>)> = Vec::new();
     for change in &items {
         let id = change.resource_id().ok_or_else(|| anyhow!("变更行缺少资源 id（__rid）"))?;
@@ -645,13 +644,14 @@ pub(crate) fn push_it_block(
     state: &AppState,
     session: &Arc<Session>,
     device_id: &str,
-    block: &WebDelta,
+    block: &SystemDelta,
 ) -> Result<Vec<ServerMsg>> {
     let uploader =
         crate::api_sync::check_write_auth(state, session, device_id, SCOPE_IT)?;
     ensure_tables(state)?;
 
-    let is_full = block.id == "0";
+    let is_full = block.id.time_bits() == 0;
+    // Delta 自定义 serde 直接产出 Web 增量包 JSON（与 WebDelta 同形），不再中转。
     let payload = serde_json::to_string(block)?;
     let now = a11::util::datetime_i64();
     let chain = chain_table(SCOPE_IT);
@@ -675,7 +675,11 @@ pub(crate) fn push_it_block(
                 "INSERT INTO res.{chain} (start,next_id,block,device_id,uploader,created_at) \
                  VALUES (?1,?2,?3,?4,?5,?6)"
             ),
-            params![block.id, block.next_id, payload, device_id, uploader, now],
+            params![
+                block_id_to_wire(block.id.time_bits()),
+                block_id_to_wire(block.next_id.time_bits()),
+                payload, device_id, uploader, now
+            ],
         )?;
         tx.commit()?;
     }
@@ -695,7 +699,7 @@ pub(crate) fn push_it_block(
         &format!(
             "assets={} block_end={} device={}",
             assets.len(),
-            block.next_id,
+            block_id_to_wire(block.next_id.time_bits()),
             device_id
         ),
     );
@@ -842,8 +846,18 @@ pub(crate) fn bind_resource(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use a11::model::RESOURCE_ID_IT;
+    use a11::model::{Delta, IdKind, RawChange, SystemTimeId, RESOURCE_ID_IT};
     use a11::rusqlite::Connection;
+
+    fn test_block(op: ChangeOp, payload: Vec<u8>) -> SystemDelta {
+        Delta::from_value(
+            RESOURCE_ID_IT,
+            SystemTimeId::new(0).to_id(IdKind::Delta),
+            SystemTimeId::new(200).to_id(IdKind::Delta),
+            &vec![RawChange { op, payload }],
+        )
+        .unwrap()
+    }
     /// 在临时库上实跑建表 SQL，确认 schema 限定的 CREATE INDEX 语法正确、
     /// 表/索引齐全（防止只在编译期通过、运行期建表失败）。
     #[test]
@@ -923,7 +937,6 @@ mod tests {
 
     #[test]
     fn project_it_block_picks_asset_cols_skips_fingerprints() {
-        use base64::Engine;
         // Terminal kind(0x0001) 的资源 id，payload 含资产列 + 指纹列 + 未知列。
         let tid = (0x0001u64 << 48) | 100;
         let fields = serde_json::json!({
@@ -936,18 +949,7 @@ mod tests {
             "system_uuid": "ALSO-NO",
             "unknown_col": "drop"
         });
-        let payload = base64::engine::general_purpose::STANDARD.encode(
-            serde_json::to_vec(&fields).unwrap(),
-        );
-        let block = WebDelta {
-            resource_id: block_id_to_wire(RESOURCE_ID_IT.as_i64()),
-            id: "0".to_string(),
-            next_id: "200".to_string(),
-            changes: vec![WireChange {
-                op: ChangeOp::Update.as_u8(),
-                payload,
-            }],
-        };
+        let block = test_block(ChangeOp::Update, serde_json::to_vec(&fields).unwrap());
         let projected = project_it_block(&block).unwrap();
         assert_eq!(projected.len(), 1);
         let p = &projected[0];
@@ -965,19 +967,10 @@ mod tests {
     #[test]
     fn project_it_block_delete_is_empty_values() {
         let tid = (0x0008u64 << 48) | 200; // Monitor kind
-        let payload = base64::Engine::encode(
-            &base64::engine::general_purpose::STANDARD,
+        let block = test_block(
+            ChangeOp::Delete,
             serde_json::to_vec(&serde_json::json!({ "__rid": tid })).unwrap(),
         );
-        let block = WebDelta {
-            resource_id: block_id_to_wire(RESOURCE_ID_IT.as_i64()),
-            id: "0".to_string(),
-            next_id: "200".to_string(),
-            changes: vec![WireChange {
-                op: ChangeOp::Delete.as_u8(),
-                payload,
-            }],
-        };
         let projected = project_it_block(&block).unwrap();
         assert_eq!(projected.len(), 1);
         assert!(projected[0].values.is_empty(), "删除投影为空字段集");
@@ -985,20 +978,11 @@ mod tests {
 
     #[test]
     fn project_it_block_skips_non_asset_kinds() {
-        use base64::Engine;
         let uid = (0x0000u64 << 48) | 300; // User kind：非 IT 资产，跳过
-        let payload = base64::engine::general_purpose::STANDARD.encode(
+        let block = test_block(
+            ChangeOp::Insert,
             serde_json::to_vec(&serde_json::json!({ "__rid": uid })).unwrap(),
         );
-        let block = WebDelta {
-            resource_id: block_id_to_wire(RESOURCE_ID_IT.as_i64()),
-            id: "0".to_string(),
-            next_id: "200".to_string(),
-            changes: vec![WireChange {
-                op: ChangeOp::Insert.as_u8(),
-                payload,
-            }],
-        };
         assert!(project_it_block(&block).unwrap().is_empty());
     }
 

@@ -35,7 +35,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use rusqlite::{params, OptionalExtension};
 
-use a11::model::{block_id_from_wire, ServerMsg, WebDelta};
+use a11::model::{block_id_from_wire, ServerMsg, SystemDelta};
 use a11::util::{datetime_text, to_raw, to_wire};
 
 use crate::flow_engine::{self, FlowSpec};
@@ -796,7 +796,7 @@ pub(crate) fn seal_migration(
     session: &Arc<Session>,
     migration_id: &str,
     device_id: &str,
-    block: &WebDelta,
+    block: &SystemDelta,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
     let mig_id = raw_id(migration_id, "移交单 id")?;
@@ -840,10 +840,8 @@ pub(crate) fn seal_migration(
 
     let server = flow_engine::server_id(state)?;
     let now = a11::util::datetime_i64();
-    let end = block.next_id.trim();
-    if end.is_empty() {
-        return Err(anyhow!("封存包缺少链尾 seq"));
-    }
+    // 链尾按裸时间的十进制串存（与 confirm 时 cursor 的十进制比对同口径）。
+    let end = block.next_id.time_bits().to_string();
     {
         let mut db = state.db.lock().unwrap();
         let tx = db.transaction()?;
@@ -1356,6 +1354,7 @@ pub(crate) fn list_migrations(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use a11::model::{ChangeOp, Delta, IdKind, RawChange, SystemTimeId};
     use std::time::Duration;
 
     #[test]
@@ -1455,16 +1454,15 @@ mod tests {
         s
     }
 
-    fn block(end: &str) -> WebDelta {
-        WebDelta {
-            resource_id: a11::model::block_id_to_wire(1),
-            id: "200".to_string(),
-            next_id: end.to_string(),
-            changes: vec![a11::model::WireChange {
-                op: a11::model::ChangeOp::Update.as_u8(),
-                payload: "e30=".to_string(),
-            }],
-        }
+    fn block(end: &str) -> SystemDelta {
+        let end_raw = end.parse::<i64>().unwrap_or(0);
+        Delta::from_value(
+            a11::model::ResourceId::new(a11::model::Id::from_raw(1)),
+            SystemTimeId::new(200).to_id(IdKind::Delta),
+            SystemTimeId::new(end_raw).to_id(IdKind::Delta),
+            &vec![RawChange::new(ChangeOp::Update, 1, b"{}".to_vec())],
+        )
+        .unwrap()
     }
 
     fn mig_id_of(out: &[ServerMsg]) -> i64 {

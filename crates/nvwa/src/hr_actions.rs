@@ -95,8 +95,8 @@ fn drain_rows(conn: &Connection) -> Result<Vec<(u8, String, String)>, String> {
 /// 把队列压缩成一个待上传块（不发送、不清队列）。
 ///
 /// `start` / `next_id` 为增量包区间坐标：start 用首动作时的游标（这里统一用 "0" 之外
-/// 的时间戳），next_id 用压缩块最大资源 id，交给调用方决定。返回 (WebDelta, 压缩后条数)。
-pub fn compress_pending() -> Result<(a11::model::WebDelta, usize), String> {
+/// 的时间戳），next_id 用压缩块最大资源 id，交给调用方决定。返回 (SystemDelta, 压缩后条数)。
+pub fn compress_pending() -> Result<(a11::model::SystemDelta, usize), String> {
     let conn = open()?;
     let rows = drain_rows(&conn)?;
     if rows.is_empty() {

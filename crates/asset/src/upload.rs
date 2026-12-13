@@ -16,7 +16,7 @@
 //! ④ `logout`（发完即退，GUI 停在流程视图提示成功，人工点退出按钮）。
 
 use anyhow::{anyhow, Context, Result};
-use a11::model::WebDelta;
+use a11::model::SystemDelta;
 use a11_terminal::LocalTerminal;
 
 /// 上传参数（GUI 表单 / CLI 参数）。
@@ -37,7 +37,7 @@ pub struct UploadParams {
 /// - payload = IT 协议固定列 JSON（与服务端 `IT_ASSET_COLUMNS` 对齐），
 ///   人工确认字段一律留空 / 0——**机器采集的字段机器填，人工确认的字段 IT 填**；
 /// - `id` / `end` = 当前北京时间 time-id（十进制串，非全量包 `"0"`，不触发归档）。
-pub fn build_it_block(terminal_id: i64, d: &LocalTerminal, now: i64) -> WebDelta {
+pub fn build_it_block(terminal_id: i64, d: &LocalTerminal, now: i64) -> SystemDelta {
     // 采集块构造已下沉到 `a11-terminal`（asset / nvwa 共用一份，避免两处漂移）。
     d.asset_block(terminal_id, now)
 }
@@ -122,9 +122,12 @@ pub fn push_local_assets(p: &UploadParams) -> Result<String> {
     // ④ logout：发完即退；GUI 停留在流程视图，人工点退出按钮关闭。
     let _ = client.post(&url).json(&serde_json::json!({ "cmd": "logout" })).send();
 
+    let count: usize = block
+        .into_value::<Vec<a11::model::RawChange>>()
+        .map(|v| v.len())
+        .unwrap_or(0);
     Ok(format!(
-        "终端 {terminal_id} 的确认流程已发出（flow={flow_id}，{} 项采集字段），等待 IT 拥有者合并",
-        block.changes.len()
+        "终端 {terminal_id} 的确认流程已发出（flow={flow_id}，{count} 项采集字段），等待 IT 拥有者合并",
     ))
 }
 
@@ -156,16 +159,16 @@ mod tests {
 
     #[test]
     fn it_block_round_trips_through_into_domain() {
-        let tid: i64 = 1971169510190001;
-        let block = build_it_block(tid, &sample(), 1971169510192795);
-        // id/next_id = 最小区间十进制串（next_id 严格大于 id），非全量包
-        assert_eq!(block.resource_id, a11::model::block_id_to_wire(a11::model::RESOURCE_ID_IT.as_i64()));
-        assert_eq!(block.id, "1971169510192794");
-        assert_eq!(block.next_id, "1971169510192795");
-        assert_ne!(block.id, "0");
-        // 协议往返：into_domain 应还原 resource = 终端 id、op = Update
-        let domain = block.into_domain().expect("into_domain 应成功");
-        let changes: Vec<RawChange> = domain.into_value().expect("载荷应按 Vec<RawChange> 解码");
+        let tid: i64 = 1_797_134_070_001;
+        let now: i64 = 1_797_134_070_295;
+        let block = build_it_block(tid, &sample(), now);
+        // id/next_id = 最小区间（next_id 严格大于 id），非全量包
+        assert_eq!(block.resource_id, a11::model::RESOURCE_ID_IT);
+        assert_eq!(block.id.time_bits(), now - 1);
+        assert_eq!(block.next_id.time_bits(), now);
+        assert_ne!(block.id.time_bits(), 0);
+        // 载荷仍可解码为 RawChange，行资源 id 内嵌、op = Update
+        let changes: Vec<RawChange> = block.into_value().expect("载荷应按 Vec<RawChange> 解码");
         assert_eq!(changes.len(), 1);
         let c = &changes[0];
         assert_eq!(c.resource_id(), Some(tid));

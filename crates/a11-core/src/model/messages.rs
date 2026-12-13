@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 pub use a11_plugin::ResourceTypeView;
 
 use super::entities::{Message, ServerConversation};
-use super::sync::WebDelta;
+use super::sync::SystemDelta;
 
 /// 线上用户视图：登录只用工号 id，界面一律用 `name` 展示。
 ///
@@ -149,7 +149,7 @@ pub enum ClientMsg {
     /// `device_id` 为写权凭据（写权绑唯一设备 id），服务端校验其为拥有者设备。
     PushHrBlock {
         device_id: String,
-        block: WebDelta,
+        block: SystemDelta,
     },
     /// 拉取人事增量链（读者逐项拉取 + 客户端拼接）。`since` 为空从链头开始。
     PullHrBlocks {
@@ -160,7 +160,7 @@ pub enum ClientMsg {
     /// `device_id` 为写权凭据，与人事共用同一写权校验函数（拥有人设备）。
     PushItBlock {
         device_id: String,
-        block: WebDelta,
+        block: SystemDelta,
     },
     /// 拉取 IT 资源增量链（读者逐项拉取）。`since` 为空从链头开始。
     PullItBlocks {
@@ -175,7 +175,7 @@ pub enum ClientMsg {
     /// `device_id` 为设备线凭据（hello 登记）；`block` 为采集变更块（原文）。
     SubmitFlow {
         device_id: String,
-        block: WebDelta,
+        block: SystemDelta,
     },
     /// IT 拥有者拉取发给自己的待确认流程（只缓存、不做合并）。
     PullFlows { since: String, limit: usize },
@@ -186,7 +186,7 @@ pub enum ClientMsg {
     ResolveFlow {
         flow_id: String,
         device_id: String,
-        block: WebDelta,
+        block: SystemDelta,
         #[serde(default)]
         owner: String,
     },
@@ -248,7 +248,7 @@ pub enum ClientMsg {
     SealMigration {
         migration_id: String,
         device_id: String,
-        block: WebDelta,
+        block: SystemDelta,
     },
     /// 第五步「确认」：新终端报告已收到的链尾（必须达到快照终点才算收全），
     /// 收全之后才允许提交、才开通上传能力。
@@ -302,7 +302,7 @@ pub enum ClientMsg {
         #[serde(default)]
         summary: String,
         /// 增量块（内容本体，客户端拿到后落本地）
-        block: WebDelta,
+        block: SystemDelta,
     },
     /// 目标设备上线后查自己的待接收分发（holder=我）。
     ListDispatches {},
@@ -403,12 +403,12 @@ pub enum ServerMsg {
     },
     /// 变更块批次（按区间单调递增）
     Blocks {
-        blocks: Vec<WebDelta>,
+        blocks: Vec<SystemDelta>,
         has_more: bool,
     },
     /// 人事增量链批次（读者逐项拉取）
     HrBlocks {
-        blocks: Vec<WebDelta>,
+        blocks: Vec<SystemDelta>,
         has_more: bool,
         /// 本次最后一块的链序号（客户端落库后用它当游标）。
         /// 定向分发会跳过别人的块，序号不连续——必须由服务端回传，不能自己数。
@@ -600,8 +600,8 @@ pub struct FlowView {
     pub sender_id: String,
     /// 设备 machine_guid（设备线凭据）
     pub device_id: String,
-    /// 采集变更块（WebDelta 原文，客户端自己做三方合并）
-    pub block: WebDelta,
+    /// 采集变更块（SystemDelta 原文，客户端自己做三方合并）
+    pub block: SystemDelta,
     /// 基线游标：发起时的 it 链终点（拥有者据此取 ours）
     pub base: String,
     /// 创建时间（十进制串）

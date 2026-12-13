@@ -3,8 +3,15 @@
 //! 同步的最小原子单元：资源在 `[id, next_id)` 的净变化（中间过程已归并：画了又删只剩删，删了又画只剩画）。
 //!
 //! `Delta` 是纯载体：`payload` 为不透明字节，不解释内容。结构化视图走
-//! [`Delta::from_value`] / [`Delta::into_value`]，编解码由载荷类型 `T` 的 serde 负责
-//! （`Delta` 自身不派生 serde）。
+//! [`Delta::from_value`] / [`Delta::into_value`]，编解码由载荷类型 `T` 的 serde 负责。
+//!
+//! # 线上序列化（自定义 serde）
+//!
+//! `Delta` 手写 [`serde::Serialize`] / [`serde::Deserialize`]，直接产出 Web 端
+//! 增量包 `WebDelta` 的 JSON 形状：`id/next_id/resource_id` 走 base64 不透明串、
+//! `changes` 为 `{op, payload(base64)}` 数组。转换委托给 `WebDelta` 的
+//! `from_domain` / `into_domain`，**领域 Id 的 i64 不直接上线**，绕开 JS `Number`
+//! 精度问题。反序列化走 `into_domain` 的完整体检（区间 / op / base64 / 去重）。
 //!
 //! # 端点 id
 //!
@@ -17,7 +24,7 @@
 //! - `next_id > id`（按裸时间比较，区间非空）
 
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::id::Id;
 use crate::resource::ResourceId;
@@ -95,6 +102,24 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
     /// 按调用方指定的 `T` 反序列化载荷。
     pub fn into_value<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
         serde_json::from_slice(self.as_bytes())
+    }
+}
+
+/// 线上序列化：直接产出 `WebDelta` 的 JSON 形状（领域 → Web）。
+///
+/// 转换委托给 `WebDelta::from_domain`：base64 句柄 + `changes` 数组，领域 i64 不裸露。
+impl<const OFFSET_MS: i64> Serialize for Delta<OFFSET_MS> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let web = crate::model::WebDelta::from_domain(self).map_err(serde::ser::Error::custom)?;
+        web.serialize(serializer)
+    }
+}
+
+/// 线上反序列化：从 `WebDelta` 的 JSON 形状还原，走 `into_domain` 完整体检。
+impl<'de, const OFFSET_MS: i64> Deserialize<'de> for Delta<OFFSET_MS> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let web = crate::model::WebDelta::deserialize(deserializer)?;
+        web.into_domain().map_err(serde::de::Error::custom)
     }
 }
 
@@ -203,5 +228,37 @@ mod tests {
         let back: Vec<RawChange> = c.into_value().unwrap();
         assert_eq!(back.len(), 2);
         assert_eq!(back[0].resource_id(), Some(100));
+    }
+
+    // ---------- 自定义 serde（线上 JSON = WebDelta 形状）----------
+
+    #[test]
+    fn test_serde_matches_web_delta_json() {
+        let changes = normalize_changes(vec![RawChange::alive(150, br#"{"msg":"hi"}"#.to_vec())]);
+        let cs = Delta::from_value(rid(OWNER), tid(10), tid(20), &changes).unwrap();
+
+        // 领域 Delta 直接序列化的 JSON，与显式转 WebDelta 的形状一致
+        let direct = serde_json::to_string(&cs).unwrap();
+        let via_web = serde_json::to_string(&crate::model::WebDelta::from_domain(&cs).unwrap()).unwrap();
+        assert_eq!(direct, via_web, "Delta 的线上 JSON 与 WebDelta 完全同形");
+
+        // 字段断言：base64 句柄 + changes 数组，不含裸 i64
+        let value: serde_json::Value = serde_json::from_str(&direct).unwrap();
+        assert_eq!(value["id"], a11_wire_id(10));
+        assert_eq!(value["next_id"], a11_wire_id(20));
+        assert_eq!(value["changes"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_serde_roundtrip() {
+        let changes = normalize_changes(vec![RawChange::alive(150, b"a".to_vec())]);
+        let cs = Delta::from_value(rid(OWNER), tid(10), tid(20), &changes).unwrap();
+        let json = serde_json::to_string(&cs).unwrap();
+        let back: Delta<U> = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, cs, "serde 往返无损");
+    }
+
+    fn a11_wire_id(v: i64) -> serde_json::Value {
+        serde_json::Value::String(crate::model::block_id_to_wire(v))
     }
 }

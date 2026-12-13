@@ -319,8 +319,8 @@ impl LocalTerminal {
     /// - payload = IT 协议固定列 JSON（与服务端 `IT_ASSET_COLUMNS` 对齐），
     ///   人工确认字段一律留空 / 0——机器采集的字段机器填，人工字段 IT 填；
     /// - `id` / `end` = 当前北京时间 time-id（非全量包 `"0"`，不触发归档）。
-    pub fn asset_block(&self, terminal_id: i64, now: i64) -> a11::model::WebDelta {
-        use a11::model::{payload_to_wire, SystemTimeId, WebDelta, WireChange};
+    pub fn asset_block(&self, terminal_id: i64, now: i64) -> a11::model::SystemDelta {
+        use a11::model::{ChangeOp, Delta, IdKind, RawChange, SystemTimeId};
         let payload = serde_json::json!({
             "__rid": terminal_id,
             "terminal_id": terminal_id,
@@ -340,20 +340,18 @@ impl LocalTerminal {
             "usage_state": "",
             "purchase_date": 0,
         });
-        let next_id = SystemTimeId::new(now);
-        WebDelta {
-            // 块级归属：采集内容是 IT 资产台账，走 IT 资源固定 ID（以流程发给 IT）。
-            resource_id: a11::model::block_id_to_wire(
-                a11::model::RESOURCE_ID_IT.as_i64(),
-            ),
-            // 单条变更的最小区间：next_id 必须严格大于 id（into_domain 校验块区间）。
-            id: (now - 1).to_string(),
-            next_id: next_id.as_i64().to_string(),
-            changes: vec![WireChange {
-                op: 2, // Update：设备已握手登记，本块覆盖资产字段
-                payload: payload_to_wire(payload.to_string().as_bytes()),
+        // 块级归属：采集内容是 IT 资产台账，走 IT 资源固定 ID（以流程发给 IT）。
+        // 单条变更的最小区间：next_id 必须严格大于 id（Delta::new 校验块区间）。
+        Delta::from_value(
+            a11::model::RESOURCE_ID_IT,
+            SystemTimeId::new(now - 1).to_id(IdKind::Delta),
+            SystemTimeId::new(now).to_id(IdKind::Delta),
+            &vec![RawChange {
+                op: ChangeOp::Update, // 设备已握手登记，本块覆盖资产字段
+                payload: payload.to_string().into_bytes(),
             }],
-        }
+        )
+        .expect("采集块载荷编码不应失败")
     }
 }
 

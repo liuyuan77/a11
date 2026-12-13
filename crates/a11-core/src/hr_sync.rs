@@ -17,8 +17,8 @@
 use serde_json::{Map, Value};
 
 use crate::model::{
-    block_id_to_wire, normalize_changes, parse_id, RawChange, WebDelta,
-    WireChange, RESOURCE_ID_HR,
+    normalize_changes, parse_id, Delta, IdKind, RawChange, SystemDelta, SystemTimeId,
+    RESOURCE_ID_HR,
 };
 use crate::model::ChangeOp;
 
@@ -151,30 +151,25 @@ pub fn compress_actions(actions: &[HrAction]) -> Result<Vec<RawChange>, String> 
 
 /// 把压缩后的变更项集合封装成线上增量包。
 ///
-/// `start` / `next_id` 是区间坐标（十进制串，单调）：保留十进制——全量包哨兵
-/// `start == "0"` 被服务端与前端直接识别（§0A），且 `next_id` 作为游标透传。
+/// `start` / `next_id` 是区间坐标（十进制串，单调）：`start == "0"` 为全量包哨兵（§0A）。
+/// 函数把裸时间编成 `Id<Delta>`，再由 `Delta` 自定义 serde 输出 base64 句柄；
+/// 服务端按 `id.time_bits() == 0` 识别全量包，游标仍透传裸时间。
 /// 块级 `resource_id` 固定为人事资源锚点（这些块来自人事库）；
-/// 行资源 id 由写端内嵌在 `changes[].payload` 的 `__rid`，wire 不单列字段。
-pub fn to_wire_changes(changes: Vec<RawChange>, start: &str, next_id: &str) -> WebDelta {
-    WebDelta {
-        resource_id: block_id_to_wire(RESOURCE_ID_HR.as_i64()),
-        id: start.to_string(),
-        next_id: next_id.to_string(),
-        changes: changes
-            .into_iter()
-            .map(|c| WireChange {
-                op: c.op.as_u8(),
-                payload: base64::Engine::encode(
-                    &base64::engine::general_purpose::STANDARD,
-                    &c.payload,
-                ),
-            })
-            .collect(),
-    }
+/// 行资源 id 内嵌在 `RawChange.payload` 的 `__rid`，wire 不单列字段。
+pub fn to_wire_changes(changes: Vec<RawChange>, start: &str, next_id: &str) -> SystemDelta {
+    let start_raw = start.parse::<i64>().unwrap_or(0);
+    let next_raw = next_id.parse::<i64>().unwrap_or(0);
+    Delta::from_value(
+        RESOURCE_ID_HR,
+        SystemTimeId::new(start_raw).to_id(IdKind::Delta),
+        SystemTimeId::new(next_raw).to_id(IdKind::Delta),
+        &changes,
+    )
+    .expect("RawChange 集合编码为增量载荷不应失败")
 }
 
 /// 一步到位：动作列表 → 压缩 → 线上增量包。
-pub fn actions_to_changes(actions: &[HrAction], start: &str, next_id: &str) -> Result<WebDelta, String> {
+pub fn actions_to_changes(actions: &[HrAction], start: &str, next_id: &str) -> Result<SystemDelta, String> {
     let changes = compress_actions(actions)?;
     Ok(to_wire_changes(changes, start, next_id))
 }
@@ -311,16 +306,13 @@ mod tests {
             ("user_id", json!(parse_id(&r).unwrap().as_i64())),
         ]))];
         let block = actions_to_changes(&actions, "0", "999").unwrap();
-        assert_eq!(block.resource_id, block_id_to_wire(RESOURCE_ID_HR.as_i64()));
-        assert_eq!(block.id, "0");
-        assert_eq!(block.next_id, "999");
-        assert_eq!(block.changes.len(), 1);
-        assert_eq!(block.changes[0].op, ChangeOp::Update.as_u8());
-        let dec = base64::Engine::decode(
-            &base64::engine::general_purpose::STANDARD,
-            &block.changes[0].payload,
-        ).unwrap();
-        let v: Value = serde_json::from_slice(&dec).unwrap();
+        assert_eq!(block.resource_id, RESOURCE_ID_HR);
+        assert_eq!(block.id.time_bits(), 0);
+        assert_eq!(block.next_id.time_bits(), 999);
+        let items: Vec<RawChange> = block.into_value().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].op, ChangeOp::Update);
+        let v: Value = serde_json::from_slice(&items[0].payload).unwrap();
         assert_eq!(v["user_id"], parse_id(&r).unwrap().as_i64());
     }
 

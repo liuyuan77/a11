@@ -30,13 +30,13 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use rusqlite::params;
 
-use a11::model::{IdKind, ServerMsg, WebDelta};
+use a11::model::{block_id_to_wire, IdKind, RawChange, ServerMsg, SystemDelta};
 use a11::terminal::STATE_ABNORMAL;
 use a11::util::{guid_text_to_blob, to_raw, to_wire};
 
 use crate::state::{AppState, Session};
 
-/// 当前链表（服务器中转库 res schema）。每块一行，整条 WebDelta JSON 存储。
+/// 当前链表（服务器中转库 res schema）。每块一行，整条 SystemDelta JSON 存储。
 const CHAIN_TABLE: &str = "hr_chain";
 /// 历史表：全量包（start=0）到达时，当前链整表搬入此处，历史不丢。
 const HISTORY_TABLE: &str = "hr_chain_history";
@@ -217,15 +217,16 @@ pub(crate) fn push_hr_block(
     state: &AppState,
     session: &Arc<Session>,
     device_id: &str,
-    block: &WebDelta,
+    block: &SystemDelta,
 ) -> Result<Vec<ServerMsg>> {
     let uploader = check_write_auth(state, session, device_id, crate::api_resource::SCOPE_HR)?;
     ensure_tables(state)?;
 
-    let is_full = block.id == "0";
+    let is_full = block.id.time_bits() == 0;
+    // Delta 自定义 serde 直接产出 Web 增量包 JSON（与 WebDelta 同形），不再中转。
     let payload = serde_json::to_string(block)?;
     let now = a11::util::datetime_i64();
-    let count = block.changes.len();
+    let count: usize = block.into_value::<Vec<RawChange>>()?.len();
 
     let mut db = state.db.lock().unwrap();
     let tx = db.transaction()?;
@@ -247,7 +248,11 @@ pub(crate) fn push_hr_block(
             "INSERT INTO res.{CHAIN_TABLE} (start,next_id,block,device_id,uploader,created_at) \
              VALUES (?1,?2,?3,?4,?5,?6)"
         ),
-        params![block.id, block.next_id, payload, device_id, uploader, now],
+        params![
+            block_id_to_wire(block.id.time_bits()),
+            block_id_to_wire(block.next_id.time_bits()),
+            payload, device_id, uploader, now
+        ],
     )?;
     tx.commit()?;
     drop(db);
@@ -257,13 +262,15 @@ pub(crate) fn push_hr_block(
         &uploader,
         &format!(
             "start={} next_id={} count={} device={} full={}",
-            block.id, block.next_id, count, device_id, is_full
+            block_id_to_wire(block.id.time_bits()),
+            block_id_to_wire(block.next_id.time_bits()),
+            count, device_id, is_full
         ),
     );
 
     Ok(vec![ServerMsg::HrBlockPushed {
-        start: block.id.clone(),
-        next_id: block.next_id.clone(),
+        start: block_id_to_wire(block.id.time_bits()),
+        next_id: block_id_to_wire(block.next_id.time_bits()),
         count,
         archived: is_full,
     }])
@@ -308,7 +315,7 @@ pub(crate) fn pull_hr_blocks(
     let blocks = rows
         .into_iter()
         .take(limit.clamp(1, 200))
-        .filter_map(|(_, json)| serde_json::from_str::<WebDelta>(&json).ok())
+        .filter_map(|(_, json)| serde_json::from_str::<SystemDelta>(&json).ok())
         .collect();
     Ok(vec![ServerMsg::HrBlocks { blocks, has_more, cursor }])
 }
@@ -316,26 +323,24 @@ pub(crate) fn pull_hr_blocks(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use a11::model::WireChange;
+    use a11::model::{ChangeOp, Delta, ResourceId, SystemTimeId};
 
-    fn sample_block(id: &str) -> WebDelta {
-        WebDelta {
-            resource_id: a11::model::block_id_to_wire(1),
-            id: id.to_string(),
-            next_id: "999".to_string(),
-            changes: vec![WireChange {
-                op: 2,
-                payload: "e30=".to_string(),
-            }],
-        }
+    fn sample_block(id: &str) -> SystemDelta {
+        let raw = id.parse::<i64>().unwrap_or(0);
+        Delta::from_value(
+            ResourceId::new(a11::model::Id::from_raw(1)),
+            SystemTimeId::new(raw).to_id(IdKind::Delta),
+            SystemTimeId::new(999).to_id(IdKind::Delta),
+            &vec![RawChange::new(ChangeOp::Update, 1, b"{}".to_vec())],
+        )
+        .unwrap()
     }
 
     #[test]
     fn is_full_detection() {
-        assert_eq!("0", "0");
         let full = sample_block("0");
         let incr = sample_block("100");
-        assert!(full.id == "0");
-        assert!(incr.id != "0");
+        assert_eq!(full.id.time_bits(), 0);
+        assert_ne!(incr.id.time_bits(), 0);
     }
 }

@@ -45,7 +45,7 @@ pub fn parse_id(s: &str) -> Option<DefaultId> {
 
 /// 块协议 id（i64）→ 线上 base64 字符串。
 ///
-/// 用于 `WebDelta.id/next_id`：这些是内部句柄，
+/// 用于 `WebDelta.id/next_id`（即 `Delta` 线上形状）：这些是内部句柄，
 /// 前端当不透明串回传、不做数值解读。工号等身份标识不走这里。
 pub fn block_id_to_wire(raw: i64) -> String {
     b64().encode(raw.to_le_bytes())

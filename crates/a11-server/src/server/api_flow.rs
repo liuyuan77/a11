@@ -27,7 +27,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use rusqlite::params;
 
-use a11::model::{block_id_from_wire, FlowView, ServerMsg, WebDelta};
+use a11::model::{block_id_from_wire, block_id_to_wire, FlowView, RawChange, ServerMsg, SystemDelta};
 use a11::util::{to_raw, to_wire};
 
 use crate::flow_engine::{self, FlowSpec};
@@ -41,7 +41,7 @@ struct ConfirmPayload {
     device_id: String,
     /// 基线游标（块的起点 id），供拥有者设备做三方合并的 merge-base。
     base: String,
-    block: WebDelta,
+    block: SystemDelta,
     /// 提交人（登录 uid，raw；0 = 1 号匿名资产工具）
     #[serde(default)]
     submitter: i64,
@@ -210,14 +210,15 @@ pub(crate) fn submit_flow(
     state: &AppState,
     session: &Arc<Session>,
     device_id: &str,
-    block: &WebDelta,
+    block: &SystemDelta,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
     let me_raw = to_raw(&me)?;
     if device_id.trim().is_empty() {
         return Err(anyhow!("设备未认可：缺少 device_id"));
     }
-    if block.changes.is_empty() {
+    let count: usize = block.into_value::<Vec<RawChange>>()?.len();
+    if count == 0 {
         return Err(anyhow!("流程不能为空（无采集变更）"));
     }
     let guid = device_id.trim();
@@ -231,7 +232,7 @@ pub(crate) fn submit_flow(
 
     let payload = serde_json::to_string(&ConfirmPayload {
         device_id: guid.to_string(),
-        base: block.id.clone(),
+        base: block_id_to_wire(block.id.time_bits()),
         block: block.clone(),
         submitter: me_raw,
         owner_candidate,
@@ -254,7 +255,7 @@ pub(crate) fn submit_flow(
             db.execute(
                 "INSERT INTO main.flow_steps (flow_id,seq,from_holder,to_holder,action,note,at) \
                  VALUES (?1,?2,?3,?3,'resubmit',?4,?5)",
-                params![fid, seq, me_raw, format!("重新采集提交（changes={}）", block.changes.len()),
+                params![fid, seq, me_raw, format!("重新采集提交（changes={count}）"),
                         a11::util::datetime_i64()],
             )?;
         }
@@ -287,12 +288,10 @@ pub(crate) fn submit_flow(
             action: "submit".to_string(),
             note: if superseded > 0 {
                 format!(
-                    "资产采集提交，待 IT 确认（changes={}，作废旧单 {} 条）",
-                    block.changes.len(),
-                    superseded
+                    "资产采集提交，待 IT 确认（changes={count}，作废旧单 {superseded} 条）"
                 )
             } else {
-                format!("资产采集提交，待 IT 确认（changes={}）", block.changes.len())
+                format!("资产采集提交，待 IT 确认（changes={count}）")
             },
         },
     )?;
@@ -308,10 +307,8 @@ pub(crate) fn submit_flow(
         "flow_submitted",
         &me,
         &format!(
-            "flow={} device={} changes={}",
+            "flow={} device={guid} changes={count}",
             to_wire(flow_id),
-            guid,
-            block.changes.len()
         ),
     );
     Ok(vec![ServerMsg::FlowSubmitted {
@@ -431,7 +428,7 @@ pub(crate) fn resolve_flow(
     session: &Arc<Session>,
     flow_id: &str,
     device_id: &str,
-    block: &WebDelta,
+    block: &SystemDelta,
     owner_wire: &str,
 ) -> Result<Vec<ServerMsg>> {
     let uploader = session.current_uid()?;
@@ -563,7 +560,11 @@ pub(crate) fn resolve_flow(
         tx.execute(
             "INSERT INTO res.it_chain (start,next_id,block,device_id,uploader,created_at) \
              VALUES (?1,?2,?3,?4,?5,?6)",
-            params![block.id, block.next_id, block_json, device_id, uploader, now],
+            params![
+                block_id_to_wire(block.id.time_bits()),
+                block_id_to_wire(block.next_id.time_bits()),
+                block_json, device_id, uploader, now
+            ],
         )?;
         // ④ 关单，棒回发起人。
         let seq: i64 = tx.query_row(
@@ -640,24 +641,21 @@ fn append_audit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use a11::model::{payload_to_wire, SystemTimeId, ClientMsg, WireChange};
-    use a11::model::ChangeOp;
+    use a11::model::{ChangeOp, ClientMsg, Delta, IdKind, RawChange, SystemTimeId};
     use std::time::Duration;
 
-    fn sample_block() -> WebDelta {
-        WebDelta {
-            resource_id: a11::model::block_id_to_wire(1),
-            id: "100".to_string(),
-            next_id: "101".to_string(),
-            changes: vec![WireChange {
-                op: ChangeOp::Update.as_u8(),
-                payload: "e30=".to_string(),
-            }],
-        }
+    fn sample_block() -> SystemDelta {
+        Delta::from_value(
+            a11::model::ResourceId::new(a11::model::Id::from_raw(1)),
+            SystemTimeId::new(100).to_id(IdKind::Delta),
+            SystemTimeId::new(101).to_id(IdKind::Delta),
+            &vec![RawChange::new(ChangeOp::Update, 1, b"{}".to_vec())],
+        )
+        .unwrap()
     }
 
     /// 一台设备的采集块（resource = 设备 id，payload 含终端资产列）。
-    fn device_block(tid: i64, now: i64) -> WebDelta {
+    fn device_block(tid: i64, now: i64) -> SystemDelta {
         let payload = serde_json::json!({
             "__rid": tid,
             "terminal_id": tid,
@@ -669,15 +667,16 @@ mod tests {
             "os_version": "Windows 11",
             "os_install_time": now,
         });
-        WebDelta {
-            resource_id: a11::model::block_id_to_wire(2),
-            id: (now - 1).to_string(),
-            next_id: now.to_string(),
-            changes: vec![WireChange {
-                op: ChangeOp::Update.as_u8(),
-                payload: payload_to_wire(payload.to_string().as_bytes()),
+        Delta::from_value(
+            a11::model::RESOURCE_ID_IT,
+            SystemTimeId::new(now - 1).to_id(IdKind::Delta),
+            SystemTimeId::new(now).to_id(IdKind::Delta),
+            &vec![RawChange {
+                op: ChangeOp::Update,
+                payload: payload.to_string().into_bytes(),
             }],
-        }
+        )
+        .unwrap()
     }
 
     fn slim_state(tag: &str) -> (AppState, std::path::PathBuf) {
@@ -912,8 +911,9 @@ mod tests {
         let p = ConfirmPayload::parse(&raw).unwrap();
         assert_eq!(p.device_id, "guid-1");
         assert_eq!(p.base, "100");
-        assert_eq!(p.block.id, "100");
-        assert_eq!(p.block.changes.len(), 1);
+        assert_eq!(p.block.id.time_bits(), 100);
+        let changes: Vec<RawChange> = p.block.into_value().unwrap();
+        assert_eq!(changes.len(), 1);
         assert_eq!(p.submitter, 42);
         assert_eq!(p.owner_candidate, 42);
     }
