@@ -105,7 +105,7 @@ pub(crate) fn dispatch_content(
     let hist = format!("{scope}_chain_history");
     let is_full = block.id.time_bits() == 0;
     let count = changes.len();
-    // Delta 自定义 serde 直接产出 Web 增量包 JSON（与 WebDelta 同形），不再中转。
+    // Delta 自定义 serde 直接产出 Web 增量包 JSON，不再中转。
     let payload = serde_json::to_string(block)?;
     let now = a11::util::datetime_i64();
     let uploader = to_wire(me);

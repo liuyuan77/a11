@@ -9,23 +9,22 @@
    ============================================================ */
 
 /** base64 → UTF-8 文本（块 payload 的口径） */
-function decodePayload(b64) {
+/** 采集块 payload 是 Vec<RawChange> 的 JSON 文本（字节为数字数组），取首条资产行 */
+function firstAssetRow(block) {
   try {
-    const bin = atob(b64 || '');
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return new TextDecoder('utf-8').decode(bytes);
+    const changes = JSON.parse((block && block.payload) || '') || [];
+    if (!changes.length) return {};
+    const bytes = new Uint8Array(changes[0].payload || []);
+    return JSON.parse(new TextDecoder('utf-8').decode(bytes)) || {};
   } catch (e) {
-    return '';
+    return {};
   }
 }
 
 /** 采集块的资产摘要（人看的几列） */
 function flowSummary(flow) {
-  const changes = (flow.block && flow.block.changes) || [];
-  if (!changes.length) return '(无采集字段)';
-  let f = {};
-  try { f = JSON.parse(decodePayload(changes[0].payload)) || {}; } catch (e) {}
+  const f = firstAssetRow(flow.block);
+  if (!Object.keys(f).length) return '(无采集字段)';
   const kind = f.terminal_kind ? '（' + (f.terminal_kind === 8 || f.terminal_kind === 9 ? '笔记本' : '台式机') + '）' : '';
   const parts = [
     f.brand_model || '未知机型',

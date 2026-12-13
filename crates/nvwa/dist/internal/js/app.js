@@ -129,11 +129,10 @@ function handleEvent(e) {
     }
     case 'blocks': {
       for (const b of e.blocks) {
-        for (const ch of b.changes) {
-          // op：1 增 / 2 改 / 3 删 / 4 修改标记；消息场景只有增（1），删与标记暂不出现
-          if (ch.op !== undefined && ch.op !== 1) continue;
-          let m;
-          try { m = decodePayload(ch.payload); } catch (_) { continue; }
+        // payload 是消息 JSON 数组文本：发方直塞 Vec<Message>，收方直接解
+        let msgs = [];
+        try { msgs = JSON.parse(b.payload) || []; } catch (_) { continue; }
+        for (const m of msgs) {
           const key = m.conv_id;
           const cur = S.msgs[key] || (S.msgs[key] = []);
           const i = cur.findIndex(x => x.id === m.id);

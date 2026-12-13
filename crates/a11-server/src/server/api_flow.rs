@@ -923,7 +923,7 @@ mod tests {
         // 旧版 asset 发的载荷没有新增字段：默认 0，不能因此解析失败。
         let raw = serde_json::json!({
             "device_id": "g", "base": "1",
-            "block": {"resource_id": "1", "id": "1", "next_id": "2", "changes": []}
+            "block": {"resource_id": "1", "id": "1", "next_id": "2", "payload": "[]"}
         })
         .to_string();
         let p = ConfirmPayload::parse(&raw).unwrap();

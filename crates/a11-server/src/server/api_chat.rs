@@ -23,8 +23,8 @@ use anyhow::{anyhow, Result};
 use rusqlite::{params, OptionalExtension};
 
 use a11::model::{
-    normalize_changes, Delta, Id, IdKind, Message, RawChange, ResourceId,
-    ServerConversation as Conversation, ServerMsg, SystemTimeId, SystemDelta,
+    Delta, Id, IdKind, Message, ResourceId, ServerConversation as Conversation, ServerMsg,
+    SystemTimeId, SystemDelta,
 };
 
 use crate::flow_engine::{
@@ -600,18 +600,10 @@ pub(crate) fn pull_blocks(
 
         let start = SystemTimeId::new(since_raw).to_id(IdKind::Delta);
         let end = SystemTimeId::new(to_raw(&page.last().unwrap().id)?).to_id(IdKind::Delta);
-        let changes = normalize_changes(
-            page.iter()
-                .map(|m| {
-                    let raw = to_raw(&m.id)?;
-                    let payload = serde_json::to_vec(m)?;
-                    Ok(RawChange::alive(raw, payload))
-                })
-                .collect::<Result<Vec<_>>>()?,
-        );
-        // 块级归属 = 会话资源（一群一资源）；下层 change 仍指向具体消息实体。
+        // payload 直接是消息 JSON 数组（不套 RawChange、不展开 changes）。
+        // 发方与收方按此约定：收方 JSON.parse(payload) 即得 Vec<Message>。
         let owner = ResourceId::new(Id::from_raw(conv_res));
-        let cs = Delta::from_value(owner, start, end, &changes)
+        let cs = Delta::from_value(owner, start, end, page)
             .map_err(|e| anyhow!("聊天载荷编码失败：{e}"))?;
         blocks.push(cs);
     }

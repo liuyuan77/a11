@@ -206,13 +206,6 @@ const S = {
   unread: {}
 };
 
-/** base64(payload) -> Message 对象（payload 为 UTF-8 JSON 字节） */
-function decodePayload(b64) {
-  const bin = atob(b64);
-  const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
-  return JSON.parse(new TextDecoder().decode(bytes));
-}
-
 const $ = id => document.getElementById(id);
 
 /** HTML 转义，渲染用户内容时必须使用 */

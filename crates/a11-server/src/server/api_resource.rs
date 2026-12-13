@@ -651,7 +651,7 @@ pub(crate) fn push_it_block(
     ensure_tables(state)?;
 
     let is_full = block.id.time_bits() == 0;
-    // Delta 自定义 serde 直接产出 Web 增量包 JSON（与 WebDelta 同形），不再中转。
+    // Delta 自定义 serde 直接产出 Web 增量包 JSON，不再中转。
     let payload = serde_json::to_string(block)?;
     let now = a11::util::datetime_i64();
     let chain = chain_table(SCOPE_IT);

@@ -20,8 +20,7 @@
 //! # 文件结构
 //!
 //! - `raw_change`：`RawChange`（变更原子）+ `normalize_changes` 集合工具
-//! - `delta`：顶层增量包 [`Delta`]（区间 + 归属 + 不透明字节载荷）
-//! - `web_delta`：Web 版增量包 [`WebDelta`]（领域 Delta ↔ Web JSON 的形状与转换；Delta 的自定义 serde 委托它完成）
+//! - `delta`：顶层增量包 [`Delta`]（区间 + 归属 + 不透明字节载荷）+ 私有 `DeltaWire`（线上 JSON 形状）
 //!
 //! 载荷编解码直接用 serde：`Delta::from_value` / `into_value` 泛型约束是
 //! `Serialize` / `DeserializeOwned`，**serde 的 trait 就是接口**，不自造编解码 trait。
@@ -30,8 +29,6 @@
 
 mod delta;
 mod raw_change;
-mod web_delta;
 
 pub use delta::{Delta, SystemDelta};
 pub use raw_change::{normalize_changes, RawChange, ROW_ID_KEY};
-pub use web_delta::WebDelta;

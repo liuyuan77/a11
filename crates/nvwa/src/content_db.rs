@@ -141,14 +141,22 @@ fn project_block(
     block: &Value,
     now: i64,
 ) -> Result<(), String> {
-    let Some(changes) = block.get("changes").and_then(|c| c.as_array()) else {
+    // payload 是不透明文本：发方塞 Vec<RawChange> 的 JSON，字节为数字数组；
+    // 本层按该约定解出每条资产行。web 增量包本身不展开 changes。
+    let Some(raw) = block.get("payload").and_then(|p| p.as_str()) else {
         return Ok(());
     };
+    let changes: Vec<Value> = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(_) => return Ok(()),
+    };
     for ch in changes {
-        let Some(payload) = ch.get("payload").and_then(|p| p.as_str()) else {
-            continue;
-        };
-        let Some(doc) = decode_payload(payload) else { continue };
+        let bytes: Vec<u8> = ch
+            .get("payload")
+            .and_then(|p| p.as_array())
+            .map(|a| a.iter().filter_map(|v| v.as_u64().map(|n| n as u8)).collect())
+            .unwrap_or_default();
+        let Some(doc) = decode_payload(&bytes) else { continue };
         let kind = doc.get("kind").and_then(|k| k.as_str()).unwrap_or("");
         match (scope, kind) {
             ("hr", "user") => {
@@ -207,12 +215,8 @@ fn project_block(
     Ok(())
 }
 
-fn decode_payload(b64: &str) -> Option<Value> {
-    use base64::Engine;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(b64)
-        .ok()?;
-    serde_json::from_slice(&bytes).ok()
+fn decode_payload(bytes: &[u8]) -> Option<Value> {
+    serde_json::from_slice(bytes).ok()
 }
 
 fn json_text(v: &Value, key: &str) -> String {
@@ -287,7 +291,6 @@ pub fn stats() -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use a11::model::payload_to_wire;
 
     fn mem() -> Connection {
         let c = Connection::open_in_memory().unwrap();
@@ -296,14 +299,16 @@ mod tests {
     }
 
     fn block(id: i64, payload: Value) -> Value {
+        // payload 是 Vec<RawChange> 的 JSON 文本，字节为数字数组（web 增量包原样透传）
+        let raw = serde_json::json!([{
+            "op": 2,
+            "payload": payload.to_string().as_bytes().to_vec()
+        }]);
         serde_json::json!({
+            "resource_id": "AAAAAAAAAAA=",
             "id": id.to_string(),
-            "end": (id + 1).to_string(),
-            "changes": [{
-                "op": 2,
-                "resource": "AAAAAAAAAAA=",
-                "payload": payload_to_wire(payload.to_string().as_bytes())
-            }]
+            "next_id": (id + 1).to_string(),
+            "payload": raw.to_string()
         })
     }
 

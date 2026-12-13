@@ -47,16 +47,16 @@ pub fn parse_id(s: &str) -> Option<DefaultId> {
 
 /// 块协议 id（i64）→ 线上 base64 字符串。
 ///
-/// 用于 `WebDelta.id/next_id`（即 `Delta` 线上形状）：这些是内部句柄，
+/// 用于 `Delta` 线上形状的 `id/next_id`：这些是内部句柄，
 /// 前端当不透明串回传、不做数值解读。工号等身份标识不走这里。
 pub fn block_id_to_wire(raw: i64) -> String {
     wire_encode(raw)
 }
 
-/// payload 裸字节 → 线上 base64 串（与块 id 同一编码口径，标准字母表带 padding）。
+/// 裸字节 → 线上 base64 串（标准字母表带 padding）。
 ///
-/// 客户端（asset 直传、hr_sync）出站时用它编码 `WireChange.payload`；
-/// 服务端 `into_domain` / 各资源 codec 用对应解码还原。
+/// 供女娲等二进制通道出站编码使用。web 增量包的 `payload` 不走这里——
+/// 那条线传 UTF-8 文本、原样透传，见 `sync::Delta`。
 pub fn payload_to_wire(bytes: &[u8]) -> String {
     b64().encode(bytes)
 }
@@ -100,21 +100,6 @@ pub struct ServerConversation {
     pub name: String,
     pub members: Vec<String>,
     pub created_at: String,
-}
-
-// ============================================================
-// 增量同步的线上视图
-// ============================================================
-
-/// 线上变更项：领域 `sync::RawChange` 的传输视图。
-///
-/// - `op`：操作类型数字（1 增 / 2 改 / 3 删 / 4 修改标记），见 `model::ChangeOp`。
-/// - `payload`：base64 编码的原始字节，内容由资源类型决定（消息场景为序列化的 Message JSON）；
-///   行资源 id 已内嵌在 payload 的 `__rid`，不单列传输字段。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireChange {
-    pub op: u8,
-    pub payload: String,
 }
 
 #[cfg(test)]
