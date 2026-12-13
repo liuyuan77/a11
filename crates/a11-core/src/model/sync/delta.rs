@@ -1,19 +1,19 @@
 //! 增量包（Delta）
 //!
-//! 同步的最小原子单元：某资源在 `[id, next_id)` 内的净变化——去掉中间过程后的结果
-//! （画了又删只剩删，删了又画只剩画）。
+//! 同步的最小原子单元：资源在 `[id, next_id)` 的净变化（中间过程已归并：画了又删只剩删，删了又画只剩画）。
 //!
-//! `Delta` 是纯载体：`payload` 为不透明字节 `Vec<u8>`，本结构不解释、不解析。
-//! 需要结构化视图时走 [`Delta::from_value`] / [`Delta::into_value`]，
-//! 载荷类型 `T` 的 serde 即编解码接口（`Delta` 自身不派生 serde）。
+//! `Delta` 是纯载体：`payload` 为不透明字节，不解释内容。结构化视图走
+//! [`Delta::from_value`] / [`Delta::into_value`]，编解码由载荷类型 `T` 的 serde 负责
+//! （`Delta` 自身不派生 serde）。
 //!
 //! # 端点 id
 //!
-//! `id` / `next_id` 是完整 [`Id`]，`kind` 固定为 [`IdKind::Delta`]（块链游标专用，
-//! 不指实体），裸时间游标从 `time_bits()` 取。构造走 [`TimeId::to_id`]，
-//! 即 `TimeId::new(time).to_id(IdKind::Delta)`。线上仍传裸时间，编解码在转换层。
+//! `id` / `next_id` 是完整 [`Id`]，`kind` 固定为 [`IdKind::Delta`]（游标，不指实体），
+//! 裸时间从 `time_bits()` 取。构造走 [`TimeId::to_id`]
+//! （`TimeId::new(time).to_id(IdKind::Delta)`）；线上仍传裸时间，转换在编解码层完成。
 //!
 //! # 不变量
+//!
 //! - `next_id > id`（按裸时间比较，区间非空）
 
 use serde::de::DeserializeOwned;
@@ -26,34 +26,34 @@ use crate::resource::ResourceId;
 // Delta
 // ============================================================
 
-/// 增量包：某份资源在 `[id, next_id)` 的净变化载体。
+/// 增量包：资源在 `[id, next_id)` 的净变化载体。
 ///
 /// `OFFSET_MS` 与时区 `Id` 保持一致；`resource_id` 复用 [`ResourceId`]
 /// 承载块级归属（行级资源 id 已内嵌在各 `RawChange.payload` 的 `__rid`）。
 /// 三个 id 字段都是完整 [`Id`]，端点裸时间从 `time_bits()` 取。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delta<const OFFSET_MS: i64> {
-    /// 上层归属：这份汇总是谁的货（目标资源 ID，必填）。
+    /// 上层归属：目标资源 ID（必填）
     pub resource_id: ResourceId,
     /// 区间起点（闭），`kind = Delta`
     pub id: Id<OFFSET_MS>,
-    /// 区间终点（开）= 下一汇总起点，`kind = Delta`
+    /// 区间终点（开），也是下一汇总起点，`kind = Delta`
     pub next_id: Id<OFFSET_MS>,
-    /// 不透明载荷：Delta 不解释这些字节，内容格式由使用方定义。
+    /// 不透明载荷；格式由使用方定义
     pub payload: Vec<u8>,
 }
 
 /// 默认时区下的增量包（块链、流程全量变更）。
 ///
-/// 时区真源在 [`crate::DEFAULT_TZ_OFFSET_MS`]（= `const_time::DEFAULT_OFFSET_MS`，当前 UTC+8）。
-/// 定义与载体内聚在此处；业务统一用此名，不再另设 `Default*` 英文别名。
+/// 时区真源：[`crate::DEFAULT_TZ_OFFSET_MS`]（即 `const_time::DEFAULT_OFFSET_MS`，当前 UTC+8）。
+/// 业务统一用此名，不另设 `Default*` 别名。
 pub type SystemDelta = Delta<{ crate::DEFAULT_TZ_OFFSET_MS }>;
 
 impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
-    /// 新建增量包（字节载荷原样存放）
+    /// 新建增量包，字节载荷原样存放。
     ///
     /// # Panics
-    /// `next_id <= id` 时 panic（区间必须非空）
+    /// `next_id <= id`（区间为空）时 panic。
     pub fn new(
         resource_id: ResourceId,
         id: Id<OFFSET_MS>,
@@ -64,10 +64,10 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
         Self { resource_id, id, next_id, payload }
     }
 
-    /// 由不透明字节切片构造（字节层入口，切片拷贝进载荷）
+    /// 由字节切片构造，切片拷贝进载荷。
     ///
     /// # Panics
-    /// `next_id <= id` 时 panic（区间必须非空）
+    /// 同 [`Self::new`]。
     pub fn from_bytes(
         resource_id: ResourceId,
         id: Id<OFFSET_MS>,
@@ -77,12 +77,12 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
         Self::new(resource_id, id, next_id, bytes.to_vec())
     }
 
-    /// 取不透明载荷字节（借用，不拷贝）
+    /// 借用载荷字节，不拷贝。
     pub fn as_bytes(&self) -> &[u8] {
         &self.payload
     }
 
-    /// 由任意可序列化值构造（serde_json 编成不透明字节）
+    /// 由可序列化值构造（serde_json 编成不透明字节）。
     pub fn from_value<T: Serialize + ?Sized>(
         resource_id: ResourceId,
         id: Id<OFFSET_MS>,
@@ -92,7 +92,7 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
         Ok(Self::new(resource_id, id, next_id, serde_json::to_vec(value)?))
     }
 
-    /// 把不透明字节反序列化成调用方指定的类型 `T`
+    /// 按调用方指定的 `T` 反序列化载荷。
     pub fn into_value<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
         serde_json::from_slice(self.as_bytes())
     }
@@ -111,7 +111,7 @@ mod tests {
     use crate::system::SYSTEM_TZ_OFFSET_MS;
 
     const U: i64 = SYSTEM_TZ_OFFSET_MS;
-    const OWNER: i64 = 1000; // 汇总级归属资源
+    const OWNER: i64 = 1000; // 归属资源 id
 
     fn tid(v: i64) -> Id<U> {
         TimeId::<U>::new(v).to_id(IdKind::Delta)
@@ -125,7 +125,7 @@ mod tests {
         Delta::new(rid(OWNER), tid(id), tid(next_id), Vec::new())
     }
 
-    /// 测试用值：证明 Delta 可承载任意 serde 值，不止变更项
+    /// 测试用值：验证 Delta 可承载任意 serde 值
     #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
     struct Point {
         x: i32,
@@ -140,7 +140,7 @@ mod tests {
         assert_eq!(c.resource_id, rid(OWNER));
         assert_eq!(c.id.time_bits(), 10);
         assert_eq!(c.next_id.time_bits(), 20);
-        assert_eq!(c.payload, vec![1, 2, 3]); // 字节原样存放
+        assert_eq!(c.payload, vec![1, 2, 3]);
     }
 
     #[test]
@@ -162,7 +162,7 @@ mod tests {
         let bytes = [1u8, 2, 3, 4];
         let c = Delta::from_bytes(rid(OWNER), tid(10), tid(20), &bytes);
         assert_eq!(c.as_bytes(), &bytes);
-        // 切片被拷贝：改动入参不影响载荷
+        // 入参已拷贝，改动不影响载荷
         let mut src = bytes;
         src[0] = 9;
         assert_eq!(src[0], 9);
@@ -181,20 +181,19 @@ mod tests {
 
     #[test]
     fn test_value_decode_error_surfaces() {
-        // 空字节不是合法 Point 编码，serde_json 错误原样上抛
+        // 空载荷无法解码为 Point，错误原样上抛
         let c = empty_cs(10, 20);
         assert!(c.into_value::<Point>().is_err());
     }
 
     #[test]
     fn test_change_items_as_value() {
-        // Vec<RawChange> 只是可序列化的一种值
         let items: Vec<RawChange> = Vec::new();
         let c = Delta::from_value(rid(OWNER), tid(10), tid(20), &items).unwrap();
         let back: Vec<RawChange> = c.into_value().unwrap();
         assert!(back.is_empty());
 
-        // 多条变更 normalize 后作为值
+        // normalize 后的多条变更作为值
         let op = crate::model::ChangeOp::Insert;
         let many = normalize_changes(vec![
             RawChange::new(op, 200, vec![2]),
