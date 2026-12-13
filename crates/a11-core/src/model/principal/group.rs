@@ -89,10 +89,10 @@ mod tests {
     fn test_serialize_layout() {
         let g = make_group(1000, "技术部");
         let json = serde_json::to_string(&g).unwrap();
-        // id 是 transparent i64，name 是字符串
+        // id 线上为 base64 字符串，name 是字符串
         let expected = format!(
-            r#"{{"id":{},"name":"技术部"}}"#,
-            g.id().as_i64()
+            r#"{{"id":"{}","name":"技术部"}}"#,
+            crate::id::wire_encode(g.id().as_i64())
         );
         assert_eq!(json, expected);
     }

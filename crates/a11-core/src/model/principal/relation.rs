@@ -179,10 +179,11 @@ mod tests {
     fn test_serialize_layout() {
         let r = Relation::<U>::new(user(1000), group(2000));
         let json = serde_json::to_string(&r).unwrap();
+        // id / parent 线上均为 base64 字符串
         let expected = format!(
-            r#"{{"id":{},"parent":{}}}"#,
-            r.id.as_i64(),
-            r.parent.as_i64()
+            r#"{{"id":"{}","parent":"{}"}}"#,
+            crate::id::wire_encode(r.id.as_i64()),
+            crate::id::wire_encode(r.parent.as_i64())
         );
         assert_eq!(json, expected);
     }

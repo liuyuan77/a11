@@ -12,11 +12,45 @@
 //! `Id<OFFSET_MS>` 与 `TimeId<OFFSET_MS>` 时区一致。
 //!
 //! `Id` 本身是纯 i64 包装，时区只在 `time()` 返回的 `TimeId` 类型上体现。
-//! 序列化透明为 i64，不同时区的 `Id` 在二进制层面一致，反序列化时用具体类型区分。
+//! 线上序列化统一为 base64（8 字节小端）字符串，Web 世界不暴露裸 i64，
+//! 绕开 JS `Number` 的 2^53 精度问题；不同时区的 `Id` 二进制层面一致，
+//! 反序列化时用具体类型区分。
+//!
+//! # 反序列化现场切换
+//!
+//! [`Deserialize`] 同时接受两种字符串口径：base64（Web 默认）与纯十进制
+//! （工号 / 身份标识录入），另兼容历史上以 JSON 数字直出的裸 i64。
 
-use serde::{Deserialize, Serialize};
+use base64::Engine;
+use serde::de::{self, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::fmt;
 
 use super::{IdKind, TimeId};
+
+// ============================================================
+// 线上 id 编解码（i64 <-> base64，全站唯一口径）
+// ============================================================
+
+/// 线上 id 使用的 base64 引擎（标准字母表，带 padding）。
+pub fn wire_engine() -> base64::engine::general_purpose::GeneralPurpose {
+    base64::engine::general_purpose::STANDARD
+}
+
+/// i64 → 线上 base64 串（8 字节小端）。所有 `Id` 序列化共用的唯一口径。
+pub fn wire_encode(raw: i64) -> String {
+    wire_engine().encode(raw.to_le_bytes())
+}
+
+/// 线上串 → i64：纯十进制串按十进制解（工号现场切换 / 历史库哨兵 `"0"`），
+/// 其余按 base64（8 字节小端）解。两者都失败返回 None。
+pub fn wire_decode(s: &str) -> Option<i64> {
+    if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) {
+        return s.parse::<i64>().ok();
+    }
+    let arr: [u8; 8] = wire_engine().decode(s).ok()?.try_into().ok()?;
+    Some(i64::from_le_bytes(arr))
+}
 
 // ============================================================
 // 常量
@@ -57,10 +91,49 @@ pub const fn is_department_root(raw: i64) -> bool {
 // ============================================================
 
 /// 完整 ID（纯 i64 包装，带时区泛型）
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
+///
+/// 线上形状为 base64 字符串（8 字节小端）；反序列化兼容十进制串与裸数字。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Id<const OFFSET_MS: i64> {
     raw: i64,
+}
+
+/// 线上序列化：i64 → base64 字符串，Web 世界不暴露裸 i64。
+impl<const OFFSET_MS: i64> Serialize for Id<OFFSET_MS> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&wire_encode(self.raw))
+    }
+}
+
+/// 线上反序列化：base64 串 / 十进制串现场切换，另兼容历史裸 i64 数字。
+impl<'de, const OFFSET_MS: i64> Deserialize<'de> for Id<OFFSET_MS> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // visitor 只负责把三种输入归一成裸 i64，时区泛型在外层由具体 Id 类型承载。
+        struct RawIdVisitor;
+
+        impl<'de> Visitor<'de> for RawIdVisitor {
+            type Value = i64;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("base64 字符串、十进制字符串或 i64 数字形式的 Id")
+            }
+
+            fn visit_str<E: de::Error>(self, s: &str) -> Result<i64, E> {
+                wire_decode(s).ok_or_else(|| E::custom(format!("非法 Id 字符串: {s}")))
+            }
+
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<i64, E> {
+                Ok(v)
+            }
+
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<i64, E> {
+                i64::try_from(v).map_err(|_| E::custom("Id 超出 i64 范围"))
+            }
+        }
+
+        let raw = deserializer.deserialize_any(RawIdVisitor)?;
+        Ok(Id::from_raw(raw))
+    }
 }
 
 /// 北京时间 ID
@@ -268,15 +341,58 @@ mod tests {
         assert_eq!(a, b);
     }
 
+    // ---------- 线上 serde：base64 出、三口径入 ----------
+
     #[test]
-    fn test_serialize_transparent() {
+    fn test_serialize_is_base64() {
         let raw = ((IdKind::User as i64) << 48) | 1000;
         let id = TestId::from_raw(raw);
         let json = serde_json::to_string(&id).unwrap();
-        assert_eq!(json, raw.to_string());
+        // 线上形状 = base64 字符串（带引号），不再是裸 i64
+        assert_eq!(json, format!("\"{}\"", wire_encode(raw)));
+        assert_ne!(json, raw.to_string());
+    }
 
+    #[test]
+    fn test_deserialize_three_forms() {
+        let raw = ((IdKind::User as i64) << 48) | 1000;
+        let id = TestId::from_raw(raw);
+
+        // 1) base64 串（默认线上形状）
+        let b64json = format!("\"{}\"", wire_encode(raw));
+        assert_eq!(serde_json::from_str::<TestId>(&b64json).unwrap(), id);
+
+        // 2) 十进制串（工号 / 身份标识现场切换）
+        let decjson = format!("\"{raw}\"");
+        assert_eq!(serde_json::from_str::<TestId>(&decjson).unwrap(), id);
+
+        // 3) 裸数字（历史内部 JSON 兼容）
+        let numjson = raw.to_string();
+        assert_eq!(serde_json::from_str::<TestId>(&numjson).unwrap(), id);
+    }
+
+    #[test]
+    fn test_serde_roundtrip_base64() {
+        let id = user(1000);
+        let json = serde_json::to_string(&id).unwrap();
         let back: TestId = serde_json::from_str(&json).unwrap();
         assert_eq!(back, id);
+    }
+
+    #[test]
+    fn test_deserialize_rejects_garbage() {
+        assert!(serde_json::from_str::<TestId>("\"!!!not-valid!!!\"").is_err());
+        assert!(serde_json::from_str::<TestId>("\"\"").is_err());
+    }
+
+    #[test]
+    fn test_wire_encode_decode_roundtrip() {
+        for raw in [0i64, 1, 1000, (IdKind::User as i64) << 48 | 1234, i64::MAX >> 2] {
+            let w = wire_encode(raw);
+            assert_eq!(wire_decode(&w), Some(raw), "base64 往返: {raw}");
+            let d = raw.to_string();
+            assert_eq!(wire_decode(&d), Some(raw), "十进制往返: {raw}");
+        }
     }
 
     // ---------- 新增：time_bits ----------

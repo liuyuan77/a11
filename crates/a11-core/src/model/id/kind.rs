@@ -162,7 +162,7 @@
 /// ID 类型（14 位有效值）
 ///
 /// `IdKind` 是 `Id` 的内部组成部分，只做 14 位分类编码，不单独参与序列化——
-/// `Id` 自身 `#[serde(transparent)]` 序列化为 i64，kind 已含在其中。
+/// `Id` 自身序列化为 base64 字符串（内含 i64 位编码，kind 已含在其中）。
 /// 因此此处**不派生** `Serialize` / `Deserialize`，避免多出一套独立 wire 表示。
 #[repr(u16)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

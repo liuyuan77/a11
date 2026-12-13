@@ -115,10 +115,10 @@ mod tests {
     fn test_serialize_layout() {
         let u = make_user(1000, "张三");
         let json = serde_json::to_string(&u).unwrap();
-        // id 是 transparent i64
+        // id 线上为 base64 字符串
         let expected = format!(
-            r#"{{"id":{},"name":"张三","phone":"13800000000","email":"a@b.com"}}"#,
-            u.id().as_i64()
+            r#"{{"id":"{}","name":"张三","phone":"13800000000","email":"a@b.com"}}"#,
+            crate::id::wire_encode(u.id().as_i64())
         );
         assert_eq!(json, expected);
     }

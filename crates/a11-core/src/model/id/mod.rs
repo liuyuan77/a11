@@ -12,6 +12,7 @@ pub use id::{
     Id, SystemId,
     COMPRESS_BIT, DEPARTMENT_ROOT_ID, KIND_BITS, KIND_MASK, KIND_SHIFT,
     SIGN_BIT, TIME_BITS, TIME_MASK, is_department_root,
+    wire_decode, wire_encode, wire_engine,
 };
 pub use kind::IdKind;
 pub use time_id::{TimeId, SystemTimeId, SYSTEM_TZ_OFFSET_MS};

@@ -8,20 +8,22 @@
 //! 领域 Id 是 i64 位编码，最大值约 4.6×10^18，超过 JS `Number` 的安全整数
 //! （2^53）。因此线上 JSON 用字符串承载。
 //!
-//! ## 两类 id 承载（12/05 定稿，见知识库《IT资源库与服务器身份设计定稿说明》6.6）
+//! ## 两类 id 承载（12/05 定稿，12/13 升级，见知识库《IT资源库与服务器身份设计定稿说明》6.6）
 //!
-//! - **块协议内部句柄**（Web 增量包 `WebDelta` 的 id/end/resource、块游标）：统一 **base64**
-//!   字符串，作为不透明句柄回传，前端不做数值解读。编解码用本文件专有的
-//!   `block_id_to_wire` / `block_id_from_wire`，**不影响全局 `id_string` / `parse_id`**。
-//! - **工号 / 身份标识**（`Login.id` / `UserView.id` 等）：保持**十进制**，
-//!   走全站共用的 `id_string` / `parse_id` / `to_wire` / `to_raw`，方便人工输入核对。
-//!
-//! 两者按用途判定、互不混用：改块的承载不动工号，改工号不动块。
+//! - **领域 `Id` 的线上 serde**（`Id<OFFSET_MS>` 自身）：统一 **base64**
+//!   （8 字节小端），Web 世界所有 i64 一律 base64，前端不做数值解读。
+//!   编解码原语在 `id::{wire_encode, wire_decode}`，`Id` 的 Serialize/Deserialize
+//!   与本文件的 `block_id_to_wire` / `block_id_from_wire` 共用该口径。
+//! - **反序列化现场切换**：`Id` 的 Deserialize 与 `block_id_from_wire` 同时接受
+//!   base64 串、纯十进制串与裸 i64 数字，前端可在两种口径间现场切换。
+//! - **工号 / 身份标识**（`Login.id` / `UserView.id` 等）：仍走十进制
+//!   `id_string` / `parse_id` / `to_wire` / `to_raw`，方便人工输入核对；
+//!   这是**录入路径**，与 `Id` 的线上 serde 是两回事、互不干扰。
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
-use crate::id::Id;
+use crate::id::{wire_decode, wire_encode, Id};
 use crate::DefaultId;
 
 /// 线上 payload 使用的 base64 引擎（标准字母表，带 padding）。
@@ -48,7 +50,7 @@ pub fn parse_id(s: &str) -> Option<DefaultId> {
 /// 用于 `WebDelta.id/next_id`（即 `Delta` 线上形状）：这些是内部句柄，
 /// 前端当不透明串回传、不做数值解读。工号等身份标识不走这里。
 pub fn block_id_to_wire(raw: i64) -> String {
-    b64().encode(raw.to_le_bytes())
+    wire_encode(raw)
 }
 
 /// payload 裸字节 → 线上 base64 串（与块 id 同一编码口径，标准字母表带 padding）。
@@ -65,12 +67,7 @@ pub fn payload_to_wire(bytes: &[u8]) -> String {
 /// 兼容全量包哨兵 `"0"`（不编码直接传）与历史库里已存的十进制块。
 /// 两种都失败返回 None。
 pub fn block_id_from_wire(s: &str) -> Option<i64> {
-    if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) {
-        return s.parse::<i64>().ok();
-    }
-    let bytes = b64().decode(s).ok()?;
-    let arr: [u8; 8] = bytes.try_into().ok()?;
-    Some(i64::from_le_bytes(arr))
+    wire_decode(s)
 }
 
 /// 消息实体。线上的 id / conv_id / sender_id 均为十进制字符串。
