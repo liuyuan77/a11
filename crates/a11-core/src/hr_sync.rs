@@ -154,7 +154,7 @@ pub fn compress_actions(actions: &[HrAction]) -> Result<Vec<RawChange>, String> 
 /// `start` / `next_id` 是区间坐标（十进制串，单调）：保留十进制——全量包哨兵
 /// `start == "0"` 被服务端与前端直接识别（§0A），且 `next_id` 作为游标透传。
 /// 块级 `resource_id` 固定为人事资源锚点（这些块来自人事库）；
-/// `changes[].resource` 是内部句柄，按 12/05 定稿用 **base64** 承载。
+/// 行资源 id 由写端内嵌在 `changes[].payload` 的 `__rid`，wire 不单列字段。
 pub fn to_wire_changes(changes: Vec<RawChange>, start: &str, next_id: &str) -> WireDelta {
     WireDelta {
         resource_id: block_id_to_wire(RESOURCE_ID_HR.as_i64()),
@@ -162,16 +162,12 @@ pub fn to_wire_changes(changes: Vec<RawChange>, start: &str, next_id: &str) -> W
         next_id: next_id.to_string(),
         changes: changes
             .into_iter()
-            .map(|c| {
-                let rid = c.resource_id().expect("变更行必须内嵌资源 id");
-                WireChange {
-                    op: c.op.as_u8(),
-                    resource: block_id_to_wire(rid),
-                    payload: base64::Engine::encode(
-                        &base64::engine::general_purpose::STANDARD,
-                        &c.payload,
-                    ),
-                }
+            .map(|c| WireChange {
+                op: c.op.as_u8(),
+                payload: base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    &c.payload,
+                ),
             })
             .collect(),
     }
@@ -251,7 +247,7 @@ mod tests {
         let changes = compress_actions(&actions).unwrap();
         assert_eq!(changes.len(), 1);
         assert_eq!(changes.as_slice()[0].op, ChangeOp::Delete, "最后一次动作定净操作");
-        // 删除行不再为空：payload 至少含 __rid，供 wire 还原 change.resource
+        // 删除行不再为空：payload 至少含 __rid，供读端按协议取行资源 id
         assert_eq!(changes.as_slice()[0].resource_id(), Some(parse_id(&r).unwrap().as_i64()));
     }
 

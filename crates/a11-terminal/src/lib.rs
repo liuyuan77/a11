@@ -320,7 +320,7 @@ impl LocalTerminal {
     ///   人工确认字段一律留空 / 0——机器采集的字段机器填，人工字段 IT 填；
     /// - `id` / `end` = 当前北京时间 time-id（非全量包 `"0"`，不触发归档）。
     pub fn asset_block(&self, terminal_id: i64, now: i64) -> a11::model::WireDelta {
-        use a11::model::{block_id_to_wire, payload_to_wire, SystemTimeId, WireDelta, WireChange};
+        use a11::model::{payload_to_wire, SystemTimeId, WireDelta, WireChange};
         let payload = serde_json::json!({
             "__rid": terminal_id,
             "terminal_id": terminal_id,
@@ -351,7 +351,6 @@ impl LocalTerminal {
             next_id: next_id.as_i64().to_string(),
             changes: vec![WireChange {
                 op: 2, // Update：设备已握手登记，本块覆盖资产字段
-                resource: block_id_to_wire(terminal_id),
                 payload: payload_to_wire(payload.to_string().as_bytes()),
             }],
         }

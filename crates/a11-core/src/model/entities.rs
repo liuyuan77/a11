@@ -45,7 +45,7 @@ pub fn parse_id(s: &str) -> Option<DefaultId> {
 
 /// 块协议 id（i64）→ 线上 base64 字符串。
 ///
-/// 用于 `WireDelta.id/end` 与 `WireChange.resource`：这些是内部句柄，
+/// 用于 `WireDelta.id/next_id`：这些是内部句柄，
 /// 前端当不透明串回传、不做数值解读。工号等身份标识不走这里。
 pub fn block_id_to_wire(raw: i64) -> String {
     b64().encode(raw.to_le_bytes())
@@ -112,12 +112,11 @@ pub struct ServerConversation {
 /// 线上变更项：领域 `sync::RawChange` 的传输视图。
 ///
 /// - `op`：操作类型数字（1 增 / 2 改 / 3 删 / 4 修改标记），见 `model::ChangeOp`。
-/// - `resource`：资源 id 十进制字符串（恒为正，不再靠负数表示删除），避免 JS 精度丢失。
-/// - `payload`：base64 编码的原始字节，内容由资源类型决定（消息场景为序列化的 Message JSON）。
+/// - `payload`：base64 编码的原始字节，内容由资源类型决定（消息场景为序列化的 Message JSON）；
+///   行资源 id 已内嵌在 payload 的 `__rid`，不单列传输字段。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireChange {
     pub op: u8,
-    pub resource: String,
     pub payload: String,
 }
 
@@ -137,26 +136,23 @@ pub struct WireDelta {
 }
 
 impl WireDelta {
-    /// 领域增量包 → 线上增量包。resource_id / id / next_id / change.resource
-    /// 以 base64 承载，payload 转 base64。
+    /// 领域增量包 → 线上增量包。resource_id / id / next_id 以 base64 承载，payload 转 base64。
     ///
     /// 领域 `Delta.payload` 是不透明字节；这里显式按 `Vec<RawChange>` 解码，
     /// 再转成线上结构。编解码知识属于**转换层**，不属于 `Delta` 本身。
+    /// 行资源 id 由写端内嵌 `__rid`，wire 不用单列字段。
     pub fn from_domain(cs: &crate::sync::SystemDelta) -> Result<Self, String> {
         use crate::sync::RawChange;
         let items: Vec<RawChange> = cs
             .into_value()
             .map_err(|e| format!("增量包载荷解码失败：{e}"))?;
-        let mut changes = Vec::with_capacity(items.len());
-        for c in &items {
-            let rid = c.resource_id()
-                .ok_or_else(|| "变更行缺少资源 id（payload 未内嵌 __rid）".to_string())?;
-            changes.push(WireChange {
+        let changes = items
+            .iter()
+            .map(|c| WireChange {
                 op: c.op.as_u8(),
-                resource: block_id_to_wire(rid),
                 payload: b64().encode(&c.payload),
-            });
-        }
+            })
+            .collect();
         Ok(Self {
             resource_id: block_id_to_wire(cs.resource_id.as_i64()),
             id: block_id_to_wire(cs.id.time_bits()),
@@ -167,10 +163,9 @@ impl WireDelta {
 
     /// 线上增量包 → 领域增量包（base64 与十进制均可解，见 [`block_id_from_wire`]）。
     ///
-    /// 校验：resource_id 必填且可解、op ∈ 1..=4、change.resource 合法且为正、
-    /// 区间非空（next_id > id）、payload base64 合法；
-    /// change.resource 是插件协议字段（仅校验合法性），领域载荷 payload 原样保留
-    /// （资源 id 已由写端内嵌 `__rid`）；同名重复项由 [`normalize_changes`] 去重。
+    /// 校验：resource_id 必填且可解、op ∈ 1..=4、区间非空（next_id > id）、payload base64 合法；
+    /// 领域载荷 payload 原样保留（资源 id 已由写端内嵌 `__rid`）；
+    /// 同名重复项由 [`normalize_changes`] 去重。
     pub fn into_domain(&self) -> Result<crate::sync::SystemDelta, String> {
         use crate::model::{ChangeOp, ResourceId};
         use crate::sync::{normalize_changes, Delta, RawChange};
@@ -192,16 +187,9 @@ impl WireDelta {
         for c in &self.changes {
             let op = ChangeOp::from_u8(c.op)
                 .ok_or_else(|| format!("非法 op：{}", c.op))?;
-            let res_raw = block_id_from_wire(&c.resource)
-                .ok_or_else(|| format!("资源 id 非法：{}", c.resource))?;
-            if res_raw <= 0 {
-                return Err(format!("资源 id 必须为正：{res_raw}"));
-            }
             let payload = b64()
                 .decode(&c.payload)
-                .map_err(|_| format!("payload base64 非法：{}", c.resource))?;
-            // payload 原样保留：资源 id 由写端内嵌 __rid，wire 的 change.resource
-            // 只作协议校验，不回写领域载荷。
+                .map_err(|_| "payload base64 非法".to_string())?;
             changes.push(RawChange { op, payload });
         }
 
@@ -245,13 +233,12 @@ mod tests {
         let cs = Delta::from_value(owner, start, next, &changes).unwrap();
 
         let wire = WireDelta::from_domain(&cs).unwrap();
-        // resource_id/id/next_id/resource 走 base64（块协议专用），不再是裸十进制
+        // resource_id/id/next_id 走 base64（块协议专用），不再是裸十进制
         assert_eq!(wire.resource_id, block_id_to_wire(OWNER));
         assert_eq!(wire.id, block_id_to_wire(100));
         assert_eq!(wire.next_id, block_id_to_wire(200));
         assert_ne!(wire.id, "100");
         assert_eq!(wire.changes.len(), 1);
-        assert_eq!(wire.changes[0].resource, block_id_to_wire(150));
         let wire_payload = b64().decode(&wire.changes[0].payload).unwrap();
         let wire_row: serde_json::Value = serde_json::from_slice(&wire_payload).unwrap();
         assert_eq!(wire_row["msg"], "hello");
@@ -284,36 +271,25 @@ mod tests {
 
     #[test]
     fn test_wire_changes_into_domain_rejects_bad() {
-        fn wire(
-            resource_id: &str,
-            id: &str,
-            next_id: &str,
-            op: u8,
-            res: &str,
-            payload: &str,
-        ) -> WireDelta {
+        fn wire(resource_id: &str, id: &str, next_id: &str, op: u8, payload: &str) -> WireDelta {
             WireDelta {
                 resource_id: resource_id.to_string(),
                 id: id.to_string(),
                 next_id: next_id.to_string(),
-                changes: vec![WireChange {
-                    op,
-                    resource: res.to_string(),
-                    payload: payload.to_string(),
-                }],
+                changes: vec![WireChange { op, payload: payload.to_string() }],
             }
         }
         let rid_wire = block_id_to_wire(OWNER);
         // 缺 resource_id（上层归属必填）
-        assert!(wire("", "100", "200", 1, "150", "aGVsbG8=").into_domain().is_err());
+        assert!(wire("", "100", "200", 1, "aGVsbG8=").into_domain().is_err());
         // 非法区间
-        assert!(wire(&rid_wire, "200", "100", 1, "150", "aGVsbG8=").into_domain().is_err());
+        assert!(wire(&rid_wire, "200", "100", 1, "aGVsbG8=").into_domain().is_err());
         // 非法 op
-        assert!(wire(&rid_wire, "100", "200", 9, "150", "aGVsbG8=").into_domain().is_err());
+        assert!(wire(&rid_wire, "100", "200", 9, "aGVsbG8=").into_domain().is_err());
         // 非法 payload base64
-        assert!(wire(&rid_wire, "100", "200", 1, "150", "!!!").into_domain().is_err());
+        assert!(wire(&rid_wire, "100", "200", 1, "!!!").into_domain().is_err());
         // 全量包十进制 "0" 作起点可解
-        assert!(wire(&rid_wire, "0", "200", 1, "150", "aGVsbG8=").into_domain().is_ok());
+        assert!(wire(&rid_wire, "0", "200", 1, "aGVsbG8=").into_domain().is_ok());
     }
 
     #[test]
@@ -337,6 +313,5 @@ mod tests {
         assert_eq!(wire.resource_id, block_id_to_wire(OWNER));
         assert_eq!(wire.changes[0].op, 1);
         assert_eq!(wire.changes[1].op, 3);
-        assert_eq!(wire.changes[1].resource, block_id_to_wire(160));
     }
 }

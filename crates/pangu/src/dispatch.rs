@@ -208,7 +208,7 @@ pub fn build_hr_blocks(hr_db: &str, user_ids: &[i64], now: i64) -> Result<WireDe
     let mut changes = Vec::new();
     for id in user_ids {
         let payload = hr_payload(&conn, *id)?;
-        changes.push(change_of(*id, &payload));
+        changes.push(change_of(*id, payload));
     }
     Ok(block_of(RESOURCE_ID_HR, changes, now))
 }
@@ -219,15 +219,18 @@ pub fn build_it_blocks(it_db: &str, terminal_ids: &[i64], now: i64) -> Result<Wi
     let mut changes = Vec::new();
     for id in terminal_ids {
         let payload = it_payload(&conn, *id)?;
-        changes.push(change_of(*id, &payload));
+        changes.push(change_of(*id, payload));
     }
     Ok(block_of(RESOURCE_ID_IT, changes, now))
 }
 
-fn change_of(resource: i64, payload: &serde_json::Value) -> WireChange {
+fn change_of(resource: i64, mut payload: serde_json::Value) -> WireChange {
+    // 行资源 id 内嵌 payload（wire 不单列 resource）；顶层已有则沿用，否则写入。
+    if let Some(obj) = payload.as_object_mut() {
+        obj.entry("__rid").or_insert_with(|| serde_json::json!(resource));
+    }
     WireChange {
         op: 2, // Update
-        resource: block_id_to_wire(resource),
         payload: payload_to_wire(payload.to_string().as_bytes()),
     }
 }

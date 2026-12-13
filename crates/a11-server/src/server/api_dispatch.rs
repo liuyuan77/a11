@@ -103,13 +103,6 @@ pub(crate) fn dispatch_content(
             expected.as_i64()
         ));
     }
-    if block
-        .changes
-        .iter()
-        .any(|c| a11::model::block_id_from_wire(&c.resource).is_none())
-    {
-        return Err(anyhow!("内容块里有无法识别的资源 id"));
-    }
 
     // hr 链由 api_sync 建，it 链由 api_resource 建——按 scope 找对建表入口。
     crate::api_sync::ensure_chain_for(state, scope)?;
@@ -288,7 +281,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    use a11::model::{block_id_to_wire, SystemTimeId};
+    use a11::model::SystemTimeId;
     use a11::util::to_raw;
 
     fn test_state(tag: &str) -> (AppState, std::path::PathBuf) {
@@ -336,8 +329,7 @@ mod tests {
             next_id: now.to_string(),
             changes: vec![a11::model::WireChange {
                 op: 2,
-                resource: block_id_to_wire(100),
-                payload: a11::model::payload_to_wire(br#"{"kind":"user"}"#),
+                payload: a11::model::payload_to_wire(br#"{"kind":"user","__rid":100}"#),
             }],
         }
     }

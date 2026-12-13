@@ -28,11 +28,12 @@ def rid(kind, low):
 
 
 def change(op, resource, fields=None):
-    """一条 WireChange：payload = 整行 JSON 的 base64。"""
-    payload = json.dumps(fields or {}, ensure_ascii=False).encode("utf-8")
+    """一条 WireChange：payload = 整行 JSON（含 __rid 行资源 id）的 base64。"""
+    row = dict(fields or {})
+    row["__rid"] = int(resource)
+    payload = json.dumps(row, ensure_ascii=False).encode("utf-8")
     return {
         "op": op,
-        "resource": resource,
         "payload": base64.b64encode(payload).decode("ascii"),
     }
 

@@ -640,7 +640,7 @@ fn append_audit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use a11::model::{block_id_to_wire, payload_to_wire, SystemTimeId, ClientMsg, WireChange};
+    use a11::model::{payload_to_wire, SystemTimeId, ClientMsg, WireChange};
     use a11::model::ChangeOp;
     use std::time::Duration;
 
@@ -651,7 +651,6 @@ mod tests {
             next_id: "101".to_string(),
             changes: vec![WireChange {
                 op: ChangeOp::Update.as_u8(),
-                resource: a11::model::block_id_to_wire(1),
                 payload: "e30=".to_string(),
             }],
         }
@@ -676,7 +675,6 @@ mod tests {
             next_id: now.to_string(),
             changes: vec![WireChange {
                 op: ChangeOp::Update.as_u8(),
-                resource: block_id_to_wire(tid),
                 payload: payload_to_wire(payload.to_string().as_bytes()),
             }],
         }

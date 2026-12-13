@@ -5,7 +5,7 @@
 //! - `op` 是加在行前面的标记（增 / 改 / 删 / 修改标记）。
 //!
 //! 资源 id 不单列字段，而是以 [`ROW_ID_KEY`] 内嵌在 payload 里：块级与行级
-//! 同为资源 id，wire 转换层据此还原 `change.resource`（对外协议不变），
+//! 同为资源 id，wire 层不单列行级字段，各环境从 payload 按同一协议取，
 //! 各具体环境的列照常留在 payload 中，互不干扰。
 
 use serde::{Deserialize, Serialize};

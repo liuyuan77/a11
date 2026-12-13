@@ -325,7 +325,6 @@ mod tests {
             next_id: "999".to_string(),
             changes: vec![WireChange {
                 op: 2,
-                resource: "1125899906842700".to_string(),
                 payload: "e30=".to_string(),
             }],
         }

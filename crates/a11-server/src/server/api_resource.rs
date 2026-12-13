@@ -288,7 +288,7 @@ pub(crate) fn pull_scope_blocks(
         .into_iter()
         .filter_map(|(_, json)| serde_json::from_str(&json).ok())
         .collect();
-    // 复用 HrBlocks 结构承载任意 scope 的块（前端按 changes[].resource 分派）。
+    // 复用 HrBlocks 结构承载任意 scope 的块（前端按块 resource_id 与 payload 分派）。
     Ok(vec![ServerMsg::HrBlocks { blocks, has_more, cursor }])
 }
 
@@ -307,15 +307,13 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     let snapshot = serde_json::json!({ "users": users, "departments": departments });
     let payload = serde_json::to_vec(&snapshot)?;
 
-    // 块级 resource_id = 身份库固定资源锚点（这是谁的货）；
-    // change 内 resource 仍用 User kind 的 PANGU_ID 作下层来源锚。
+    // 块级 resource_id = 身份库固定资源锚点（这是谁的货）。
     let wire = WireDelta {
         resource_id: block_id_to_wire(RESOURCE_ID_IDENTITY.as_i64()),
         id: "0".to_string(),
         next_id: a11::util::datetime_i64().to_string(),
         changes: vec![WireChange {
             op: ChangeOp::Insert.as_u8(),
-            resource: block_id_to_wire(PANGU_ID),
             payload: base64::engine::general_purpose::STANDARD.encode(&payload),
         }],
     };
@@ -947,7 +945,6 @@ mod tests {
             next_id: "200".to_string(),
             changes: vec![WireChange {
                 op: ChangeOp::Update.as_u8(),
-                resource: block_id_to_wire(tid as i64),
                 payload,
             }],
         };
@@ -978,7 +975,6 @@ mod tests {
             next_id: "200".to_string(),
             changes: vec![WireChange {
                 op: ChangeOp::Delete.as_u8(),
-                resource: block_id_to_wire(tid as i64),
                 payload,
             }],
         };
@@ -1000,7 +996,6 @@ mod tests {
             next_id: "200".to_string(),
             changes: vec![WireChange {
                 op: ChangeOp::Insert.as_u8(),
-                resource: block_id_to_wire(uid as i64),
                 payload,
             }],
         };

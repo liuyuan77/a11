@@ -179,8 +179,8 @@ mod tests {
         // 人工确认字段留空
         assert_eq!(fields["asset_no"], "");
         assert_eq!(fields["purchase_date"], 0);
-        // 资源编码是 base64（内部句柄口径），不是十进制
-        assert!(!block.changes[0].resource.chars().all(|c| c.is_ascii_digit()));
+        // 行资源 id 内嵌 payload 的 __rid（wire 不单列 resource 字段）
+        assert_eq!(fields["__rid"], tid);
     }
 
     #[test]

@@ -1462,7 +1462,6 @@ mod tests {
             next_id: end.to_string(),
             changes: vec![a11::model::WireChange {
                 op: a11::model::ChangeOp::Update.as_u8(),
-                resource: a11::model::block_id_to_wire(1),
                 payload: "e30=".to_string(),
             }],
         }
