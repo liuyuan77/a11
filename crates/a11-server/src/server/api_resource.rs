@@ -4,10 +4,11 @@
 //!
 //! - 三类资源（人事 / IT / 身份库）**初始拥有人都是 0 号（PANGU，万物起源）**；
 //!   移交模块实现后，own 从 0 号移交给真实拥有人（身份库→Server、IT→IT管理员）。
-//! - 服务器对 `hr` / `it` 是读者（read），读块后提取有用部分投影进身份库；
-//!   对 `identity` 是拥有人（own，移交后），生成全量身份块供全体拉取。
-//! - 块链存 `res` schema（a11_resource.db），沿用 `hr_chain` 的服务端幂等建表模式：
-//!   **不碰盘古身份库结构、不动建库权**。
+//! - 服务器对 `hr` / `it` / `info` 是读者（read），读块后提取有用部分投影进资源调度中心；
+//!   中心由服务器拥有（own），生成全量身份块供全体拉取。
+//! - 架构定调（2026-12-14）：增量块的唯一真源是 `chain` 库（a11_chain.db）的三条链；
+//!   当前块链仍暂存 `res` schema（沿用 hr_chain 幂等建表模式），下一批迁到 `chain` 库。
+//!   **不碰中心结构、不动建库权**。
 //! - 身份块：建 `identity_chain` + history，每次全量块（`start=0`）触发旧块归档，
 //!   链上恒 1 块（与 `hr_chain` 同规律，非特例）。
 //!
@@ -871,7 +872,7 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let idb = dir.join("a11_identity.db");
+        let idb = dir.join("a11_center.db");
         {
             let c = Connection::open(&idb).unwrap();
             c.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE users(id INTEGER PRIMARY KEY);").unwrap();

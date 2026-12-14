@@ -779,6 +779,8 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
     let db_path = a11::db::identity_db_path();
     let msg_path = a11::db::message_db_path(&db_path).to_string_lossy().into_owned();
     let res_path = a11::db::resource_db_path(&db_path).to_string_lossy().into_owned();
+    let info_path = a11::db::info_db_path(&db_path).to_string_lossy().into_owned();
+    let chain_path = a11::db::chain_db_path(&db_path).to_string_lossy().into_owned();
     let db = st.app.db.lock().unwrap();
 
     let table_names = |schema: &str| -> Result<Vec<String>> {
@@ -791,6 +793,8 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
     let main_tables = table_names("main")?;
     let msg_tables = table_names("msg")?;
     let res_tables = table_names("res")?;
+    let info_tables = table_names("info")?;
+    let chain_tables = table_names("chain")?;
 
     let mut schema_view = Vec::new();
     for (table, expected) in EXPECTED_IDENTITY_SCHEMA {
@@ -856,9 +860,13 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
             "db": db_path,
             "message_db": msg_path,
             "resource_db": res_path,
+            "info_db": info_path,
+            "chain_db": chain_path,
             "db_exists": std::path::Path::new(&db_path).exists(),
             "message_exists": std::path::Path::new(&msg_path).exists(),
             "resource_exists": std::path::Path::new(&res_path).exists(),
+            "info_exists": std::path::Path::new(&info_path).exists(),
+            "chain_exists": std::path::Path::new(&chain_path).exists(),
             "audit_log": audit_path,
             "audit_bytes": audit_bytes,
             "pangu_seed": pangu_seed == 1,
@@ -868,6 +876,8 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
         "main_tables": main_tables,
         "message_tables": msg_tables,
         "resource_tables": res_tables,
+        "info_tables": info_tables,
+        "chain_tables": chain_tables,
         "tables": tables,
     }))
 }
@@ -1092,7 +1102,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("a11_mgmt_spec_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let db_path = dir.join("a11_identity.db");
+        let db_path = dir.join("a11_center.db");
         let mut ids = SystemTimeId::new(0);
         let conn = a11::db::create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
 

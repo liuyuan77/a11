@@ -467,7 +467,7 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("a11_identity.db");
+        let path = dir.join("a11_center.db");
         let path_s = path.to_string_lossy().to_string();
         let mut ids = SystemTimeId::new(1);
         drop(a11::db::create_db_at(&path_s, &mut ids).unwrap());

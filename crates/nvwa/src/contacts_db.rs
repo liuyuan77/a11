@@ -13,7 +13,7 @@
 //! 副本库用 exe 同目录的 `a11_contacts.db`，绿色便携，与 `nvwa_settings.json`
 //! / `nvwa_grant.json` 同策略。换服务器时 server_url 不匹配则副本作废，需重新在线登录。
 //!
-//! 这里只存通讯录，不碰 `a11_identity.db`（服务端身份库由盘古建、服务端读写）。
+//! 这里只存通讯录，不碰 `a11_center.db`（服务端资源调度中心由盘古建、服务端读写）。
 
 use a11::rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};

@@ -11,6 +11,8 @@ pub mod model;
 pub mod system;
 
 pub mod db;
+// 数据库结构唯一真源：所有建表 SQL 集中于此，结构变更只改这个文件。
+pub mod schema;
 pub mod transfer;
 pub mod terminal;
 // 资源类型清单与开天播种（资源类型是数据，id 即插件号）

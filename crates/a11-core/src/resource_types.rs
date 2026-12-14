@@ -98,7 +98,7 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let db_path = dir.join("a11_identity.db");
+        let db_path = dir.join("a11_center.db");
         let mut ids = crate::model::SystemTimeId::new(0);
         let conn = crate::db::create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
 

@@ -296,7 +296,7 @@ struct AssetApp {
 impl AssetApp {
     fn new() -> Self {
         Self {
-            db_path: "a11_identity.db".to_string(),
+            db_path: "a11_center.db".to_string(),
             local: a11_terminal::collect(),
             up_server: "https://127.0.0.1:42024".to_string(),
             // 1 号 = 资产工具专用匿名用户，GUI 主窗口预填 1/1（用户 2026-12-06 定调）

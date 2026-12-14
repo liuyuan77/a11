@@ -523,7 +523,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("a11_hello_slim_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let db_path = dir.join("a11_identity.db");
+        let db_path = dir.join("a11_center.db");
         let mut ids = SystemTimeId::new(0);
         let conn = a11::db::create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
         let cfg = crate::config::SecurityConfig {

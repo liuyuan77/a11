@@ -213,7 +213,7 @@ mod tests {
                     .as_nanos()
             ));
             std::fs::create_dir_all(&dir).unwrap();
-            let db = dir.join("a11_identity.db");
+            let db = dir.join("a11_center.db");
             let mut ids = SystemTimeId::new(0);
             let conn = create_db_at(db.to_string_lossy().as_ref(), &mut ids).unwrap();
             // 造两个真实拥有人账号（移交目标必须 users.id 存在）。
@@ -230,7 +230,7 @@ mod tests {
             Self(dir)
         }
         fn path(&self) -> String {
-            self.0.join("a11_identity.db").to_string_lossy().to_string()
+            self.0.join("a11_center.db").to_string_lossy().to_string()
         }
     }
     impl Drop for TempDb {

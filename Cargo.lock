@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "a11-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "a11-plugin",
  "ammonia",
@@ -22,7 +22,7 @@ dependencies = [
 
 [[package]]
 name = "a11-plugin"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "a11-semantic"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "fastembed",
@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "a11-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "a11-core",
  "anyhow",
@@ -64,7 +64,7 @@ dependencies = [
 
 [[package]]
 name = "a11-terminal"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "a11-core",
  "anyhow",
@@ -421,7 +421,7 @@ dependencies = [
 
 [[package]]
 name = "asset"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "a11-core",
  "a11-terminal",
@@ -3580,7 +3580,7 @@ dependencies = [
 
 [[package]]
 name = "infodev"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "a11-semantic",
  "anyhow",
@@ -4564,7 +4564,7 @@ dependencies = [
 
 [[package]]
 name = "nvwa"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "a11-core",
  "a11-plugin",
@@ -5149,7 +5149,7 @@ dependencies = [
 
 [[package]]
 name = "pangu"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "a11-core",
  "a11-terminal",

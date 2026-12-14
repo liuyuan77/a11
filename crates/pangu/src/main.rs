@@ -9,7 +9,7 @@
 //! GUI 流程（宁少勿错）：
 //! 1. 选择花名册 xlsx → [`a11::roster::parse_roster`] 解析 + 严格校验，
 //!    表格预览「用户清单 / 未导入清单（含中文原因）」；
-//! 2. 选择数据库保存位置（默认 `a11_identity.db`）；
+//! 2. 选择数据库保存位置（默认 `a11_center.db`）；
 //! 3. 「开天」→ [`a11::db::create_db_at`] 建库（含创世账号 PANGU）→
 //!    [`a11::roster::write_users`] 批量写库（写库前逐行复核 + 与库内查重）。
 //!
@@ -47,7 +47,7 @@ mod embedded_runtime {
 /// 默认服务端配置：让开天目录拷到服务端后可直接启动（阈值/端口走内置默认）。
 const DEFAULT_SERVER_JSON: &str = "{\n  \"addr\": \"0.0.0.0:42024\",\n  \"manage_port\": 42025\n}\n";
 
-/// 安装目录 = 身份库所在目录。相对路径（如 a11_identity.db）取当前工作目录。
+/// 安装目录 = 身份库所在目录。相对路径（如 a11_center.db）取当前工作目录。
 fn install_dir_of(db_path: &str) -> std::path::PathBuf {
     let p = std::path::Path::new(db_path);
     match p.parent() {
@@ -169,7 +169,18 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
 
     let mut ids = SystemTimeId::new(0);
     let conn = a11::db::create_db_at(db_path, &mut ids).context("建库失败")?;
-    println!("[pangu] 人事库 / IT 源库 / 身份副本就绪：{db_path}");
+    println!("[pangu] 三源 + 资源调度中心 + 增量链 + 会话库就绪：{db_path}");
+    println!(
+        "[pangu] 三源：人事 {} / IT {} / 信息中心 {}",
+        a11::db::hr_db_path(db_path).display(),
+        a11::db::resource_db_path(db_path).display(),
+        a11::db::info_db_path(db_path).display(),
+    );
+    println!(
+        "[pangu] 增量链 {} / 会话库 {}",
+        a11::db::chain_db_path(db_path).display(),
+        a11::db::message_db_path(db_path).display(),
+    );
     // 资源类型清单（资源类型是数据、id 即插件号）；内置 IdKind 不在此清单。
     match a11::resource_types::list_resource_types(&conn) {
         Ok(types) => {
@@ -485,7 +496,7 @@ struct MigrationUi {
 
 impl Default for MigrationUi {
     fn default() -> Self {
-        Self::new("a11_identity.db")
+        Self::new("a11_center.db")
     }
 }
 
@@ -512,7 +523,7 @@ impl MigrationUi {
 
 impl Default for DispatchUi {
     fn default() -> Self {
-        DispatchUi::new("a11_identity.db")
+        DispatchUi::new("a11_center.db")
     }
 }
 
@@ -571,7 +582,7 @@ struct PanguApp {
 impl PanguApp {
     fn new() -> Self {
         let mut app = Self {
-            db_path: "a11_identity.db".to_string(),
+            db_path: "a11_center.db".to_string(),
             ..Default::default()
         };
         app.preview.refresh(&app.db_path.clone());
@@ -621,7 +632,7 @@ impl PanguApp {
 
     fn pick_db(&mut self) {
         if let Some(path) = FileDialog::new()
-            .set_file_name("a11_identity.db")
+            .set_file_name("a11_center.db")
             .set_title("选择数据库保存位置")
             .save_file()
         {
