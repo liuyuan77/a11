@@ -298,7 +298,7 @@ impl AssetApp {
         Self {
             db_path: "a11_center.db".to_string(),
             local: a11_terminal::collect(),
-            up_server: "https://127.0.0.1:42024".to_string(),
+            up_server: a11::DEFAULT_SERVER_URL.to_string(),
             // 1 号 = 资产工具专用匿名用户，GUI 主窗口预填 1/1（用户 2026-12-06 定调）
             up_login_id: "1".to_string(),
             up_password: "1".to_string(),
@@ -631,7 +631,9 @@ fn main() -> Result<()> {
             save_xlsx(&a11_terminal::collect(), &path)?;
         }
         "--push" => {
-            let server = args.next().context("--push 缺少服务端地址（如 https://192.168.1.10:42024）")?;
+            let server = args
+                .next()
+                .context(format!("--push 缺少服务端地址（如 {}）", a11::DEFAULT_SERVER_URL))?;
             // 默认 1 号匿名用户 1/1（GUI 同口径）；--id/--pw 仅用于覆盖。
             let mut login_id = "1".to_string();
             let mut password = std::env::var("A11_ASSET_PW").unwrap_or_else(|_| "1".to_string());

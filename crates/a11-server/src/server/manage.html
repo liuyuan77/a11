@@ -66,7 +66,7 @@
   .hidden{display:none!important}
   .two-col{display:grid;grid-template-columns:1fr 1fr;gap:12px}
   @media(max-width:560px){.grid,.two-col{grid-template-columns:1fr}}
-  /* 身份库阅读页 */
+  /* 资源调度中心阅读页 */
   .tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin-bottom:18px}
   .tab{border:none;background:transparent;padding:10px 16px;font-size:13px;color:var(--muted);
        cursor:pointer;border-bottom:2px solid transparent;font-weight:600;font-family:inherit}
@@ -128,7 +128,7 @@
   <div id="panel" class="hidden">
     <div class="tabs" id="tabs">
       <button class="tab active" data-tab="main">运行与配置</button>
-      <button class="tab" data-tab="identity">身份库阅读</button>
+      <button class="tab" data-tab="identity">资源调度中心阅读</button>
     </div>
 
     <div id="tab-main">
@@ -186,22 +186,22 @@
 
     <div id="tab-identity" class="hidden">
       <div class="card">
-        <h2><span class="dot"></span>身份库阅读（只读 · 每次阅读写审计）</h2>
+        <h2><span class="dot"></span>资源调度中心阅读（只读 · 每次阅读写审计）</h2>
         <div class="msg" id="id-msg"></div>
         <div class="btn-row"><button class="btn btn-ghost" id="btn-id-refresh">刷新总览</button></div>
         <div class="id-grid" id="id-overview" style="margin-top:14px"></div>
-        <div class="note">这里展示的是服务端<b>实际打开</b>的身份库/会话库/资源库文件与运行状态，任何视图均<b>不含密码哈希</b>。仅本机回环可读，每次阅读都写审计日志。</div>
+        <div class="note">这里展示的是服务端<b>实际打开</b>的资源调度中心 / 会话库 / 人事源 / IT 源 / 信息中心 / 增量链库文件与运行状态，任何视图均<b>不含密码哈希</b>。仅本机回环可读，每次阅读都写审计日志。</div>
       </div>
 
       <div class="card">
         <h2><span class="dot"></span>结构核对（实行情况）</h2>
         <div id="id-schema"></div>
-        <div class="note">打勾表示表存在、必需列齐全且无废弃列；这与服务端开库校验用的是同一套清单。会话库 a11_message.db 放 groups/relations/messages/msg_cursors；运行日志在身份库 main.app_log（启动诊断 + 业务审计）。身份库不放会话数据。</div>
+        <div class="note">打勾表示表存在、必需列齐全且无废弃列；这与服务端开库校验用的是同一套清单。会话库 a11_message.db 放 groups/relations/messages/msg_cursors；运行日志真源在信息中心 a11_info.db 的 app_log（启动诊断 + 业务审计），资源调度中心 main.app_log 为运行副本；中心不放会话数据。</div>
       </div>
 
       <div class="card">
         <h2><span class="dot"></span>表内容</h2>
-        <div class="note" style="margin-bottom:10px">身份库只负责一件事：<b>把权利链条维护完整</b>——下方表按链条顺序分组：<b>主体</b>（谁）→ <b>授权</b>（机器给谁用、待确认设备）→ <b>客体</b>（资源本体，<code>resources.owner_id</code> 是归属唯一真源）→ <b>过程</b>（六步移交、流程持棒）→ <b>审计</b>。IT 资产台账（<code>res.terminals</code> 25 列 / 显示器 / 资产附表 / 块链）属于<b>另一份资源</b>，走资源同步下发给客户端，管理口不读 res 库。</div>
+        <div class="note" style="margin-bottom:10px">资源调度中心只负责一件事：<b>把权利链条维护完整</b>——下方表按链条顺序分组：<b>主体</b>（谁）→ <b>授权</b>（机器给谁用、待确认设备）→ <b>客体</b>（资源本体，<code>resources.owner_id</code> 是归属唯一真源）→ <b>过程</b>（六步移交、流程持棒）→ <b>审计</b>。显示器已不在终端身份确认名单，中心不收录；服务器上的 IT 资源副本就是增量链 <code>it_chain</code>（在 <code>a11_chain.db</code>），流程每次返回的 0 包含全部资产字段，不再落地关系型资产表；走资源同步下发给客户端。</div>
         <div class="chip-list" id="id-tables"></div>
         <div class="btn-row" style="margin-bottom:10px">
           <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px">
@@ -365,7 +365,7 @@ $('btn-logout').onclick = async () => {
   $('login-msg').className = 'msg';
 };
 
-// ===== 身份库阅读页 =====
+// ===== 资源调度中心阅读页 =====
 let idCurrentTable = 'users';
 
 function escHtml(s) {
@@ -391,15 +391,19 @@ async function loadIdentityOverview() {
     const d = await api('/api/identity/overview');
     const v = d.data, id = v.identity;
     const pairs = [
-      ['身份库路径', id.db + (id.db_exists ? '  ✓' : '  ✗')],
+      ['资源调度中心路径', id.db + (id.db_exists ? '  ✓' : '  ✗')],
       ['会话库路径', id.message_db + (id.message_exists ? '  ✓' : '  ✗')],
-      ['资源库路径', id.resource_db + (id.resource_exists ? '  ✓' : '  ✗')],
+      ['IT 资产副本', '已废除，只有 it_chain 增量链' + (id.chain_exists ? '  ✓' : '  ✗')],
       ['审计日志', id.audit_log + '（' + id.audit_bytes + ' 字节）'],
       ['PANGU 创世账号', id.pangu_seed ? '已注入 ✓' : '缺失 ✗'],
       ['兜底终端 Terminal:0', id.fallback_terminal ? '已注入 ✓' : '缺失 ✗'],
-      ['身份库表', (v.main_tables || []).join('、')],
+      ['中心库表', (v.main_tables || []).join('、')],
       ['会话库表', (v.message_tables || []).join('、')],
-      ['资源库表', (v.resource_tables || []).join('、')],
+      ['认定锚点表', (v.resource_tables || []).join('、')],
+      ['信息中心路径', id.info_db + (id.info_exists ? '  ✓' : '  ✗')],
+      ['信息中心表', (v.info_tables || []).join('、')],
+      ['增量链库路径', id.chain_db + (id.chain_exists ? '  ✓' : '  ✗')],
+      ['增量链库表', (v.chain_tables || []).join('、')],
     ];
     $('id-overview').innerHTML = pairs.map(([k, val]) =>
       '<div class="kv"><span class="k">' + escHtml(k) + '</span><span class="v">' + escHtml(val) + '</span></div>'
@@ -416,7 +420,7 @@ async function loadIdentityOverview() {
 
     const tabs = v.tables || [];
     if (tabs.length && !tabs.some(t => t.name === idCurrentTable)) idCurrentTable = tabs[0].name;
-    // 身份库只维护一条权利链条：主体 → 授权 → 客体 → 过程 → 审计，分组显式标出。
+    // 资源调度中心只维护一条权利链条：主体 → 授权 → 客体 → 过程 → 审计，分组显式标出。
     let lastGroup = '';
     const chipHtml = tabs.map(t => {
       let head = '';

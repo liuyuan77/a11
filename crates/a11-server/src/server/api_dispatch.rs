@@ -116,18 +116,18 @@ pub(crate) fn dispatch_content(
         if is_full {
             tx.execute(
                 &format!(
-                    "INSERT INTO res.{hist} \
+                    "INSERT INTO chain.{hist} \
                      (seq,start,next_id,block,device_id,uploader,created_at,target_user,archived_at) \
                      SELECT seq,start,next_id,block,device_id,uploader,created_at,target_user,?1 \
-                     FROM res.{table}"
+                     FROM chain.{table}"
                 ),
                 params![now],
             )?;
-            tx.execute(&format!("DELETE FROM res.{table}"), [])?;
+            tx.execute(&format!("DELETE FROM chain.{table}"), [])?;
         }
         tx.execute(
             &format!(
-                "INSERT INTO res.{table} (start,next_id,block,device_id,uploader,created_at,target_user) \
+                "INSERT INTO chain.{table} (start,next_id,block,device_id,uploader,created_at,target_user) \
                  VALUES (?1,?2,?3,'',?4,?5,?6)"
             ),
             params![
@@ -358,7 +358,7 @@ mod tests {
             let db = st.db.lock().unwrap();
             let (n, target): (i64, i64) = db
                 .query_row(
-                    "SELECT COUNT(*), MAX(target_user) FROM res.hr_chain",
+                    "SELECT COUNT(*), MAX(target_user) FROM chain.hr_chain",
                     [],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
@@ -440,7 +440,7 @@ mod tests {
             let db = st.db.lock().unwrap();
             let json = serde_json::to_string(&sample_block(now)).unwrap();
             db.execute(
-                "INSERT INTO res.hr_chain (start,next_id,block,device_id,uploader,created_at,target_user) \
+                "INSERT INTO chain.hr_chain (start,next_id,block,device_id,uploader,created_at,target_user) \
                  VALUES (?1,?2,?3,'','1',0,0)",
                 params![now.to_string(), (now + 1).to_string(), json],
             )

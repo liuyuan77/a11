@@ -177,7 +177,7 @@ mod tests {
         }
     }
 
-    const URL: &str = "https://10.17.1.169:42024";
+    const URL: &str = a11::DEFAULT_SERVER_URL;
     const T0: i64 = 1_000_000;
 
     fn grant(days: i64) -> OfflineGrant {

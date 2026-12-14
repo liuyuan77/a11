@@ -1,9 +1,10 @@
 //! 身份库只读预览：表结构（字段信息）+ 表内容。
 //!
 //! 口径与管理口「身份库阅读」一致：
-//! - 覆盖身份库 8 张表（users / departments / department_members /
-//!   terminals / monitors / terminal_macs / terminal_disks / app_log 运行日志），
-//!   app_log v3.7 归位身份库；会话库不在预览范围；
+//! - 覆盖身份库 7 张表（users / departments / department_members /
+//!   terminals / terminal_macs / terminal_disks / app_log 运行日志），
+//!   app_log v3.7 归位身份库；显示器 monitors 作为 IT 资产副本已废除；
+//!   会话库不在预览范围；
 //! - 结构信息展示真实列（含 password 列名，便于核对建库结果），
 //!   但表内容**永不展示 password 哈希**；
 //! - 领域 id 转线上字符串、身份证解压、UUID / ProcessorId / 时间列解码后展示，
@@ -59,17 +60,6 @@ const TABLE_SPECS: &[TableSpec] = &[
               no, asset_no, department, owner, owner_suffix, security_level, usage, location, \
               usage_state, purchase_date, state, edit_mask, last_hello, audit \
               FROM terminals ORDER BY id LIMIT 200",
-    },
-    TableSpec {
-        name: "monitors",
-        label: "显示器（独立资产项；部门/责任人为 id、使用情况为枚举、购机日期为内部 i64）",
-        headers: &[
-            "id", "asset_no", "brand_model", "department", "owner", "owner_suffix",
-            "location", "usage", "purchase_date",
-        ],
-        sql: "SELECT id, asset_no, brand_model, department, owner, owner_suffix, location, \
-              CASE usage WHEN 1 THEN '在用' WHEN 2 THEN '报废' ELSE '' END, \
-              purchase_date FROM monitors ORDER BY asset_no LIMIT 200",
     },
     TableSpec {
         name: "terminal_macs",
@@ -482,8 +472,8 @@ mod tests {
         assert!(p.error.is_none(), "预览读取失败：{:?}", p.error);
         assert_eq!(
             p.tables.len(),
-            8,
-            "身份库应有 8 张表（含 app_log 和三张终端独立表）"
+            7,
+            "身份库应有 7 张表（含 app_log 和两张认定锚点表；monitors 已废除）"
         );
         let terminals = p.tables.iter().find(|t| t.name == "terminals").unwrap();
         assert!(terminals.headers.iter().any(|h| h == "state"));
@@ -492,9 +482,10 @@ mod tests {
         assert!(!terminals.headers.iter().any(|h| h == "mac_set"));
         assert!(!terminals.headers.iter().any(|h| h == "status"));
         assert!(!terminals.headers.iter().any(|h| h == "first_seen"));
-        for name in ["monitors", "terminal_macs", "terminal_disks"] {
-            assert!(p.tables.iter().any(|t| t.name == name), "缺少独立表 {name}");
+        for name in ["terminal_macs", "terminal_disks"] {
+            assert!(p.tables.iter().any(|t| t.name == name), "缺少认定锚点表 {name}");
         }
+        assert!(!p.tables.iter().any(|t| t.name == "monitors"), "monitors 已随 IT 资产副本废除");
         let users = p.tables.iter().find(|t| t.name == "users").unwrap();
         // 结构信息展示真实列（含 password 列名，便于核对建库结果）。
         assert!(users.columns.iter().any(|c| c.name == "password"));

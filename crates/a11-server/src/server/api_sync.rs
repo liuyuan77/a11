@@ -45,7 +45,7 @@ const HISTORY_TABLE: &str = "hr_chain_history";
 fn ensure_tables(state: &AppState) -> Result<()> {
     let db = state.db.lock().unwrap();
     db.execute_batch(&format!(
-        "CREATE TABLE IF NOT EXISTS res.{CHAIN_TABLE} (\
+        "CREATE TABLE IF NOT EXISTS chain.{CHAIN_TABLE} (\
              seq INTEGER PRIMARY KEY AUTOINCREMENT,\
              start TEXT NOT NULL,\
              next_id TEXT NOT NULL,\
@@ -55,7 +55,7 @@ fn ensure_tables(state: &AppState) -> Result<()> {
              created_at INTEGER NOT NULL,\
              target_user INTEGER NOT NULL DEFAULT 0\
          );\
-         CREATE TABLE IF NOT EXISTS res.{HISTORY_TABLE} (\
+         CREATE TABLE IF NOT EXISTS chain.{HISTORY_TABLE} (\
              seq INTEGER NOT NULL,\
              start TEXT NOT NULL,\
              next_id TEXT NOT NULL,\
@@ -234,18 +234,18 @@ pub(crate) fn push_hr_block(
         // 清缓存转历史：当前链整表搬迁，历史不丢。
         tx.execute(
             &format!(
-                "INSERT INTO res.{HISTORY_TABLE} \
+                "INSERT INTO chain.{HISTORY_TABLE} \
                  (seq,start,next_id,block,device_id,uploader,created_at,archived_at) \
                  SELECT seq,start,next_id,block,device_id,uploader,created_at,?1 \
-                 FROM res.{CHAIN_TABLE}"
+                 FROM chain.{CHAIN_TABLE}"
             ),
             params![now],
         )?;
-        tx.execute(&format!("DELETE FROM res.{CHAIN_TABLE}"), [])?;
+        tx.execute(&format!("DELETE FROM chain.{CHAIN_TABLE}"), [])?;
     }
     tx.execute(
         &format!(
-            "INSERT INTO res.{CHAIN_TABLE} (start,next_id,block,device_id,uploader,created_at) \
+            "INSERT INTO chain.{CHAIN_TABLE} (start,next_id,block,device_id,uploader,created_at) \
              VALUES (?1,?2,?3,?4,?5,?6)"
         ),
         params![
@@ -296,7 +296,7 @@ pub(crate) fn pull_hr_blocks(
         let db = state.db.lock().unwrap();
         // 投递过滤：公开块人人可拉；盘古定向块只给目标本人（等其设备出现再下传）。
         let mut stmt = db.prepare(&format!(
-            "SELECT seq, block FROM res.{CHAIN_TABLE} \
+            "SELECT seq, block FROM chain.{CHAIN_TABLE} \
              WHERE seq > ?1 AND (target_user=0 OR target_user=?2) ORDER BY seq LIMIT ?3"
         ))?;
         stmt.query_map(params![cursor, me, take], |r| {

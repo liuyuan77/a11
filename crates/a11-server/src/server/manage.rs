@@ -102,7 +102,7 @@ impl ManageState {
     }
 }
 
-/// 组装管理口路由：管理页 + 登录 + 状态 + 配置 + 关停 + 身份库阅读（只读）。
+/// 组装管理口路由：管理页 + 登录 + 状态 + 配置 + 关停 + 资源调度中心阅读（只读）。
 pub(crate) fn build_router(state: ManageState) -> Router {
     Router::new()
         .route("/", get(index))
@@ -380,7 +380,7 @@ fn signal_stop(
 }
 
 // ============================================================
-// 身份库阅读（回环只读）：用来检查分库/字段/数据的实行情况
+// 资源调度中心阅读（回环只读）：用来检查分库/字段/数据的实行情况
 //
 // 设计约束：
 // - 只能读，不能改；所有列显式白名单，password 哈希永不进入任何视图；
@@ -410,9 +410,9 @@ struct IdentityTable {
     guid_cols: &'static [usize],
 }
 
-/// 阅读页「表内容」可点开的表 = **身份库维护的那条权利链条**（用户 2026-12-07 定调）。
+/// 阅读页「表内容」可点开的表 = **资源调度中心维护的那条权利链条**（用户 2026-12-07 定调）。
 ///
-/// 身份库的职责只有一件：**把权利链条维护完整**——谁（主体）经什么授权（关系）
+/// 资源调度中心的职责只有一件：**把权利链条维护完整**——谁（主体）经什么授权（关系）
 /// 拥有哪些资源（客体），以及权利怎么转移（过程）。所以阅读页按链条顺序列出，
 /// 不按存储顺序列：
 ///
@@ -421,11 +421,11 @@ struct IdentityTable {
 /// - 授权：`device_users`（机器给谁用）、`terminal_requests`（入台账前的暂存）；
 /// - 客体：`resource_types`（类型模板）、`resources`（`owner_id` 是归属唯一真源）；
 /// - 过程：`resource_migrations`（六步移交）、`flows` / `flow_steps`（棒在谁手上）；
-/// - 审计：`app_log`。
+/// - 审计：`app_log`（真源在信息中心 a11_info.db，中心库内为运行副本）。
 ///
-/// **不在此清单**：`res` 库的 IT 资产台账（`res.terminals` 25 列 / `res.monitors` /
-/// `res.it_assets` / 块链）——那是**另一份资源**，走资源同步下发给客户端，
-/// 管理口不读 res 库；会话表在 `a11_message.db`，同理不属身份库。
+/// **不在此清单**：IT 资产台账关系副本（it_terminals / 显示器 / it_assets）已废除，
+/// 资产信息只在 `chain` 库的块链；显示器已不在终端身份确认名单、中心不收录。
+/// macs / disks 是认定锚点（非资产副本），列在「主体」分组。会话表在 `a11_message.db`。
 const READABLE_TABLE_NAMES: &[&str] = &[
     "users",
     "departments",
@@ -495,7 +495,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             guid_cols: &[],
         },
         "terminals" => IdentityTable {
-            label: "终端台账（身份库副本：11 列 = 认定锚点 + 归属 + 状态；资产明细在 IT 库 res.terminals）",
+            label: "终端台账（中心副本：11 列 = 认定锚点 + 归属 + 状态；显示器不收录；资产明细随 0 包进 it_chain，不落关系表）",
             headers: &[
                 "id", "machine_guid", "system_uuid", "cpu", "department", "owner",
                 "owner_suffix", "state", "edit_mask", "last_hello", "audit",
@@ -680,11 +680,11 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             mac_cols: &[],
             guid_cols: &[],
         },
-        // 运行日志 v3.7 归位身份库 main.app_log：id 自带时间（低 48 位）与类型（高 14 位 kind），无 ts 列。
+        // 运行日志真源在信息中心 a11_info.db 的 app_log，中心 main.app_log 为运行副本：id 自带时间（低 48 位）与类型（高 14 位 kind），无 ts 列。
         // 时间已编码进 id 低 48 位、类型在高 14 位（kind）：一列 id 直接还原成可读时间，
         // 不再单列展示裸 id + 还原时间（那就成了重复的两列）。类型列由高位 kind 现算。
         "app_log" => IdentityTable {
-            label: "运行日志（启动诊断 + 业务审计，结构化；存于身份库）",
+            label: "运行日志（启动诊断 + 业务审计，结构化；真源在信息中心，中心库内为副本）",
             headers: &["时间", "类型", "级别", "来源", "事件", "主体", "详情"],
             // 第 0 列 id 按低 48 位还原成时间（id_time_cols）；第 1 列按高位 kind 现算类型名。
             // 排序直接用 id（高位类型固定时，id 大小即时间先后）。
@@ -769,7 +769,7 @@ async fn identity_overview(State(st): State<ManageState>, headers: HeaderMap) ->
         Ok(v) => v,
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
-    st.app.audit("mgmt_identity_read", "0", "身份库阅读：总览与结构核对");
+    st.app.audit("mgmt_identity_read", "0", "资源调度中心阅读：总览与结构核对");
     json_ok(json!({ "ok": true, "data": data }))
 }
 
@@ -778,7 +778,6 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
 
     let db_path = a11::db::identity_db_path();
     let msg_path = a11::db::message_db_path(&db_path).to_string_lossy().into_owned();
-    let res_path = a11::db::resource_db_path(&db_path).to_string_lossy().into_owned();
     let info_path = a11::db::info_db_path(&db_path).to_string_lossy().into_owned();
     let chain_path = a11::db::chain_db_path(&db_path).to_string_lossy().into_owned();
     let db = st.app.db.lock().unwrap();
@@ -792,7 +791,14 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
     };
     let main_tables = table_names("main")?;
     let msg_tables = table_names("msg")?;
-    let res_tables = table_names("res")?;
+    // IT 资产关系副本（it_terminals / it_assets / monitors）已全部废除：服务器 IT
+    // 资源副本就是 it_chain 增量链。中心 main 只保留两张认定锚点表（macs / disks），
+    // 它们是设备重装/克隆识别的实时数据源，不是资产副本。
+    let it_ledger_tables: Vec<String> = ["terminal_macs", "terminal_disks"]
+        .iter()
+        .filter(|t| main_tables.contains(&t.to_string()))
+        .map(|t| t.to_string())
+        .collect();
     let info_tables = table_names("info")?;
     let chain_tables = table_names("chain")?;
 
@@ -859,12 +865,12 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
         "identity": {
             "db": db_path,
             "message_db": msg_path,
-            "resource_db": res_path,
+            "resource_db": "（IT 资产副本已废除：服务器只有 it_chain 增量链；认定锚点在中心 main）",
             "info_db": info_path,
             "chain_db": chain_path,
             "db_exists": std::path::Path::new(&db_path).exists(),
             "message_exists": std::path::Path::new(&msg_path).exists(),
-            "resource_exists": std::path::Path::new(&res_path).exists(),
+            "resource_exists": !it_ledger_tables.is_empty(),
             "info_exists": std::path::Path::new(&info_path).exists(),
             "chain_exists": std::path::Path::new(&chain_path).exists(),
             "audit_log": audit_path,
@@ -875,7 +881,7 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
         "schema": schema_view,
         "main_tables": main_tables,
         "message_tables": msg_tables,
-        "resource_tables": res_tables,
+        "resource_tables": it_ledger_tables,
         "info_tables": info_tables,
         "chain_tables": chain_tables,
         "tables": tables,
@@ -897,7 +903,7 @@ async fn identity_table(
         return json_err(StatusCode::UNAUTHORIZED, "未登录管理口");
     }
     let Some(spec) = identity_table_spec(&q.name) else {
-        return json_err(StatusCode::BAD_REQUEST, "未知表名（仅可阅读身份库白名单表）");
+        return json_err(StatusCode::BAD_REQUEST, "未知表名（仅可阅读资源调度中心白名单表）");
     };
     let (headers, rows) = {
         let db = st.app.db.lock().unwrap();
@@ -909,7 +915,7 @@ async fn identity_table(
     st.app.audit(
         "mgmt_identity_read",
         "0",
-        &format!("身份库阅读：表 {}（{} 行）", q.name, rows.len()),
+        &format!("资源调度中心阅读：表 {}（{} 行）", q.name, rows.len()),
     );
     json_ok(json!({
         "ok": true,
@@ -1031,7 +1037,7 @@ fn default_audit_lines() -> usize {
     100
 }
 
-/// 审计日志尾部：验证「阅读身份库会留痕」这一实行情况本身。
+/// 审计日志尾部：验证「阅读资源调度中心会留痕」这一实行情况本身。
 async fn identity_audit(
     State(st): State<ManageState>,
     headers: HeaderMap,
@@ -1044,7 +1050,7 @@ async fn identity_audit(
     st.app.audit(
         "mgmt_identity_read",
         "0",
-        &format!("身份库阅读：审计日志尾部（{n} 行）"),
+        &format!("资源调度中心阅读：审计日志尾部（{n} 行）"),
     );
     let path = st.app.config.audit_log.clone();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
@@ -1163,7 +1169,7 @@ mod tests {
                 "身份表 {name} 必须可阅读"
             );
         }
-        // app_log 是运行日志（身份库），可读但不属于身份结构核对清单，属预期例外。
+        // app_log 是运行日志（真源在信息中心），可读但不属于中心结构核对清单，属预期例外。
         assert_eq!(
             READABLE_TABLE_NAMES.len(),
             EXPECTED_IDENTITY_SCHEMA.len() + 1

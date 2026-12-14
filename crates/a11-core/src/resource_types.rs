@@ -36,6 +36,7 @@ pub const STANDARD_RESOURCE_TYPES: &[ResourceTypeSeed] = &[
     ResourceTypeSeed { id: 1, code: "res_hr", name: "人事资源", storage_mode: 1 },
     ResourceTypeSeed { id: 2, code: "res_it", name: "IT资源", storage_mode: 1 },
     ResourceTypeSeed { id: 3, code: "res_identity", name: "身份库资源", storage_mode: 2 },
+    ResourceTypeSeed { id: 4, code: "res_info", name: "信息中心资源", storage_mode: 2 },
 ];
 
 /// 盘古建库时播种标准资源类型（幂等：已有 code 或 id 不覆盖）。
@@ -103,10 +104,11 @@ mod tests {
         let conn = crate::db::create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
 
         let first = list_resource_types(&conn).unwrap();
-        assert_eq!(first.len(), 3, "开天应播种 3 条标准资源类型");
+        assert_eq!(first.len(), 4, "开天应播种 4 条标准资源类型");
         assert_eq!(first[0].1, "res_hr");
         assert_eq!(first[1].1, "res_it");
         assert_eq!(first[2].1, "res_identity");
+        assert_eq!(first[3].1, "res_info");
 
         // 再播种一次应全部忽略，不新增、不覆盖。
         let changed = seed_resource_types(&conn).unwrap();

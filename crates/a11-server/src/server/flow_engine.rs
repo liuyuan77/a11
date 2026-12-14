@@ -252,13 +252,13 @@ fn sync_conv_readers(state: &AppState, resource_id: i64, group_id: i64) -> Resul
     let server = server_id(state)?;
     let db = state.db.lock().unwrap();
     db.execute(
-        "INSERT OR REPLACE INTO res.block_readers (scope,resource_id,principal_id,role) \
+        "INSERT OR REPLACE INTO main.block_readers (scope,resource_id,principal_id,role) \
          VALUES (?1,?2,?3,?4)",
         params![SCOPE_CHAT, resource_id, server, crate::api_resource::ROLE_OWN],
     )?;
     for m in members {
         db.execute(
-            "INSERT OR REPLACE INTO res.block_readers (scope,resource_id,principal_id,role) \
+            "INSERT OR REPLACE INTO main.block_readers (scope,resource_id,principal_id,role) \
              VALUES (?1,?2,?3,?4)",
             params![SCOPE_CHAT, resource_id, m, crate::api_resource::ROLE_READ],
         )?;
@@ -708,7 +708,7 @@ mod tests {
         assert_eq!(n, 1, "一群一资源");
         let own: i64 = db
             .query_row(
-                "SELECT COUNT(*) FROM res.block_readers \
+                "SELECT COUNT(*) FROM main.block_readers \
                  WHERE scope=?1 AND resource_id=?2 AND role=?3",
                 params![SCOPE_CHAT, r1, ROLE_OWN],
                 |r| r.get(0),
@@ -718,7 +718,7 @@ mod tests {
         for m in members {
             let read: i64 = db
                 .query_row(
-                    "SELECT COUNT(*) FROM res.block_readers \
+                    "SELECT COUNT(*) FROM main.block_readers \
                      WHERE scope=?1 AND resource_id=?2 AND principal_id=?3 AND role=?4",
                     params![SCOPE_CHAT, r1, m, ROLE_READ],
                     |r| r.get(0),

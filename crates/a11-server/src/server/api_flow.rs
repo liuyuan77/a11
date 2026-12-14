@@ -9,8 +9,8 @@
 //!   拥有者」，IT 确认时默认沿用它，可改。
 //! - **第一棒 = IT 拥有者**（`receiver_of`）：只有他能拉、能确认。
 //! - **确认即入库**（`resolve_flow`）：IT 确认前设备只在 `terminal_requests`
-//!   暂存（握手不写台账，见 `api_terminal`）；确认时同一事务把行搬进
-//!   `main.terminals` + `res.terminals`，资产块投影进 `it_assets`，然后关单。
+//!   暂存（握手不写台账，见 `api_terminal`）；确认时同一事务把行搬进 11 列
+//!   `main.terminals`，资产块随 0 包进 `it_chain`（IT 资产关系副本已废除），然后关单。
 //! - **确认后可离线**：设备入库后握手返回 `confirmed`，女娲才签发离线凭据。
 //!
 //! 旧实现在 `res.flow_cache` 里存「块原文 + 基线游标」，状态机只有 1/2，
@@ -421,8 +421,9 @@ fn decide_owner(
 /// # 入库（用户 2026-12-06 定调）
 ///
 /// 确认前设备只在 `terminal_requests` 暂存。确认时同一事务完成：
-/// 搬行进 `main.terminals`（owner = 刚定的归属）→ 同步 `res.terminals` 锚点
-/// → 暂存行置 1（已入库）→ 关单。之后握手才会返回 confirmed、才允许离线。
+/// 搬行进 11 列 `main.terminals`（锚点 + owner = 刚定的归属）→ 暂存行置 1
+/// （已入库）→ 关单。资产字段随 0 包进 `it_chain`，IT 资产关系副本已废除。
+/// 之后握手才会返回 confirmed、才允许离线。
 pub(crate) fn resolve_flow(
     state: &AppState,
     session: &Arc<Session>,
@@ -536,10 +537,6 @@ pub(crate) fn resolve_flow(
                      VALUES (?1,?2,?3,?4,?5,?6,'',0,0,?7,?8)",
                     params![id, mguid, uuid, cpu_i, dept, owner, now, audit],
                 )?;
-                // 锚点同步进 IT 源库（与握手续报同一函数，保证同构）。
-                crate::api_terminal::publish_terminal_to_it_source(
-                    &tx, id, &mguid, &uuid, cpu_i,
-                )?;
                 id
             }
         };
@@ -549,16 +546,11 @@ pub(crate) fn resolve_flow(
              WHERE machine_guid=?4 AND state<>1",
             params![owner, now, me_raw, guid],
         )?;
-        // ③ 归属写进 IT 源库：投影方向是「源库 → 身份副本」，只在副本改 owner
-        //    会被下一次 project_sources 覆盖回 0，所以两处必须同值。
+        // 归属只在 11 列 terminals 上维护：it_terminals 副本已废除（2026-12-14），
+        // 不再有「副本改 owner 被 project_sources 覆盖回 0」的问题。
+        // ③ 合并结果按增量块追加进 it 链（与 push_it_block 同存储语义，不解读）。
         tx.execute(
-            "UPDATE res.terminals SET owner=?1, \
-             department=(SELECT department FROM main.terminals WHERE id=?2) WHERE id=?2",
-            params![owner, tid],
-        )?;
-        // ④ 合并结果按增量块追加进 it 链（与 push_it_block 同存储语义，不解读）。
-        tx.execute(
-            "INSERT INTO res.it_chain (start,next_id,block,device_id,uploader,created_at) \
+            "INSERT INTO chain.it_chain (start,next_id,block,device_id,uploader,created_at) \
              VALUES (?1,?2,?3,?4,?5,?6)",
             params![
                 block_id_to_wire(block.id.time_bits()),
@@ -593,10 +585,9 @@ pub(crate) fn resolve_flow(
         (payload.device_id, owner)
     };
 
-    // ⑤ 投影（事务外，与 push_it_block 一致）：资产明细 + 源库字段 + 身份副本。
-    let assets = crate::api_resource::project_it_block(block)?;
-    crate::api_resource::store_projected_assets(state, &assets)?;
-    crate::api_resource::store_projected_source_terminals(state, block)?;
+    // ⑤ 投影（事务外，与 push_it_block 一致）：只投影人事副本。
+    //    资产明细随 0 包进 it_chain，it_terminals / it_assets 副本已废除；
+    //    设备锚点/归属由本流程与握手直接写入 11 列 terminals（2026-12-14 定调）。
     {
         let db = state.db.lock().unwrap();
         a11::db::project_sources(&db)?;
@@ -811,10 +802,13 @@ mod tests {
                 .query_row("SELECT owner FROM main.terminals WHERE id=?1", params![tid], |r| r.get(0))
                 .unwrap();
             assert_eq!(owner, 300, "确认后设备归属 = IT 指定的人（不是默认提交人）");
-            let n: i64 = db
-                .query_row("SELECT COUNT(*) FROM res.terminals WHERE id=?1", params![tid], |r| r.get(0))
+            let anchored: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM main.terminals WHERE id=?1 AND length(machine_guid)=16",
+                    params![tid], |r| r.get(0),
+                )
                 .unwrap();
-            assert_eq!(n, 1, "锚点应同步进 IT 源库");
+            assert_eq!(anchored, 1, "锚点应直接写进 11 列 terminals（it_terminals 已废除）");
             let (state, req_owner): (i64, i64) = db
                 .query_row(
                     "SELECT state, owner_id FROM main.terminal_requests WHERE id=?1",

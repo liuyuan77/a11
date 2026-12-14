@@ -31,9 +31,9 @@ pub struct ScopeResource {
 }
 
 impl ScopeResource {
-    /// 是否交给服务器（身份库固定走这条，不选人）。
+    /// 是否交给服务器（身份库 / 信息中心固定走这条，不选人）。
     pub fn to_server(&self) -> bool {
-        self.code == "res_identity"
+        matches!(self.code.as_str(), "res_identity" | "res_info")
     }
 }
 
@@ -49,7 +49,7 @@ pub struct MigrationItem {
     pub my_role: String,
 }
 
-/// 读身份库里的三份资源（开天初期均归盘古，移交后各归其主）。
+/// 读调度中心里的四份资源（开天初期均归盘古，移交后各归其主；身份库/信息中心归服务器）。
 pub fn list_scope_resources(identity_db: &str) -> Result<Vec<ScopeResource>> {
     let conn = Connection::open(identity_db)
         .with_context(|| format!("打开身份库失败：{identity_db}"))?;
@@ -58,8 +58,8 @@ pub fn list_scope_resources(identity_db: &str) -> Result<Vec<ScopeResource>> {
          FROM main.resources r \
          JOIN main.resource_types t ON t.id=r.kind_id \
          LEFT JOIN main.users u ON u.id=r.owner_id \
-         WHERE t.code IN ('res_hr','res_it','res_identity') \
-         ORDER BY CASE t.code WHEN 'res_identity' THEN 2 ELSE 1 END, t.code",
+         WHERE t.code IN ('res_hr','res_it','res_identity','res_info') \
+         ORDER BY CASE t.code WHEN 'res_identity' THEN 2 WHEN 'res_info' THEN 3 ELSE 1 END, t.code",
     )?;
     let rows = stmt
         .query_map([], |r| {
@@ -230,7 +230,7 @@ mod tests {
 
     #[test]
     fn three_scopes_and_identity_goes_to_server() {
-        // 三类库都参与移交；身份库的接收方是服务器（不选人），HR/IT 选人。
+        // 四类库都参与移交；身份库/信息中心的接收方是服务器（不选人），HR/IT 选人。
         let identity = ScopeResource {
             id: 1,
             name: "身份副本".into(),
@@ -239,6 +239,14 @@ mod tests {
             owner_name: String::new(),
         };
         assert!(identity.to_server());
+        let info = ScopeResource {
+            id: 4,
+            name: "信息中心".into(),
+            code: "res_info".into(),
+            owner: 0,
+            owner_name: String::new(),
+        };
+        assert!(info.to_server());
         for code in ["res_hr", "res_it"] {
             let r = ScopeResource {
                 id: 2,

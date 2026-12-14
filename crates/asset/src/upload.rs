@@ -22,7 +22,7 @@ use a11_terminal::LocalTerminal;
 /// 上传参数（GUI 表单 / CLI 参数）。
 #[derive(Debug, Clone)]
 pub struct UploadParams {
-    /// 服务端根地址，如 `https://192.168.1.10:42024`（自签证书自动接受）。
+    /// 服务端根地址，默认 `a11::DEFAULT_SERVER_URL`（自签证书自动接受）。
     pub server: String,
     /// 登录工号（十进制串，默认 "1" = 资产工具匿名用户）。
     pub login_id: String,

@@ -275,7 +275,7 @@ fn cli_init_slim(args: &[String]) -> anyhow::Result<()> {
     a11::db::project_sources(&conn).context("本机终端投影进身份副本失败")?;
     // 移交前置：读者表就绪（三类 own 挂 0 号，幂等；见 a11::transfer）。
     a11::transfer::ensure_block_readers(&conn)?;
-    println!("[pangu] 瘦身身份库就绪：{db_path}（terminals 11 列；monitors→res.monitors；读者表已初始化）");
+    println!("[pangu] 瘦身调度中心就绪：{db_path}（terminals 11 列；IT 资产副本已废除，只有 it_chain 增量链；认定锚点 main.terminal_macs / main.terminal_disks；读者表已初始化）");
     Ok(())
 }
 
@@ -427,12 +427,23 @@ enum Tab {
 }
 
 /// 分发页的持久设置：服务器地址与 0 号口令（与 exe 同目录的 pangu_settings.json）。
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct DispatchSettings {
-    #[serde(default)]
+    #[serde(default = "default_server")]
     server: String,
     #[serde(default)]
     password: String,
+}
+
+/// 服务器固定后，盘古的分发页/移交页统一预填默认地址（2026-12-14 定调）。
+fn default_server() -> String {
+    a11::DEFAULT_SERVER_URL.to_string()
+}
+
+impl Default for DispatchSettings {
+    fn default() -> Self {
+        Self { server: default_server(), password: String::new() }
+    }
 }
 
 impl DispatchSettings {
@@ -441,10 +452,15 @@ impl DispatchSettings {
         Some(exe.parent()?.join("pangu_settings.json"))
     }
     fn load() -> Self {
-        Self::path()
+        let mut st: Self = Self::path()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // 老配置留空时不再要求手填，直接补固定服务器地址。
+        if st.server.trim().is_empty() {
+            st.server = default_server();
+        }
+        st
     }
     fn save(&self) {
         if let Some(p) = Self::path() {
@@ -906,7 +922,7 @@ impl PanguApp {
                 ui.add(
                     egui::TextEdit::singleline(&mut d.server)
                         .desired_width(260.0)
-                        .hint_text("https://192.168.1.10:42024"),
+                        .hint_text(a11::DEFAULT_SERVER_URL),
                 );
                 ui.label("0 号口令：");
                 ui.add(
@@ -1135,7 +1151,7 @@ impl PanguApp {
                 ui.add(
                     egui::TextEdit::singleline(&mut m.server)
                         .desired_width(260.0)
-                        .hint_text("https://192.168.1.10:42024"),
+                        .hint_text(a11::DEFAULT_SERVER_URL),
                 );
                 ui.label("0 号口令：");
                 ui.add(

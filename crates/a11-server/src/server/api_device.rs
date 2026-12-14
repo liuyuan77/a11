@@ -534,7 +534,7 @@ mod tests {
         {
             let db = st.db.lock().unwrap();
             db.execute(
-                "INSERT INTO res.block_readers (scope,resource_id,principal_id,role) \
+                "INSERT INTO main.block_readers (scope,resource_id,principal_id,role) \
                  VALUES ('it',0,100,2)",
                 [],
             )
@@ -546,12 +546,12 @@ mod tests {
         {
             let db = st.db.lock().unwrap();
             db.execute(
-                "DELETE FROM res.block_readers WHERE scope='it' AND principal_id=100",
+                "DELETE FROM main.block_readers WHERE scope='it' AND principal_id=100",
                 [],
             )
             .unwrap();
             db.execute(
-                "INSERT INTO res.block_readers (scope,resource_id,principal_id,role) \
+                "INSERT INTO main.block_readers (scope,resource_id,principal_id,role) \
                  VALUES ('it',0,200,2)",
                 [],
             )
@@ -571,7 +571,7 @@ mod tests {
         {
             let db = st.db.lock().unwrap();
             db.execute(
-                "INSERT INTO res.block_readers (scope,resource_id,principal_id,role) \
+                "INSERT INTO main.block_readers (scope,resource_id,principal_id,role) \
                  VALUES ('it',0,100,2)",
                 [],
             )

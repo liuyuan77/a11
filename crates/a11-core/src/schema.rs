@@ -4,9 +4,11 @@
 //! 历史上 full / slim 双版 schema 与重复索引定义并存于 db.rs，是"结构未定稿"的根因；
 //! 本次收敛为单一真源，行为完全不变。
 //!
-//! - full 版（[`IDENTITY_SCHEMA`]）：terminals 25 列、monitors 在 main，兼容旧建库入口；
-//! - slim 版（[`IDENTITY_SCHEMA_SLIM`]）：terminals 11 列、monitors 外迁 res，生产在用；
-//! - 定稿结构以 slim 为准（见生产库实测）。
+//! - full 版（[`IDENTITY_SCHEMA`]）：terminals 25 列，兼容旧建库入口；
+//! - slim 版（[`IDENTITY_SCHEMA_SLIM`]）：terminals 11 列，生产在用；
+//! - 定稿结构以 slim 为准（见生产库实测）。显示器 monitors 与 IT 资产副本
+//!   （it_terminals / it_assets）已废除——服务器 IT 资源副本只有增量链 it_chain；
+//!   认定锚点 macs / disks 留 main（见 [`IT_SOURCE_SCHEMA`]）。
 
 use crate::model::DEPARTMENT_ROOT_ID;
 
@@ -60,18 +62,6 @@ pub const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              last_hello INTEGER NOT NULL DEFAULT 0,   -- 最近握手时间，内部 i64 毫秒
              audit TEXT NOT NULL DEFAULT '[]'         -- 事件流水 JSON（append-only，IT 核实依据）
          );
-         -- 显示器：独立资产项，与主机多对 1；id 为领域 Id（kind=Monitor），asset_no 唯一。
-         CREATE TABLE IF NOT EXISTS monitors (
-             id INTEGER PRIMARY KEY,
-             asset_no TEXT NOT NULL DEFAULT '',       -- 固定资产编号（含 /N），唯一
-             brand_model TEXT NOT NULL DEFAULT '',    -- 品牌及型号
-             department INTEGER NOT NULL DEFAULT 0,   -- 部门 id（领域 Id 原始 i64）
-             owner INTEGER NOT NULL DEFAULT 0,        -- 用户 id（领域 Id 原始 i64）
-             owner_suffix TEXT NOT NULL DEFAULT '',   -- 后缀：（公用）/投标专用
-             location TEXT NOT NULL DEFAULT '',       -- 管理字段，不上标签
-             usage INTEGER NOT NULL DEFAULT 1,        -- 使用情况枚举：0=未填 1=在用 2=报废
-             purchase_date INTEGER NOT NULL DEFAULT 0  -- 购机日期：内部 i64 毫秒
-         );
          -- MAC 地址：与主机多对 1；id 为领域 Id（kind=Mac）。
          CREATE TABLE IF NOT EXISTS terminal_macs (
              id INTEGER PRIMARY KEY,
@@ -99,7 +89,6 @@ pub const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
          );
          CREATE INDEX IF NOT EXISTS idx_app_log_id ON app_log(id);
          CREATE INDEX IF NOT EXISTS idx_terminals_guid ON terminals(machine_guid) WHERE length(machine_guid)=16;
-         CREATE UNIQUE INDEX IF NOT EXISTS idx_monitors_asset_no ON monitors(asset_no) WHERE asset_no<>'';
          CREATE INDEX IF NOT EXISTS idx_terminal_macs_tid ON terminal_macs(terminal_id);
          CREATE INDEX IF NOT EXISTS idx_terminal_disks_tid ON terminal_disks(terminal_id);";
 
@@ -300,24 +289,10 @@ pub const INDEX_SCHEMA: &str = "
 /// 保留此别名仅为兼容既有调用点，真源只有 [`INDEX_SCHEMA`] 一处。
 pub const INDEX_SCHEMA_SLIM: &str = INDEX_SCHEMA;
 
-/// 瘦身版资源库建表（盘古建库时在 `res` schema 执行）：
-/// 显示器整表外迁至此（纯资产，无认定锚点；asset_no 唯一口径不变）。
-/// `terminal_macs` / `terminal_disks` 是认定锚点表（macs / disk_serials 与
-/// machine_guid / system_uuid / cpu 同级），**保留在身份库**，不外迁——
-/// 认定状态机须锚点库内自洽，跨库比对会把身份认定耦合到资源库可用性上。
-pub const RESOURCE_SCHEMA_SLIM: &str = "
-         CREATE TABLE IF NOT EXISTS res.monitors (
-             id INTEGER PRIMARY KEY,
-             asset_no TEXT NOT NULL DEFAULT '',
-             brand_model TEXT NOT NULL DEFAULT '',
-             department INTEGER NOT NULL DEFAULT 0,
-             owner INTEGER NOT NULL DEFAULT 0,
-             owner_suffix TEXT NOT NULL DEFAULT '',
-             location TEXT NOT NULL DEFAULT '',
-             usage INTEGER NOT NULL DEFAULT 1,
-             purchase_date INTEGER NOT NULL DEFAULT 0
-         );
-         CREATE UNIQUE INDEX IF NOT EXISTS res.idx_monitors_asset_no ON monitors(asset_no) WHERE asset_no<>'';";
+/// 瘦身版附加建表（2026-12-14 收口）：显示器 `monitors` 已作为 IT 资产副本废除，
+/// 资产信息随 0 包进 `it_chain`；认定锚点表 macs / disks 由 [`IT_SOURCE_SCHEMA`] 建。
+/// 保留空常量兼容 `init_db_at` 的 `res_extra` 参数。
+pub const RESOURCE_SCHEMA_SLIM: &str = "";
 
 /// 资源模型表（建在身份库 `main`，full / slim 两版共用）。
 ///
@@ -534,49 +509,12 @@ pub const IDENTITY_SCHEMA_SLIM: &str = "PRAGMA journal_mode=WAL;
          CREATE INDEX IF NOT EXISTS idx_terminal_disks_tid ON terminal_disks(terminal_id);";
 
 /// IT 源库表结构（`a11_it.db`，盘古先建）：**身份库压缩前的全部字段**。
-/// `terminals` 25 列（认定锚点 + 全部资产参数），`monitors` / macs / disks 为资产附表；
-/// 身份库只从这些表提取 11 列锚点+归属形成瘦身副本。资源侧表（it_assets / 链 /
-/// block_readers）由服务端 `api_resource` 幂等追加；`resources` / `flows` 等结构归盘古
-/// （见 [`RESOURCE_MODEL_SCHEMA`]），服务端只校验与写数据。
+/// IT 资产附表（认定锚点）：macs / disks。
+///
+/// 2026-12-14 收口：IT 资源副本在服务器上只有增量链 `it_chain`（0 包含全部资产信息），
+/// `it_terminals` / `monitors` / `it_assets` 三张关系副本表已废除。macs / disks 不是
+/// 资产副本，而是设备重装/克隆识别的实时锚点（握手直接读写），留在中心 main。
 pub const IT_SOURCE_SCHEMA: &str = "
-         CREATE TABLE IF NOT EXISTS terminals (
-             id INTEGER PRIMARY KEY,
-             machine_guid BLOB NOT NULL DEFAULT x'',
-             system_uuid BLOB NOT NULL DEFAULT x'',
-             cpu INTEGER NOT NULL DEFAULT 0,
-             cpu_model TEXT NOT NULL DEFAULT '',
-             brand_model TEXT NOT NULL DEFAULT '',
-             terminal_kind INTEGER NOT NULL DEFAULT 0,
-             memory TEXT NOT NULL DEFAULT '',
-             gpu TEXT NOT NULL DEFAULT '',
-             os_version TEXT NOT NULL DEFAULT '',
-             os_install_time INTEGER NOT NULL DEFAULT 0,
-             no INTEGER NOT NULL DEFAULT 0,
-             asset_no TEXT NOT NULL DEFAULT '',
-             department INTEGER NOT NULL DEFAULT 0,
-             owner INTEGER NOT NULL DEFAULT 0,
-             owner_suffix TEXT NOT NULL DEFAULT '',
-             security_level TEXT NOT NULL DEFAULT '',
-             usage TEXT NOT NULL DEFAULT '',
-             location TEXT NOT NULL DEFAULT '',
-             usage_state TEXT NOT NULL DEFAULT '在用',
-             purchase_date INTEGER NOT NULL DEFAULT 0,
-             state INTEGER NOT NULL DEFAULT 0,
-             edit_mask INTEGER NOT NULL DEFAULT 0,
-             last_hello INTEGER NOT NULL DEFAULT 0,
-             audit TEXT NOT NULL DEFAULT '[]'
-         );
-         CREATE TABLE IF NOT EXISTS monitors (
-             id INTEGER PRIMARY KEY,
-             asset_no TEXT NOT NULL DEFAULT '',
-             brand_model TEXT NOT NULL DEFAULT '',
-             department INTEGER NOT NULL DEFAULT 0,
-             owner INTEGER NOT NULL DEFAULT 0,
-             owner_suffix TEXT NOT NULL DEFAULT '',
-             location TEXT NOT NULL DEFAULT '',
-             usage INTEGER NOT NULL DEFAULT 1,
-             purchase_date INTEGER NOT NULL DEFAULT 0
-         );
          CREATE TABLE IF NOT EXISTS terminal_macs (
              id INTEGER PRIMARY KEY,
              terminal_id INTEGER NOT NULL,
@@ -590,10 +528,16 @@ pub const IT_SOURCE_SCHEMA: &str = "
              capacity TEXT NOT NULL DEFAULT '',
              disk_type INTEGER NOT NULL DEFAULT 0
          );
-         CREATE INDEX IF NOT EXISTS idx_terminals_guid ON terminals(machine_guid) WHERE length(machine_guid)=16;
-         CREATE INDEX IF NOT EXISTS idx_monitors_asset_no ON monitors(asset_no) WHERE asset_no<>'';
          CREATE INDEX IF NOT EXISTS idx_terminal_macs_tid ON terminal_macs(terminal_id);
          CREATE INDEX IF NOT EXISTS idx_terminal_disks_tid ON terminal_disks(terminal_id);";
+
+/// 认定锚点建库 SQL（并入调度中心 main，取代旧 res 别名）。
+///
+/// 仅建 terminal_macs / terminal_disks 两张认定锚点表；资产副本（it_terminals /
+/// monitors / it_assets）已废除，资产信息随 0 包进 it_chain。建库与 ensure_tables 共用。
+pub fn it_ledger_schema() -> String {
+    IT_SOURCE_SCHEMA.to_string()
+}
 
 /// 把根节点常量展开到建库 SQL（避免 schema 里出现裸 0）。
 pub fn identity_schema() -> String {
@@ -681,24 +625,39 @@ pub fn log_schema() -> String {
 
 /// 增量链库表结构（独立 db：`a11_chain.db`，别名 `chain`）。
 ///
-/// 三条链各保存从 0 id 到现在的全部增量包：拥有者本地"保存"时产出增量包上传，
-/// 服务器按到达顺序追加（id 递增即链序），读者按链 + 游标读取。
-/// payload 为不透明文本（增量包序列化），与 WebDelta 的 serde 口径一致。
-/// 三链结构一致，故用一份模板经 [`chain_schema`] 生成三条建表 SQL。
+/// 四条链（hr / it / info / identity）各保存从 0 id 到现在的全部增量块：拥有者本地
+/// 「保存」时产出块上传，服务器按到达顺序追加（seq 递增即链序），读者按链 + 游标读取。
+/// `block` 为不透明文本（WebDelta 序列化），`target_user` 支持盘古定向分发。
+/// 结构与服务端的块链读写（`api_resource` / `api_sync` / `api_dispatch`）共用同一份，
+/// 彻底替代旧 `res`（IT 源库）内的同构链表。
 const CHAIN_TABLE_TEMPLATE: &str = "
          CREATE TABLE IF NOT EXISTS __CHAIN__ (
-             id INTEGER PRIMARY KEY,
-             kind TEXT NOT NULL DEFAULT '',
-             payload TEXT NOT NULL,
-             source TEXT NOT NULL DEFAULT '',
-             created_at INTEGER NOT NULL DEFAULT 0
+             seq INTEGER PRIMARY KEY AUTOINCREMENT,
+             start TEXT NOT NULL,
+             next_id TEXT NOT NULL,
+             block TEXT NOT NULL,
+             device_id TEXT NOT NULL DEFAULT '',
+             uploader TEXT NOT NULL DEFAULT '',
+             created_at INTEGER NOT NULL,
+             target_user INTEGER NOT NULL DEFAULT 0
          );
-         CREATE INDEX IF NOT EXISTS idx___CHAIN___id ON __CHAIN__(id);";
+         CREATE TABLE IF NOT EXISTS __CHAIN___history (
+             seq INTEGER NOT NULL,
+             start TEXT NOT NULL,
+             next_id TEXT NOT NULL,
+             block TEXT NOT NULL,
+             device_id TEXT NOT NULL DEFAULT '',
+             uploader TEXT NOT NULL DEFAULT '',
+             created_at INTEGER NOT NULL,
+             target_user INTEGER NOT NULL DEFAULT 0,
+             archived_at INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE INDEX IF NOT EXISTS idx___CHAIN___seq ON __CHAIN__(seq);";
 
-/// 增量链库建库 SQL（限定到 `chain` schema，展开三条链）。
+/// 增量链库建库 SQL（限定到 `chain` schema，展开四条链）。
 pub fn chain_schema() -> String {
     let mut out = String::new();
-    for name in ["hr_chain", "it_chain", "info_chain"] {
+    for name in ["hr_chain", "it_chain", "info_chain", "identity_chain"] {
         out.push_str(&CHAIN_TABLE_TEMPLATE.replace("__CHAIN__", name));
         out.push('\n');
     }

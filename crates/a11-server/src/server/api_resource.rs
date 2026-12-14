@@ -14,7 +14,7 @@
 //!
 //! # 读者表
 //!
-//! `res.block_readers(scope, resource_id, principal_id, role)` 统一表达 own/read，
+//! `main.block_readers(scope, resource_id, principal_id, role)` 统一表达 own/read，
 //! 服务器用独立 `Server:id`，不复用 PANGU（`User:0`）。
 
 use std::sync::Arc;
@@ -39,6 +39,8 @@ pub(crate) const ROLE_READ: i64 = 2;
 pub(crate) const SCOPE_HR: &str = "hr";
 pub(crate) const SCOPE_IT: &str = "it";
 pub(crate) const SCOPE_IDENTITY: &str = "identity";
+/// 信息中心（a11_info.db，运行日志真源；2026-12-14 定调移交服务器）。
+pub(crate) const SCOPE_INFO: &str = "info";
 
 /// PANGU（万物起源 / 初始拥有人）。
 const PANGU_ID: i64 = 0;
@@ -56,30 +58,31 @@ fn history_table(scope: &str) -> String {
 /// 老库已建表时用 `ALTER TABLE` 幂等补列（表名限定在 res schema，不接受外部拼接）。
 pub(crate) fn ensure_target_column(db: &rusqlite::Connection, table: &str) -> Result<()> {
     let n: i64 = db.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info(?1,'res') WHERE name='target_user'",
+        "SELECT COUNT(*) FROM pragma_table_info(?1,'chain') WHERE name='target_user'",
         params![table],
         |r| r.get(0),
     )?;
     if n == 0 {
         db.execute_batch(&format!(
-            "ALTER TABLE res.{table} ADD COLUMN target_user INTEGER NOT NULL DEFAULT 0"
+            "ALTER TABLE chain.{table} ADD COLUMN target_user INTEGER NOT NULL DEFAULT 0"
         ))
-        .with_context(|| format!("补 target_user 列失败：res.{table}"))?;
+        .with_context(|| format!("补 target_user 列失败：chain.{table}"))?;
     }
     Ok(())
 }
 
 /// 资源库建表 SQL（纯函数，供生产建表与单测共用，杜绝两份 SQL 漂移）。
 fn schema_statements() -> Vec<String> {
-    let mut v = vec![concat!(
-        "CREATE TABLE IF NOT EXISTS res.block_readers (",
+    // 认定锚点表 macs / disks 在中心 main（IT 资产副本 it_terminals/monitors/it_assets 已废除）。
+    let mut v = vec![a11::db::it_ledger_schema(), concat!(
+        "CREATE TABLE IF NOT EXISTS main.block_readers (",
         "scope TEXT NOT NULL,",
         "resource_id INTEGER NOT NULL,",
         "principal_id INTEGER NOT NULL,",
         "role INTEGER NOT NULL,",
         "PRIMARY KEY (scope, resource_id, principal_id)",
         ");",
-        "CREATE INDEX IF NOT EXISTS res.idx_block_readers_principal ",
+        "CREATE INDEX IF NOT EXISTS idx_block_readers_principal ",
         "ON block_readers(principal_id, scope);",
     ).to_string()];
     // 三类链：it / identity（hr 链由 api_sync 建）。表结构与 hr_chain 同构。
@@ -87,7 +90,7 @@ fn schema_statements() -> Vec<String> {
         let chain = chain_table(scope);
         let hist = history_table(scope);
         v.push(format!(concat!(
-            "CREATE TABLE IF NOT EXISTS res.{chain} (",
+            "CREATE TABLE IF NOT EXISTS chain.{chain} (",
             "seq INTEGER PRIMARY KEY AUTOINCREMENT,",
             "start TEXT NOT NULL,",
             "next_id TEXT NOT NULL,",
@@ -97,7 +100,7 @@ fn schema_statements() -> Vec<String> {
             "created_at INTEGER NOT NULL,",
             "target_user INTEGER NOT NULL DEFAULT 0",
             ");",
-            "CREATE TABLE IF NOT EXISTS res.{hist} (",
+            "CREATE TABLE IF NOT EXISTS chain.{hist} (",
             "seq INTEGER NOT NULL,",
             "start TEXT NOT NULL,",
             "next_id TEXT NOT NULL,",
@@ -110,30 +113,8 @@ fn schema_statements() -> Vec<String> {
             ");",
         ), chain = chain, hist = hist));
     }
-    // IT 资产明细表（锚点 + owner + state 留在 terminals；资产明细进资源库）。
-    v.push(concat!(
-        "CREATE TABLE IF NOT EXISTS res.it_assets (",
-        "id INTEGER PRIMARY KEY,",
-        "terminal_id INTEGER NOT NULL,",
-        "cpu_model TEXT NOT NULL DEFAULT '',",
-        "brand_model TEXT NOT NULL DEFAULT '',",
-        "terminal_kind INTEGER NOT NULL DEFAULT 0,",
-        "memory TEXT NOT NULL DEFAULT '',",
-        "gpu TEXT NOT NULL DEFAULT '',",
-        "os_version TEXT NOT NULL DEFAULT '',",
-        "os_install_time INTEGER NOT NULL DEFAULT 0,",
-        "no INTEGER NOT NULL DEFAULT 0,",
-        "asset_no TEXT NOT NULL DEFAULT '',",
-        "security_level TEXT NOT NULL DEFAULT '',",
-        "usage TEXT NOT NULL DEFAULT '',",
-        "location TEXT NOT NULL DEFAULT '',",
-        "usage_state TEXT NOT NULL DEFAULT '',",
-        "purchase_date INTEGER NOT NULL DEFAULT 0,",
-        "updated_at INTEGER NOT NULL",
-        ");",
-        "CREATE INDEX IF NOT EXISTS res.idx_it_assets_terminal ",
-        "ON it_assets(terminal_id);",
-    ).to_string());
+    // it_assets 已废除（2026-12-14）：服务器 IT 资源副本就是 it_chain 增量链，
+    // 资产明细随流程 0 包进链，不再落地关系表。os_install_time 判定改从链读。
     v
 }
 
@@ -155,75 +136,6 @@ pub(crate) fn ensure_tables(state: &AppState) -> Result<()> {
     Ok(())
 }
 
-/// IT 资源可投影到 `it_assets` 的列（固定顺序；指纹列不在此——机器产生、不可人工改）。
-const IT_ASSET_COLUMNS: &[&str] = &[
-    "cpu_model", "brand_model", "terminal_kind", "memory", "gpu", "os_version",
-    "os_install_time", "no", "asset_no", "security_level", "usage", "location",
-    "usage_state", "purchase_date",
-];
-
-/// 一条 IT 资产的投影结果：资源 id + 终端 id + 按固定列序的资产字段值。
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ProjectedAsset {
-    pub id: i64,
-    pub terminal_id: i64,
-    /// 与 IT_ASSET_COLUMNS 对齐的 (列, 值)；缺省列不写入。
-    pub values: Vec<(String, String)>,
-}
-
-/// IT 块里哪些资源 kind 属于资产项（高 14 位 IdKind）。
-fn is_it_asset_kind(kind: u16) -> bool {
-    matches!(
-        IdKind::from_u16(kind),
-        Some(IdKind::Terminal | IdKind::Monitor | IdKind::Mac | IdKind::Disk)
-    )
-}
-
-/// 从 IT 块解出资产投影（纯函数，不碰库）。
-///
-/// - 载荷按 `Vec<RawChange>` 解码；按 op 处理：删→标记删除，增/改/标记→投影字段。
-/// - 只投影固定资产列；指纹字段（machine_guid/system_uuid/cpu/mac/disk serial）不投影。
-/// - `terminal_id` 取 payload 的 `terminal_id`（资产行携带的归属终端），缺省用资源 id 自身。
-pub(crate) fn project_it_block(block: &SystemDelta) -> Result<Vec<ProjectedAsset>> {
-    let items: Vec<a11::model::RawChange> = block.into_value().map_err(|e| anyhow!(e))?;
-    let mut out = Vec::new();
-    for change in items.iter() {
-        let id = change.resource_id().ok_or_else(|| anyhow!("变更行缺少资源 id（__rid）"))?;
-        let kind = ((id >> 48) & 0x3FFF) as u16;
-        if !is_it_asset_kind(kind) {
-            continue;
-        }
-        if change.op.is_delete() {
-            // 删除：以空字段集表达（调用方据此删除 it_assets 行）。
-            out.push(ProjectedAsset { id, terminal_id: id, values: Vec::new() });
-            continue;
-        }
-        let fields: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_slice(&change.payload).unwrap_or_default();
-        let num = |k: &str| -> i64 {
-            fields.get(k).and_then(|v| v.as_i64()).unwrap_or(0)
-        };
-        let terminal_id = {
-            let t = num("terminal_id");
-            if t > 0 { t } else { id }
-        };
-        let values = IT_ASSET_COLUMNS
-            .iter()
-            .filter_map(|&col| {
-                fields.get(col).map(|v| {
-                    let s = match v {
-                        serde_json::Value::String(s) => s.clone(),
-                        other => other.to_string(),
-                    };
-                    (col.to_string(), s)
-                })
-            })
-            .collect();
-        out.push(ProjectedAsset { id, terminal_id, values });
-    }
-    Ok(out)
-}
-
 /// 某 principal 是否是某 scope 的读者。
 ///
 /// 两个来源、一条语义：**资源拥有人天然可读**（`resources.owner_id`），
@@ -242,7 +154,7 @@ pub(crate) fn is_reader(state: &AppState, scope: &str, principal_id: i64) -> Res
         return Ok(true);
     }
     let n: i64 = db.query_row(
-        "SELECT COUNT(*) FROM res.block_readers WHERE scope=?1 AND principal_id=?2 AND role=?3",
+        "SELECT COUNT(*) FROM main.block_readers WHERE scope=?1 AND principal_id=?2 AND role=?3",
         params![scope, principal_id, ROLE_READ],
         |r| r.get(0),
     )?;
@@ -272,7 +184,7 @@ pub(crate) fn pull_scope_blocks(
         // 投递过滤：公开块（target_user=0）人人可拉；定向块只给目标本人。
         // 盘古指定后「等目标设备出现再下传」= 目标登录前谁都拉不到这几块。
         let mut stmt = db.prepare(&format!(
-            "SELECT seq, block FROM res.{table} \
+            "SELECT seq, block FROM chain.{table} \
              WHERE seq > ?1 AND (target_user=0 OR target_user=?2) ORDER BY seq LIMIT ?3"
         ))?;
         let all: Vec<(i64, String)> = stmt
@@ -328,15 +240,15 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     // 全量包：旧链整表转历史，再写入新块（清缓存语义）。
     tx.execute(
         &format!(
-            "INSERT INTO res.{hist} (seq,start,next_id,block,device_id,uploader,created_at,archived_at) \
-             SELECT seq,start,next_id,block,device_id,uploader,created_at,?1 FROM res.{chain}"
+            "INSERT INTO chain.{hist} (seq,start,next_id,block,device_id,uploader,created_at,archived_at) \
+             SELECT seq,start,next_id,block,device_id,uploader,created_at,?1 FROM chain.{chain}"
         ),
         params![now],
     )?;
-    tx.execute(&format!("DELETE FROM res.{chain}"), [])?;
+    tx.execute(&format!("DELETE FROM chain.{chain}"), [])?;
     tx.execute(
         &format!(
-            "INSERT INTO res.{chain} (start,next_id,block,device_id,uploader,created_at) \
+            "INSERT INTO chain.{chain} (start,next_id,block,device_id,uploader,created_at) \
              VALUES ('0',?1,?2,'server','server',?3)"
         ),
         params![next_id_wire, block_json, now],
@@ -356,7 +268,7 @@ pub(crate) fn pull_identity_block(state: &AppState) -> Result<Vec<ServerMsg>> {
     let db = state.db.lock().unwrap();
     let rows: Vec<String> = {
         let mut stmt = db.prepare(&format!(
-            "SELECT block FROM res.{chain} ORDER BY seq DESC LIMIT 1"
+            "SELECT block FROM chain.{chain} ORDER BY seq DESC LIMIT 1"
         ))?;
         stmt.query_map([], |r| r.get::<_, String>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?
@@ -367,109 +279,6 @@ pub(crate) fn pull_identity_block(state: &AppState) -> Result<Vec<ServerMsg>> {
         .filter_map(|json| serde_json::from_str::<SystemDelta>(&json).ok())
         .collect();
     Ok(vec![ServerMsg::Blocks { blocks, has_more: false }])
-}
-
-/// 把 IT 块投影出的资产行写入 `res.it_assets`（空 values = 删除）。
-///
-/// 列来自 `IT_ASSET_COLUMNS` 白名单（与 `project_it_block` 同源），杜绝注入。
-pub(crate) fn store_projected_assets(state: &AppState, assets: &[ProjectedAsset]) -> Result<()> {
-    ensure_tables(state)?;
-    let db = state.db.lock().unwrap();
-    let now = a11::util::datetime_i64();
-    for a in assets {
-        if a.values.is_empty() {
-            db.execute("DELETE FROM res.it_assets WHERE id=?1", params![a.id])?;
-            continue;
-        }
-        db.execute(
-            "INSERT INTO res.it_assets (id, terminal_id, updated_at) VALUES (?1,?2,?3) \
-             ON CONFLICT(id) DO UPDATE SET terminal_id=excluded.terminal_id, \
-             updated_at=excluded.updated_at",
-            params![a.id, a.terminal_id, now],
-        )?;
-        for (col, val) in &a.values {
-            if !IT_ASSET_COLUMNS.contains(&col.as_str()) {
-                continue;
-            }
-            db.execute(
-                &format!("UPDATE res.it_assets SET {col}=?1 WHERE id=?2"),
-                params![val, a.id],
-            )?;
-        }
-    }
-    Ok(())
-}
-
-/// 把 IT 块的字段投影到 IT 源库 `res.terminals`（完整 25 列）。
-///
-/// 身份库 `main.terminals` 只是 11 列副本，服务器日常读写副本；但 IT 资源的完整
-/// 资产字段属于源库（用户 12/06 定调），所以块落库后同步写回源库，再由
-/// `a11::db::project_sources` 把锚点+归属投影进副本（这里只写源库字段）。
-pub(crate) fn store_projected_source_terminals(state: &AppState, block: &SystemDelta) -> Result<()> {
-    let items: Vec<a11::model::RawChange> = block.into_value().map_err(|e| anyhow!(e))?;
-    let mut writes: Vec<(i64, Vec<(String, String, bool)>)> = Vec::new();
-    for change in &items {
-        let id = change.resource_id().ok_or_else(|| anyhow!("变更行缺少资源 id（__rid）"))?;
-        let kind = ((id >> 48) & 0x3FFF) as u16;
-        if IdKind::from_u16(kind) != Some(IdKind::Terminal) {
-            continue;
-        }
-        let fields: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_slice(&change.payload).unwrap_or_default();
-        // 只取源库可写的列；指纹锚点机器产生，不接受人工块覆盖。
-        let writable = [
-            "cpu_model", "brand_model", "terminal_kind", "memory", "gpu", "os_version",
-            "os_install_time", "no", "asset_no", "department", "owner", "owner_suffix",
-            "security_level", "usage", "location", "usage_state", "purchase_date",
-            "edit_mask", "audit",
-        ];
-        let cols: Vec<(String, String, bool)> = fields
-            .iter()
-            .filter(|(k, _)| writable.contains(&k.as_str()))
-            .map(|(k, v)| {
-                // 第三个分量 = 是否为整数列（i64 毫秒 / 枚举 / id）。
-                let is_int = matches!(
-                    k.as_str(),
-                    "terminal_kind" | "os_install_time" | "no" | "department" | "owner"
-                        | "purchase_date" | "edit_mask"
-                );
-                let s = match v {
-                    serde_json::Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                };
-                (k.clone(), s, is_int)
-            })
-            .collect();
-        if !cols.is_empty() {
-            writes.push((id, cols));
-        }
-    }
-    if writes.is_empty() {
-        return Ok(());
-    }
-    let db = state.db.lock().unwrap();
-    for (id, cols) in writes {
-        for (col, val, is_int) in cols {
-            if !IT_ASSET_COLUMNS.contains(&col.as_str())
-                && !["department", "owner", "owner_suffix", "edit_mask", "audit"].contains(&col.as_str())
-            {
-                continue;
-            }
-            if is_int {
-                let n = val.parse::<i64>().unwrap_or(0);
-                db.execute(
-                    &format!("UPDATE res.terminals SET {col}=?1 WHERE id=?2"),
-                    params![n, id],
-                )?;
-            } else {
-                db.execute(
-                    &format!("UPDATE res.terminals SET {col}=?1 WHERE id=?2"),
-                    params![val, id],
-                )?;
-            }
-        }
-    }
-    Ok(())
 }
 
 /// 列出全部资源类型（响应 ClientMsg::ListResourceTypes）。
@@ -496,6 +305,7 @@ fn scope_name(scope: &str) -> &'static str {
     match scope {
         SCOPE_HR => "人事资源",
         SCOPE_IT => "IT资源",
+        SCOPE_INFO => "信息中心资源",
         _ => "身份库资源",
     }
 }
@@ -539,7 +349,7 @@ pub(crate) fn scope_resource_id(state: &AppState, scope: &str) -> Result<i64> {
     let owner: i64 = {
         let db = state.db.lock().unwrap();
         db.query_row(
-            "SELECT principal_id FROM res.block_readers WHERE scope=?1 AND role=?2",
+            "SELECT principal_id FROM main.block_readers WHERE scope=?1 AND role=?2",
             params![scope, ROLE_OWN],
             |r| r.get(0),
         )
@@ -553,7 +363,7 @@ pub(crate) fn scope_resource_id(state: &AppState, scope: &str) -> Result<i64> {
     let db = state.db.lock().unwrap();
     // own 行与资源归属保持一致：开天归 0 号，交服务器后归 Server:id。
     db.execute(
-        "INSERT OR REPLACE INTO res.block_readers (scope,resource_id,principal_id,role) \
+        "INSERT OR REPLACE INTO main.block_readers (scope,resource_id,principal_id,role) \
          VALUES (?1,0,?2,?3)",
         params![scope, owner, ROLE_OWN],
     )?;
@@ -598,7 +408,7 @@ pub(crate) fn ensure_scope_resources(state: &AppState) -> Result<()> {
     if *state.scope_ready.lock().unwrap() {
         return Ok(());
     }
-    for scope in [SCOPE_HR, SCOPE_IT, SCOPE_IDENTITY] {
+    for scope in [SCOPE_HR, SCOPE_IT, SCOPE_IDENTITY, SCOPE_INFO] {
         scope_resource_id(state, scope)?;
     }
     // own 行与 `resources.owner_id` 必须一致且每个 scope 只有一条（多 own 会让
@@ -606,7 +416,7 @@ pub(crate) fn ensure_scope_resources(state: &AppState) -> Result<()> {
     // 归服务器，两种状态都靠这条收敛成立，不做「恒为服务器」的特判。
     {
         let db = state.db.lock().unwrap();
-        for scope in [SCOPE_HR, SCOPE_IT, SCOPE_IDENTITY] {
+        for scope in [SCOPE_HR, SCOPE_IT, SCOPE_IDENTITY, SCOPE_INFO] {
             let owner: Option<i64> = db
                 .query_row(
                     "SELECT r.owner_id FROM main.resources r \
@@ -620,12 +430,12 @@ pub(crate) fn ensure_scope_resources(state: &AppState) -> Result<()> {
             // 资源表是唯一真源：哪怕 owner 是 0 号（开天代持），也按它收敛，
             // 保证每个 scope 只有一条 own 行。
             db.execute(
-                "INSERT OR REPLACE INTO res.block_readers (scope,resource_id,principal_id,role) \
+                "INSERT OR REPLACE INTO main.block_readers (scope,resource_id,principal_id,role) \
                  VALUES (?1,0,?2,?3)",
                 params![scope, owner, ROLE_OWN],
             )?;
             db.execute(
-                "DELETE FROM res.block_readers \
+                "DELETE FROM main.block_readers \
                  WHERE scope=?1 AND role=?2 AND resource_id=0 AND principal_id<>?3",
                 params![scope, ROLE_OWN, owner],
             )?;
@@ -639,7 +449,7 @@ pub(crate) fn ensure_scope_resources(state: &AppState) -> Result<()> {
 ///
 /// - 写权唯一路径：与人事块共用 `check_write_auth`——登录且设备 owner = 登录者；
 ///   盘的初始 own=0 放行仅属建库阶段，**1 号不写资源块**（它只发流程，见 api_flow）。
-/// - 存储与投影：`start=0` 全量包先归档；投影出的资产明细写 `res.it_assets`。
+/// - 存储与投影：`start=0` 全量包先归档；资产明细随包进链，不再落 it_assets。
 /// - 触发：服务器作为读者，块落库后立即重投影身份库全量块（见定稿 7.2）。
 pub(crate) fn push_it_block(
     state: &AppState,
@@ -663,17 +473,17 @@ pub(crate) fn push_it_block(
         if is_full {
             tx.execute(
                 &format!(
-                    "INSERT INTO res.{hist} \
+                    "INSERT INTO chain.{hist} \
                      (seq,start,next_id,block,device_id,uploader,created_at,archived_at) \
-                     SELECT seq,start,next_id,block,device_id,uploader,created_at,?1 FROM res.{chain}"
+                     SELECT seq,start,next_id,block,device_id,uploader,created_at,?1 FROM chain.{chain}"
                 ),
                 params![now],
             )?;
-            tx.execute(&format!("DELETE FROM res.{chain}"), [])?;
+            tx.execute(&format!("DELETE FROM chain.{chain}"), [])?;
         }
         tx.execute(
             &format!(
-                "INSERT INTO res.{chain} (start,next_id,block,device_id,uploader,created_at) \
+                "INSERT INTO chain.{chain} (start,next_id,block,device_id,uploader,created_at) \
                  VALUES (?1,?2,?3,?4,?5,?6)"
             ),
             params![
@@ -685,11 +495,9 @@ pub(crate) fn push_it_block(
         tx.commit()?;
     }
 
-    let assets = project_it_block(block)?;
-    store_projected_assets(state, &assets)?;
-    // IT 块同时更新 IT 源库的完整字段：资产列进 terminals，锚点/归属/state 同步。
-    store_projected_source_terminals(state, block)?;
-    // 服务器读者：从源库重投影身份副本（锚点+owner+state 进 11 列 terminals）。
+    // 服务器只存链、不落 IT 资产关系副本（2026-12-14 定调）：
+    // it_terminals / it_assets / monitors 已废除，资产信息随 0 包进 it_chain。
+    // 块落链后只重投影人事副本（users/departments）；设备锚点由握手/确认直接维护。
     {
         let db = state.db.lock().unwrap();
         a11::db::project_sources(&db)?;
@@ -698,8 +506,7 @@ pub(crate) fn push_it_block(
         "it_block_projected",
         &uploader,
         &format!(
-            "assets={} block_end={} device={}",
-            assets.len(),
+            "block_end={} device={}",
             block_id_to_wire(block.next_id.time_bits()),
             device_id
         ),
@@ -739,7 +546,7 @@ pub(crate) fn pull_identity_block_for(
     let chain = chain_table(SCOPE_IDENTITY);
     let n: i64 = {
         let db = state.db.lock().unwrap();
-        db.query_row(&format!("SELECT COUNT(*) FROM res.{chain}"), [], |r| r.get(0))?
+        db.query_row(&format!("SELECT COUNT(*) FROM chain.{chain}"), [], |r| r.get(0))?
     };
     if n == 0 {
         emit_identity_snapshot(state)?;
@@ -883,6 +690,12 @@ mod tests {
             )
             .unwrap();
             c.execute_batch("PRAGMA res.journal_mode=WAL;").unwrap();
+            let chain = dir.join("a11_chain.db");
+            c.execute(
+                "ATTACH DATABASE ?1 AS chain",
+                params![chain.to_string_lossy().as_ref()],
+            )
+            .unwrap();
 
             // 直接执行生产用的建表 SQL（与 ensure_tables 同一份，杜绝漂移）
             for stmt in schema_statements() {
@@ -892,7 +705,7 @@ mod tests {
             // seed readers：三类 own 挂 0 号，幂等
             for scope in [SCOPE_HR, SCOPE_IT, SCOPE_IDENTITY] {
                 c.execute(
-                    "INSERT OR IGNORE INTO res.block_readers \
+                    "INSERT OR IGNORE INTO main.block_readers \
                      (scope, resource_id, principal_id, role) VALUES (?1, 0, ?2, ?3)",
                     params![scope, PANGU_ID, ROLE_OWN],
                 )
@@ -900,23 +713,40 @@ mod tests {
             }
             let n: i64 = c
                 .query_row(
-                    "SELECT COUNT(*) FROM res.block_readers WHERE role=?1",
+                    "SELECT COUNT(*) FROM main.block_readers WHERE role=?1",
                     params![ROLE_OWN],
                     |r| r.get(0),
                 )
                 .unwrap();
             assert_eq!(n, 3, "三类资源 own 初始挂 0 号");
 
-            for t in ["block_readers", "it_chain", "it_chain_history", "identity_chain", "identity_chain_history", "it_assets"] {
+            let x: i64 = c
+                .query_row(
+                    "SELECT COUNT(*) FROM main.sqlite_master WHERE type='table' AND name='block_readers'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(x, 1, "缺少表 main.block_readers");
+
+            for t in ["it_chain", "it_chain_history", "identity_chain", "identity_chain_history"] {
                 let x: i64 = c
                     .query_row(
-                        "SELECT COUNT(*) FROM res.sqlite_master WHERE type='table' AND name=?1",
+                        "SELECT COUNT(*) FROM chain.sqlite_master WHERE type='table' AND name=?1",
                         params![t],
                         |r| r.get(0),
                     )
                     .unwrap();
-                assert_eq!(x, 1, "缺少表 {t}");
+                assert_eq!(x, 1, "缺少表 chain.{t}");
             }
+            let x: i64 = c
+                .query_row(
+                    "SELECT COUNT(*) FROM main.sqlite_master WHERE type='table' AND name='it_assets'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(x, 0, "it_assets 已废除，服务器 IT 副本就是 it_chain 增量链");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -934,57 +764,6 @@ mod tests {
         assert_eq!(ROLE_OWN, 1);
         assert_eq!(ROLE_READ, 2);
         assert_eq!(PANGU_ID, 0);
-    }
-
-    #[test]
-    fn project_it_block_picks_asset_cols_skips_fingerprints() {
-        // Terminal kind(0x0001) 的资源 id，payload 含资产列 + 指纹列 + 未知列。
-        let tid = (0x0001u64 << 48) | 100;
-        let fields = serde_json::json!({
-            "__rid": tid,
-            "terminal_id": tid,
-            "cpu_model": "i7-12700",
-            "brand_model": "Dell OptiPlex",
-            "memory": "16GBx2",
-            "machine_guid": "SHOULD-NOT-PROJECT",
-            "system_uuid": "ALSO-NO",
-            "unknown_col": "drop"
-        });
-        let block = test_block(ChangeOp::Update, serde_json::to_vec(&fields).unwrap());
-        let projected = project_it_block(&block).unwrap();
-        assert_eq!(projected.len(), 1);
-        let p = &projected[0];
-        assert_eq!(p.id, tid as i64);
-        assert_eq!(p.terminal_id, tid as i64);
-        let keys: Vec<&str> = p.values.iter().map(|(k, _)| k.as_str()).collect();
-        assert!(keys.contains(&"cpu_model"));
-        assert!(keys.contains(&"brand_model"));
-        assert!(!keys.contains(&"machine_guid"), "指纹字段不投影");
-        assert!(!keys.contains(&"system_uuid"));
-        assert!(!keys.contains(&"unknown_col"), "未知列不投影");
-        assert_eq!(p.values.iter().find(|(k, _)| k == "cpu_model").unwrap().1, "i7-12700");
-    }
-
-    #[test]
-    fn project_it_block_delete_is_empty_values() {
-        let tid = (0x0008u64 << 48) | 200; // Monitor kind
-        let block = test_block(
-            ChangeOp::Delete,
-            serde_json::to_vec(&serde_json::json!({ "__rid": tid })).unwrap(),
-        );
-        let projected = project_it_block(&block).unwrap();
-        assert_eq!(projected.len(), 1);
-        assert!(projected[0].values.is_empty(), "删除投影为空字段集");
-    }
-
-    #[test]
-    fn project_it_block_skips_non_asset_kinds() {
-        let uid = (0x0000u64 << 48) | 300; // User kind：非 IT 资产，跳过
-        let block = test_block(
-            ChangeOp::Insert,
-            serde_json::to_vec(&serde_json::json!({ "__rid": uid })).unwrap(),
-        );
-        assert!(project_it_block(&block).unwrap().is_empty());
     }
 
     /// 建一个挂了 res 库的临时连接（含建表 SQL + terminals 骨架）。
@@ -1009,6 +788,11 @@ mod tests {
         c.execute(
             "ATTACH DATABASE ?1 AS res",
             params![dir.join("res.db").to_string_lossy().as_ref()],
+        )
+        .unwrap();
+        c.execute(
+            "ATTACH DATABASE ?1 AS chain",
+            params![dir.join("chain.db").to_string_lossy().as_ref()],
         )
         .unwrap();
         for stmt in schema_statements() {

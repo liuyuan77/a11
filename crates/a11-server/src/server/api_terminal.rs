@@ -10,12 +10,11 @@
 //! 上报值须先经 `a11::terminal` 规范化（GUID 小写、MAC 统一 `AA-BB-...`、
 //! 序列号大写），比较全部基于规范化后的值。
 //!
-//! **瘦身库适配（2026-12-06）**：身份库 terminals 只留 11 列（4 锚点 + 归属 +
-//! 状态审计）；14 个资产参数列（cpu_model/brand_model/memory/gpu/os_version/
-//! os_install_time 等）已外迁到 `res.it_assets`，由 asset 工具发流程 → IT 拥有者
-//! 三方合并 → `push_it_block` 投影写入（见定稿 4.3/7.2）。本模块只做**设备认定**，
-//! 不再把资产字段写回主表——否则瘦身库会因缺列报错。`os_install_time` 的 bit1
-//! 软件ID变化判定改为从 `res.it_assets` 可选读取（无记录视为未登记，不误报）。
+//! **瘦身库适配（2026-12-14 收口）**：身份库 terminals 只留 11 列（4 锚点 + 归属 +
+//! 状态审计）；IT 资产关系副本（it_assets / it_terminals / monitors）已全部废除，
+//! 资产信息随 0 包进 `chain.it_chain`。本模块只做**设备认定**，不写任何资产副本。
+//! `os_install_time` 的 bit1 软件ID变化判定从 `chain.it_chain` 增量块读取
+//! （无记录视为未登记，不误报）。MAC / 硬盘锚点写入 main 认定附表，供重装/克隆识别。
 
 use anyhow::{anyhow, Result};
 use rusqlite::params;
@@ -44,104 +43,46 @@ fn push_audit(existing: &str, event: &str) -> String {
     serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())
 }
 
-/// 从资源库读终端已登记的 os_install_time（瘦身库主表已无此列）。
-/// 未建表 / 未投影 / 无记录均返回 0 —— 视为"尚未登记"，不做软件ID变化误报。
+/// 从 IT 增量链读终端已登记的 os_install_time。
+///
+/// 服务器 IT 资源副本就是增量链（用户 2026-12-14 定调），不再保留 it_assets
+/// 关系表。流程每次返回的 0 包（全量块）含全部资产字段；这里按 `__rid=终端id`
+/// 找到对应变更行，取 os_install_time。链未建 / 无该终端 / 无字段均返回 0 ——
+/// 视为"尚未登记"，不做软件ID变化误报。取最新一块（seq 倒序）即最新登记值。
 fn stored_install_time(db: &rusqlite::Connection, tid: i64) -> i64 {
-    db.query_row(
-        "SELECT os_install_time FROM res.it_assets WHERE terminal_id=?1",
-        params![tid],
-        |r| r.get::<_, i64>(0),
-    )
-    .unwrap_or(0)
+    use a11::model::{RawChange, SystemDelta};
+    let blocks: Vec<String> = {
+        let Ok(mut stmt) = db.prepare(
+            "SELECT block FROM chain.it_chain ORDER BY seq DESC",
+        ) else { return 0 };
+        let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else { return 0 };
+        rows.filter_map(|r| r.ok()).collect()
+    };
+    for raw in blocks {
+        let Ok(delta) = serde_json::from_str::<SystemDelta>(&raw) else { continue };
+        let Ok(changes) = delta.into_value::<Vec<RawChange>>() else { continue };
+        for change in changes {
+            if change.resource_id() != Some(tid) { continue; }
+            let fields: serde_json::Value =
+                serde_json::from_slice(&change.payload).unwrap_or_default();
+            if let Some(v) = fields.get("os_install_time").and_then(|v| v.as_i64()) {
+                return v;
+            }
+        }
+    }
+    0
 }
 
 /// 处理 `TerminalHello`：认定或登记设备，返回 `TerminalAck`。
 ///
-/// 包装层：先在身份副本上跑认定状态机，再把命中的设备锚点同步回 IT 源库
-/// （用户 12/06 定调：IT 库是设备/资产的源，身份库只是提取后的副本）。
+/// IT 资产副本已废除（2026-12-14 收口），认定状态机直接读写 11 列 `main.terminals`
+/// 与 macs/disks 锚点表，不再同步任何 IT 资产关系副本。
 pub(crate) fn terminal_hello(
     state: &AppState,
     msg: &ClientMsg,
     peer_ip: &str,
 ) -> Result<Vec<ServerMsg>> {
-    let out = terminal_hello_inner(state, msg, peer_ip)?;
-    sync_hello_to_it_source(state, msg, &out)?;
-    Ok(out)
-}
-
-/// 把握手命中的设备锚点 upsert 到 IT 源库 `res.terminals`（完整 25 列中的锚点部分）。
-/// 资产参数（cpu_model/brand_model 等）不在此写——它们走 asset 流程 → IT 合并 → 块投影。
-///
-/// **只同步已入库的设备**（用户 2026-12-06 定调）：待确认设备只在身份库暂存，
-/// IT 确认后才由 `api_flow::resolve_flow` 调用 [`publish_terminal_to_it_source`] 落源库。
-fn sync_hello_to_it_source(
-    state: &AppState,
-    msg: &ClientMsg,
-    out: &[ServerMsg],
-) -> Result<()> {
-    let ClientMsg::TerminalHello {
-        machine_guid, system_uuid, cpu, ..
-    } = msg else { return Ok(()) };
-    let mut ids: Vec<i64> = Vec::new();
-    for m in out {
-        if let ServerMsg::TerminalAck { terminal_id, status, .. } = m {
-            if status == STATUS_CONFIRMED {
-                if let Ok(raw) = terminal_id.parse::<i64>() {
-                    ids.push(raw);
-                }
-            }
-        }
-    }
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let guid = guid_text_to_blob(machine_guid);
-    let uuid = guid_text_to_blob(system_uuid);
-    let cpu_i = cpu_hex_to_i64(cpu);
-    let db = state.db.lock().unwrap();
-    for id in ids {
-        publish_terminal_to_it_source(&db, id, &guid, &uuid, cpu_i)?;
-    }
-    Ok(())
-}
-
-/// 把一台**已入库**设备的锚点写进 IT 源库（id 与身份库行一一对应）。
-/// 确认入库时（`api_flow::resolve_flow`）与握手续报时共用，保证两处同构。
-pub(crate) fn publish_terminal_to_it_source(
-    db: &rusqlite::Connection,
-    id: i64,
-    guid: &[u8],
-    uuid: &[u8],
-    cpu_i: i64,
-) -> Result<()> {
-    db.execute(
-        "INSERT INTO res.terminals (id,machine_guid,system_uuid,cpu) \
-         VALUES (?1,?2,?3,?4) \
-         ON CONFLICT(id) DO UPDATE SET machine_guid=excluded.machine_guid, \
-         system_uuid=excluded.system_uuid, cpu=excluded.cpu",
-        params![id, guid, uuid, cpu_i],
-    )?;
-    // macs/disks 从身份副本同步到 IT 源库（id 与行一一对应，保持同构）。
-    db.execute(
-        "DELETE FROM res.terminal_macs WHERE terminal_id=?1",
-        params![id],
-    )?;
-    db.execute(
-        "INSERT INTO res.terminal_macs (id,terminal_id,mac,net_type) \
-         SELECT id,terminal_id,mac,net_type FROM main.terminal_macs WHERE terminal_id=?1",
-        params![id],
-    )?;
-    db.execute(
-        "DELETE FROM res.terminal_disks WHERE terminal_id=?1",
-        params![id],
-    )?;
-    db.execute(
-        "INSERT INTO res.terminal_disks (id,terminal_id,serial,capacity,disk_type) \
-         SELECT id,terminal_id,serial,capacity,disk_type FROM main.terminal_disks \
-         WHERE terminal_id=?1",
-        params![id],
-    )?;
-    Ok(())
+    terminal_hello_inner(state, msg, peer_ip)
 }
 
 fn terminal_hello_inner(
@@ -190,7 +131,7 @@ fn terminal_hello_inner(
     let now_str = now();                    // 审计 JSON 仍用可读时间
     let at_i64 = datetime_i64();            // 表内时间列存内部 i64
     let install_i64 = datetime_i64_from_text(os_install_time.trim());
-    // 资产采集字段不入库（外迁到 res.it_assets，走流程投影），但写入 hello 审计留痕，
+    // 资产采集字段不入库（外迁到 main.it_assets，走流程投影），但写入 hello 审计留痕，
     // 供 IT 核实时与流程块对照。
     let reported = serde_json::json!({
         "cpu_model": cpu_model.trim(),
@@ -269,7 +210,7 @@ fn terminal_hello_inner(
             )?;
         }
         // 瘦身库只写主表 11 列中的可变部分：state / last_hello / audit。
-        // 资产字段（cpu_model 等）由 IT 合并后的流程块投影到 res.it_assets，不在此写。
+        // 资产字段（cpu_model 等）由 IT 合并后的流程块投影到 main.it_assets，不在此写。
         db.execute(
             "UPDATE terminals SET state=?1, last_hello=?2, audit=?3 WHERE id=?4",
             params![
@@ -404,7 +345,7 @@ fn terminal_hello_inner(
 
     // ---------- 路径三：新设备 → 只进「待确认」暂存，不进设备台账 ----------
     // 用户 2026-12-06 定调：**IT 不确认，设备不能入库**；确认前女娲始终网页版。
-    // id 预分配（便于流程/前端引用），但 terminals / res.terminals 一行都不写。
+    // id 预分配（便于流程/前端引用），但 terminals / main.it_terminals 一行都不写。
     let tid_new = to_raw_id(&state.new_id(a11::model::IdKind::Terminal))?;
     // 同 machine_guid 已有暂存行 → 复用 id（避免每次握手换 id，也保住 IT 已看到的单子）。
     let existing: Option<(i64, i64, String)> = db

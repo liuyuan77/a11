@@ -61,6 +61,7 @@ use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEve
 /// 本地设置：服务器网址 + 自签证书信任开关 + 离线约定时间（天）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Settings {
+    #[serde(default = "default_server_url")]
     server_url: String,
     trust_self_signed: bool,
     /// 离线凭据约定有效期（天）：这段时间内可直接起 APP 端。
@@ -73,10 +74,15 @@ fn default_valid_days() -> i64 {
     DEFAULT_VALID_DAYS
 }
 
+/// 服务器已固定（2026-12-14 用户定调）：新装与旧配置空值都走同一地址。
+fn default_server_url() -> String {
+    a11::DEFAULT_SERVER_URL.to_string()
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            server_url: String::new(),
+            server_url: default_server_url(),
             trust_self_signed: true,
             offline_valid_days: DEFAULT_VALID_DAYS,
         }
@@ -95,10 +101,15 @@ impl Settings {
 
     fn load() -> Self {
         let Ok(path) = Self::path() else { return Self::default() };
-        fs::read_to_string(path)
+        let mut s: Self = fs::read_to_string(path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // 旧配置里留空的服务器地址：服务器已固定，直接补默认，不再逼用户重填。
+        if s.server_url.trim().is_empty() {
+            s.server_url = default_server_url();
+        }
+        s
     }
 
     fn save(&self) -> Result<(), String> {

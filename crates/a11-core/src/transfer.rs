@@ -13,7 +13,7 @@
 //!
 //! # 动作与审计
 //!
-//! - 动作本体：`UPDATE res.block_readers SET principal_id=新拥有人
+//! - 动作本体：`UPDATE main.block_readers SET principal_id=新拥有人
 //!   WHERE scope=? AND role=own AND principal_id=0`（只改初始行，幂等防重）；
 //! - 审计：`main.app_log` 写一条 `LogAudit`（source='transfer'），
 //!   记录三类资源从 0 号到谁的移交结果——谁移交、何时可从 id 低 48 位还原。
@@ -56,7 +56,7 @@ pub struct TransferReport {
 /// 主键含 principal_id 时挡不住"own=0 复活"，必须先查后插）。
 pub fn ensure_block_readers(conn: &Connection) -> Result<()> {
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS res.block_readers (\
+        "CREATE TABLE IF NOT EXISTS main.block_readers (\
              scope TEXT NOT NULL,\
              resource_id INTEGER NOT NULL,\
              principal_id INTEGER NOT NULL,\
@@ -64,17 +64,17 @@ pub fn ensure_block_readers(conn: &Connection) -> Result<()> {
              PRIMARY KEY (scope, resource_id, principal_id)\
          );",
     )
-    .context("创建读者表 res.block_readers 失败")?;
+    .context("创建读者表 main.block_readers 失败")?;
     for scope in [SCOPE_HR, SCOPE_IT, SCOPE_IDENTITY] {
         let n: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM res.block_readers \
+            "SELECT COUNT(*) FROM main.block_readers \
              WHERE scope=?1 AND resource_id=0 AND role=?2",
             params![scope, ROLE_OWN],
             |r| r.get(0),
         )?;
         if n == 0 {
             conn.execute(
-                "INSERT INTO res.block_readers \
+                "INSERT INTO main.block_readers \
                  (scope, resource_id, principal_id, role) VALUES (?1, 0, 0, ?2)",
                 params![scope, ROLE_OWN],
             )
@@ -103,7 +103,7 @@ pub fn transfer_own(conn: &Connection, scope: &str, new_owner: i64) -> Result<us
     }
     let updated = conn
         .execute(
-            "UPDATE res.block_readers SET principal_id=?1 \
+            "UPDATE main.block_readers SET principal_id=?1 \
              WHERE scope=?2 AND role=?3 AND principal_id=0",
             params![new_owner, scope, ROLE_OWN],
         )
@@ -168,7 +168,7 @@ pub fn transfer_all(
 pub fn current_owner(conn: &Connection, scope: &str) -> Result<i64> {
     let n: i64 = conn
         .query_row(
-            "SELECT principal_id FROM res.block_readers \
+            "SELECT principal_id FROM main.block_readers \
              WHERE scope=?1 AND role=?2 AND resource_id=0",
             params![scope, ROLE_OWN],
             |r| r.get(0),
@@ -243,8 +243,8 @@ mod tests {
     fn transfer_all_moves_own_off_pangu_and_audits() {
         let tmp = TempDb::new("all");
         let conn = crate::db::open_db_at(&tmp.path()).unwrap();
-        let res = resource_db_path(&tmp.path());
-        assert!(res.exists(), "盘古建库应同时建资源库文件：{}", res.display());
+        // IT 台账副本已并入中心 main，不再有独立 a11_it.db 文件。
+        assert!(!resource_db_path(&tmp.path()).exists(), "不应再建 a11_it.db");
 
         let mut ids = SystemTimeId::new(0);
         let rep = transfer_all(&conn, &mut ids, 101, 102).unwrap();
@@ -308,7 +308,7 @@ mod tests {
         ensure_block_readers(&conn).unwrap();
         ensure_block_readers(&conn).unwrap(); // 二次播种不重复、不覆盖
         let n: i64 = conn
-            .query_row("SELECT COUNT(*) FROM res.block_readers", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM main.block_readers", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 3, "恰好三类资源各一行 own=0，实际 {n}");
     }

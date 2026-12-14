@@ -327,30 +327,30 @@ fn sync_readers(
     }
     // 老 own 行下掉；新 owner 的 own 行落定（若其原本是 read 行，主键冲突即升级）
     tx.execute(
-        "DELETE FROM res.block_readers WHERE scope=?1 AND principal_id=?2 AND role=?3",
+        "DELETE FROM main.block_readers WHERE scope=?1 AND principal_id=?2 AND role=?3",
         params![scope, old_owner, crate::api_resource::ROLE_OWN],
     )?;
     tx.execute(
-        "INSERT OR REPLACE INTO res.block_readers (scope,resource_id,principal_id,role) \
+        "INSERT OR REPLACE INTO main.block_readers (scope,resource_id,principal_id,role) \
          VALUES (?1,0,?2,?3)",
         params![scope, new_owner, crate::api_resource::ROLE_OWN],
     )?;
     // 老拥有者封存只读：资料还在，能读不能改
     tx.execute(
-        "INSERT OR REPLACE INTO res.block_readers (scope,resource_id,principal_id,role) \
+        "INSERT OR REPLACE INTO main.block_readers (scope,resource_id,principal_id,role) \
          VALUES (?1,0,?2,?3)",
         params![scope, old_owner, crate::api_resource::ROLE_READ],
     )?;
     Ok(())
 }
 
-/// 交给服务器：身份库只有一处、就在**运行本服务端的那台机器**上（服务器可多台，
-/// 但身份库跟随其宿主，登录哪台就是哪台的 `Server:id`）。服务器不是人、没有
-/// 「确认接收」的动作，按用户定调「自己申请自己批」优化：提出即受理、即提交。
+/// 交给服务器：自持库（身份库 / 信息中心）只有一处、就在**运行本服务端的那台机器**
+/// 上（服务器可多台，但库跟随其宿主，登录哪台就是哪台的 `Server:id`）。服务器不是人、
+/// 没有「确认接收」的动作，按用户定调「自己申请自己批」优化：提出即受理、即提交。
 ///
-/// 六步时间轴照样留痕，但第 2~5 步为空——身份库是派生副本、数据本来就在这台
-/// 机器上，没有增量要排空、没有包要封存或快照。老拥有者（0 号）转只读并留
-/// 封存档，保留期内仍可按复活授权退回。
+/// 六步时间轴照样留痕，但第 2~5 步为空——自持库数据本来就在这台机器上，没有增量
+/// 要排空、没有包要封存或快照。老拥有者（0 号）转只读并留封存档，保留期内仍可按
+/// 复活授权退回。HR / IT 源库不选人，必须走双边确认。
 fn propose_to_server(
     state: &AppState,
     session: &Arc<Session>,
@@ -361,11 +361,15 @@ fn propose_to_server(
     let me = session.current_uid()?;
     let me_raw = to_raw(&me)?;
     let scope = scope.ok_or_else(|| anyhow!("资源未登记类型，无法移交"))?;
-    if scope != crate::api_resource::SCOPE_IDENTITY {
-        return Err(anyhow!(
-            "只有身份库交给服务器；人事与 IT 源库必须选具体接收人（双边确认）"
-        ));
-    }
+    let label = match scope {
+        crate::api_resource::SCOPE_IDENTITY => "身份库",
+        crate::api_resource::SCOPE_INFO => "信息中心",
+        _ => {
+            return Err(anyhow!(
+                "只有身份库与信息中心交给服务器；人事与 IT 源库必须选具体接收人（双边确认）"
+            ))
+        }
+    };
     let (from_owner, from_term) = {
         let db = state.db.lock().unwrap();
         db.query_row(
@@ -374,13 +378,13 @@ fn propose_to_server(
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
         )
         .optional()?
-        .ok_or_else(|| anyhow!("身份库资源不存在，请先用盘古开天"))?
+        .ok_or_else(|| anyhow!("{label}资源不存在，请先用盘古开天"))?
     };
     if me_raw != from_owner
         && ((from_owner >> 48) & 0x3FFF) as u16 != a11::model::IdKind::Server.to_u16()
     {
         return Err(anyhow!(
-            "只有身份库当前拥有者可以移交给服务器（owner={}，login={me}）",
+            "只有{label}当前拥有者可以移交给服务器（owner={}，login={me}）",
             to_wire(from_owner)
         ));
     }
@@ -388,11 +392,11 @@ fn propose_to_server(
     if from_owner == server
         || ((from_owner >> 48) & 0x3FFF) as u16 == a11::model::IdKind::Server.to_u16()
     {
-        return Err(anyhow!("身份库已由服务器持有，无需重复移交"));
+        return Err(anyhow!("{label}已由服务器持有，无需重复移交"));
     }
     if let Some(prev) = active_migration(state, res_raw)? {
         return Err(anyhow!(
-            "身份库已有进行中的移交（{}），请先完成或取消",
+            "{label}已有进行中的移交（{}），请先完成或取消",
             to_wire(prev)
         ));
     }
@@ -417,11 +421,11 @@ fn propose_to_server(
             action: "propose".to_string(),
             note: if note.trim().is_empty() {
                 format!(
-                    "身份库交给服务器 {}（自持库，服务器自动受理）",
+                    "{label}交给服务器 {}（自持库，服务器自动受理）",
                     to_wire(server)
                 )
             } else {
-                format!("身份库交给服务器 {}（{note}）", to_wire(server))
+                format!("{label}交给服务器 {}（{note}）", to_wire(server))
             },
         },
     )?;
@@ -455,18 +459,21 @@ fn propose_to_server(
             params![server, res_raw],
         )?;
         // 老拥有者转只读封存；身份库「读权限全体」——其余账号一律补 read 行。
+        // 信息中心按块级授权收敛，不继承身份库的全体可读。
         sync_readers(&tx, scope, from_owner, server)?;
-        tx.execute(
-            "INSERT OR IGNORE INTO res.block_readers (scope,resource_id,principal_id,role) \
-             SELECT ?1,0,id,?2 FROM main.users WHERE id<>?3",
-            params![scope, crate::api_resource::ROLE_READ, server],
-        )?;
+        if scope == crate::api_resource::SCOPE_IDENTITY {
+            tx.execute(
+                "INSERT OR IGNORE INTO main.block_readers (scope,resource_id,principal_id,role) \
+                 SELECT ?1,0,id,?2 FROM main.users WHERE id<>?3",
+                params![scope, crate::api_resource::ROLE_READ, server],
+            )?;
+        }
         tx.execute(
             "UPDATE main.flows SET state=?1, outcome=?2, closed_at=?3 WHERE id=?4",
             params![
                 flow_engine::FLOW_CLOSED,
                 format!(
-                    "身份库移交完成：{} → 服务器 {}（自持，无搬运）",
+                    "{label}移交完成：{} → 服务器 {}（自持，无搬运）",
                     to_wire(from_owner),
                     to_wire(server)
                 ),
@@ -489,7 +496,7 @@ fn propose_to_server(
             server,
             server,
             "commit",
-            "已提交：身份库归属服务器，老拥有者转只读封存",
+            "已提交：自持库归属服务器，老拥有者转只读封存",
             now,
         )?;
         tx.commit()?;
@@ -509,7 +516,7 @@ fn propose_to_server(
     Ok(reply(
         state,
         &row,
-        "身份库已交给服务器：归属即服务端（Server:id），老拥有者保留封存只读",
+        &format!("{label}已交给服务器：归属即服务端（Server:id），老拥有者保留封存只读"),
     ))
 }
 
@@ -1509,7 +1516,7 @@ mod tests {
             // 0 号转只读、其余账号可读（身份库读权限全体），own 只有一个。
             let own: Vec<i64> = db
                 .prepare(
-                    "SELECT principal_id FROM res.block_readers \
+                    "SELECT principal_id FROM main.block_readers \
                      WHERE scope='identity' AND role=1",
                 )
                 .unwrap()
@@ -1520,7 +1527,7 @@ mod tests {
             assert_eq!(own, vec![server]);
             let read: Vec<i64> = db
                 .prepare(
-                    "SELECT principal_id FROM res.block_readers \
+                    "SELECT principal_id FROM main.block_readers \
                      WHERE scope='identity' AND role=2 ORDER BY principal_id",
                 )
                 .unwrap()
@@ -1630,7 +1637,7 @@ mod tests {
             // 读者名单：own 跟到新拥有者，老拥有者转只读（封存不销毁）
             let own: i64 = db
                 .query_row(
-                    "SELECT principal_id FROM res.block_readers WHERE scope='it' AND role=1",
+                    "SELECT principal_id FROM main.block_readers WHERE scope='it' AND role=1",
                     [],
                     |r| r.get(0),
                 )
@@ -1638,7 +1645,7 @@ mod tests {
             assert_eq!(own, 500);
             let read: i64 = db
                 .query_row(
-                    "SELECT COUNT(*) FROM res.block_readers \
+                    "SELECT COUNT(*) FROM main.block_readers \
                      WHERE scope='it' AND principal_id=0 AND role=2",
                     [],
                     |r| r.get(0),

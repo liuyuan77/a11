@@ -297,25 +297,16 @@ where
 
 /// 服务端开库前的结构校验：身份库必须恰好是盘古建出的当前形态。
 /// 不做任何 ALTER/DROP；发现旧结构直接报错，让用户用盘古重建。
-fn verify_identity(conn: &Connection, slim: bool) -> Result<()> {
+fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
     // app_log 也在身份库（v3.7 从资源库归位），与其余身份表一同校验。
-    // slim 版 monitors 外迁资源库（res.monitors），不在 main 清单里。
-    let main_tables: &[&str] = if slim {
-        &[
-            "users", "terminals", "departments", "department_members", APP_LOG_TABLE,
-            "terminal_macs", "terminal_disks",
-            // 资源模型（owner / 流程）与 server_info：结构由盘古建，服务端只校验。
-            "server_info", "resource_types", "resources", "flows", "flow_steps",
-            "terminal_requests", "device_users",
-        ]
-    } else {
-        &[
-            "users", "terminals", "departments", "department_members", APP_LOG_TABLE,
-            "monitors", "terminal_macs", "terminal_disks",
-            "server_info", "resource_types", "resources", "flows", "flow_steps",
-            "terminal_requests", "device_users",
-        ]
-    };
+    // monitors / it_terminals 已随 IT 资产副本废除，两版清单一致（只剩认定锚点）。
+    let main_tables: &[&str] = &[
+        "users", "terminals", "departments", "department_members", APP_LOG_TABLE,
+        "terminal_macs", "terminal_disks",
+        // 资源模型（owner / 流程）与 server_info：结构由盘古建，服务端只校验。
+        "server_info", "resource_types", "resources", "flows", "flow_steps",
+        "terminal_requests", "device_users",
+    ];
     for table in main_tables {
         if count_table(conn, "main", table)? == 0 {
             bail!("身份库缺少必需表 {table}；请先用盘古工具建库");
@@ -327,10 +318,11 @@ fn verify_identity(conn: &Connection, slim: bool) -> Result<()> {
             bail!("人事库缺少必需表 hr.{table}；请先用盘古工具建库");
         }
     }
-    // IT 源库（res schema）：完整 terminals + 资产附表；身份副本从这里投影。
-    for table in ["terminals", "monitors", "terminal_macs", "terminal_disks"] {
-        if count_table(conn, "res", table)? == 0 {
-            bail!("IT 源库缺少必需表 res.{table}；请先用盘古工具建库");
+    // 认定锚点（main schema）：macs / disks 是设备重装/克隆识别的实时数据源，必须存在。
+    // IT 资产副本（it_terminals / monitors / it_assets）已废除，资产信息只在 it_chain。
+    for table in ["terminal_macs", "terminal_disks"] {
+        if count_table(conn, "main", table)? == 0 {
+            bail!("调度中心缺少认定锚点表 main.{table}；请先用盘古工具建库");
         }
     }
     // 旧库把会话表留在身份库：明确拒绝，要求先迁移到 a11_message.db。
@@ -353,45 +345,22 @@ fn verify_identity(conn: &Connection, slim: bool) -> Result<()> {
             bail!("身份库 users 含已废弃列 {col}；开发初期不做迁移，请用盘古工具重建库");
         }
     }
-    // (表, 必需列, 是否在 res schema)：slim 版 monitors 在资源库，其余恒在 main。
-    let terminal_need: Vec<&str> = if slim {
-        vec![
-            "id", "machine_guid", "system_uuid", "cpu", "department", "owner",
-            "owner_suffix", "state", "edit_mask", "last_hello", "audit",
-        ]
-    } else {
-        vec![
-            "id", "machine_guid", "system_uuid", "cpu", "cpu_model",
-            "brand_model", "terminal_kind", "memory", "gpu", "os_version",
-            "os_install_time", "no", "asset_no", "department", "owner", "owner_suffix",
-            "security_level", "usage", "location", "usage_state", "purchase_date",
-            "state", "edit_mask", "last_hello", "audit",
-        ]
-    };
-    for (table, need, in_res) in [
-        ("terminals", terminal_need, false),
-        ("departments", vec!["id", "name", "parent_id"], false),
-        ("department_members", vec!["user_id", "dept_id"], false),
-        (
-            "monitors",
-            vec![
-                "id", "asset_no", "brand_model", "department", "owner", "owner_suffix",
-                "location", "usage", "purchase_date",
-            ],
-            slim, // slim 版 monitors 外迁 res；full 版在 main
-        ),
-        ("terminal_macs", vec!["id", "terminal_id", "mac", "net_type"], false),
+    // 身份副本 terminals 恒为 11 列；IT 资产副本已废除，只剩认定锚点附表。
+    let terminal_need: Vec<&str> = vec![
+        "id", "machine_guid", "system_uuid", "cpu", "department", "owner",
+        "owner_suffix", "state", "edit_mask", "last_hello", "audit",
+    ];
+    for (table, need) in [
+        ("terminals", terminal_need),
+        ("departments", vec!["id", "name", "parent_id"]),
+        ("department_members", vec!["user_id", "dept_id"]),
+        ("terminal_macs", vec!["id", "terminal_id", "mac", "net_type"]),
         (
             "terminal_disks",
             vec!["id", "terminal_id", "serial", "capacity", "disk_type"],
-            false,
         ),
     ] {
-        let pragma = if in_res {
-            format!("PRAGMA res.table_info({table})")
-        } else {
-            format!("PRAGMA main.table_info({table})")
-        };
+        let pragma = format!("PRAGMA main.table_info({table})");
         let cols: Vec<String> = conn
             .prepare(&pragma)?
             .query_map([], |r| r.get::<_, String>(1))?
@@ -414,24 +383,15 @@ fn verify_identity(conn: &Connection, slim: bool) -> Result<()> {
     }
     // 归属与枚举列必须是 i64：旧库把 terminals.department/owner 存成 TEXT，显示口径不同，拒绝打开。
     // slim 版 monitors 的整数列在 res schema 校验；terminals 的资产枚举列
-    // （terminal_kind/purchase_date）已外迁 it_assets，不再在 main 校验。
-    let terminals_int: Vec<&str> = if slim {
-        vec!["department", "owner"]
-    } else {
-        vec!["terminal_kind", "department", "owner", "purchase_date"]
-    };
-    let int_checks: Vec<(&str, Vec<&str>, bool)> = vec![
-        ("terminals", terminals_int, false),
-        ("monitors", vec!["department", "owner", "usage", "purchase_date"], slim),
-        ("terminal_macs", vec!["mac", "net_type"], false),
-        ("terminal_disks", vec!["disk_type"], false),
+    // 身份副本 terminals 固定 11 列，整数列只有 department / owner。
+    let terminals_int: Vec<&str> = vec!["department", "owner"];
+    let int_checks: Vec<(&str, Vec<&str>)> = vec![
+        ("terminals", terminals_int),
+        ("terminal_macs", vec!["mac", "net_type"]),
+        ("terminal_disks", vec!["disk_type"]),
     ];
-    for (table, int_cols, in_res) in int_checks {
-        let pragma = if in_res {
-            format!("PRAGMA res.table_info({table})")
-        } else {
-            format!("PRAGMA main.table_info({table})")
-        };
+    for (table, int_cols) in int_checks {
+        let pragma = format!("PRAGMA main.table_info({table})");
         let cols: Vec<(String, String)> = conn
             .prepare(&pragma)?
             .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
@@ -531,20 +491,13 @@ fn init_db_at(
     crate::hr_views::create_hr_views_in(&conn, "hr")
         .context("创建人事派生视图失败")?;
 
-    // IT 源库（独立文件 a11_it.db，服务端仍以 res 别名访问）：完整 25 列 terminals 等。
-    let res_path = resource_db_path(db_path);
-    conn.execute(
-        "ATTACH DATABASE ?1 AS res",
-        params![res_path.to_string_lossy().as_ref()],
-    )
-    .context("ATTACH IT 源库失败")?;
-    conn.execute_batch("PRAGMA res.journal_mode=WAL;")
-        .context("IT 源库开启 WAL 失败")?;
-    conn.execute_batch(&it_source_schema())
-        .context("创建 IT 源库表失败")?;
+    // 架构收口（2026-12-14）：服务器 IT 资源副本只有增量链 chain；关系型的
+    // it_terminals / it_assets / monitors 已废除。main 只建认定锚点 macs / disks。
+    conn.execute_batch(&it_ledger_schema())
+        .context("创建认定锚点表失败")?;
     if !res_extra.is_empty() {
         conn.execute_batch(res_extra)
-            .context("创建资源库附加表失败")?;
+            .context("创建附加表失败")?;
     }
 
     // 信息中心源库（独立文件 a11_info.db，别名 info）：架构定调 2026-12-14，原日志源改名。
@@ -612,9 +565,12 @@ fn init_db_at(
         println!("[盘古] 已播种 {seeded} 条标准资源类型（资源类型是数据，id 即插件号）");
     }
 
-    // 兜底设备 Terminal:0：写 IT 源库，再投影进身份副本。
+    // 兜底设备 Terminal:0 直接注入 11 列身份副本（服务器拥有）；it_terminals 已废除，
+    // 不再经 IT 资产副本回投影。资产信息只在 it_chain。
     conn.execute(
-        "INSERT OR IGNORE INTO res.terminals (id, machine_guid) VALUES (?1, x'')",
+        "INSERT OR IGNORE INTO main.terminals \
+         (id,machine_guid,system_uuid,cpu,department,owner,owner_suffix,state,edit_mask,last_hello,audit) \
+         VALUES (?1,x'','',0,0,0,'',0,0,0,'[]')",
         params![crate::terminal::TERMINAL_FALLBACK_ID],
     )?;
     project_sources(&conn)?;
@@ -626,13 +582,14 @@ fn init_db_at(
     Ok(conn)
 }
 
-/// 从人事源库（hr）+ IT 源库（res）投影出身份库派生副本（main）。
+/// 从人事源库（hr）投影出身份库派生副本（main）。
 ///
-/// 规则（用户 2026-12-06 定调）：身份库是服务器拥有的派生副本，自身不保留源结构；
+/// 规则（用户 2026-12-14 定调）：身份库是服务器拥有的派生副本；服务器上的 IT 资源
+/// 副本只有增量链 it_chain，不再保留 it_terminals / it_assets / monitors 关系副本。
 /// - users / departments / department_members ← hr 源库（人员与组织）；
-/// - terminals（11 列锚点+归属+审计）← res.terminals 的对应列；
-/// - terminal_macs / terminal_disks ← res 源表（认定锚点副本）。
-/// 投影为幂等全量覆盖（`INSERT OR REPLACE`），种子账号 0/1 不在 hr 源库、不会被覆盖。
+/// - terminals（11 列锚点+归属+审计）由握手 / IT 确认流程直接读写（服务器拥有），
+///   不再从关系副本回投影——这也消除了「副本改 owner 被回投影覆盖成 0」的隐患。
+/// 投影为幂等覆盖，种子账号 0/1 不在 hr 源库、不会被覆盖。
 pub fn project_sources(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "INSERT OR IGNORE INTO main.users (id,password,name,phone,email)
@@ -641,28 +598,9 @@ pub fn project_sources(conn: &Connection) -> Result<()> {
              SELECT id,name,parent_id FROM hr.departments;
          DELETE FROM main.department_members;
          INSERT OR IGNORE INTO main.department_members (user_id,dept_id)
-             SELECT user_id,dept_id FROM hr.department_members;
-         -- 设备锚点+归属从 IT 源库覆盖；state/edit_mask/last_hello/audit 是服务器
-         -- 在副本上自行维护的认定/审计状态，不用源库值覆盖（源库相应列可能为默认）。
-         INSERT INTO main.terminals
-             (id,machine_guid,system_uuid,cpu,department,owner,owner_suffix,
-              state,edit_mask,last_hello,audit)
-             SELECT id,machine_guid,system_uuid,cpu,department,owner,owner_suffix,
-                    state,edit_mask,last_hello,audit FROM res.terminals WHERE true
-             ON CONFLICT(id) DO UPDATE SET
-                 machine_guid=excluded.machine_guid, system_uuid=excluded.system_uuid,
-                 cpu=excluded.cpu, department=excluded.department,
-                 owner=excluded.owner, owner_suffix=excluded.owner_suffix;
-         -- 不删除副本中源库没有的设备：设备 hello 直接登记在副本（服务器拥有），
-         -- 源库只保存 IT 拥有者合并的完整资产记录，两者并非全量一致。
-         DELETE FROM main.terminal_macs;
-         INSERT INTO main.terminal_macs (id,terminal_id,mac,net_type)
-             SELECT id,terminal_id,mac,net_type FROM res.terminal_macs;
-         DELETE FROM main.terminal_disks;
-         INSERT INTO main.terminal_disks (id,terminal_id,serial,capacity,disk_type)
-             SELECT id,terminal_id,serial,capacity,disk_type FROM res.terminal_disks;",
+             SELECT user_id,dept_id FROM hr.department_members;",
     )
-    .context("投影人事/IT 源库到身份副本失败")?;
+    .context("投影人事源库到身份副本失败")?;
     Ok(())
 }
 
@@ -727,19 +665,8 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
     .context("ATTACH 人事库失败")?;
     conn.execute_batch("PRAGMA hr.journal_mode=WAL;")?;
 
-    let res_path = resource_db_path(db_path);
-    if !res_path.exists() {
-        bail!(
-            "IT 源库不存在：{}\n请用盘古工具重新建库（先建人事库与 IT 库再投影身份库）",
-            res_path.display()
-        );
-    }
-    conn.execute(
-        "ATTACH DATABASE ?1 AS res",
-        params![res_path.to_string_lossy().as_ref()],
-    )
-    .context("ATTACH IT 源库失败")?;
-    conn.execute_batch("PRAGMA res.journal_mode=WAL;")?;
+    // IT 源库不再挂载：台账副本已在中心库 main，链在 chain。旧 a11_it.db 文件
+    // 存在与否都不再影响开库（历史库归档保留，不参与运行）。
 
     // 信息中心源库（架构定调 2026-12-14，原日志源改名）：第一批先挂载、建结构，
     // 中心库内同名运行副本继续服务；下一批 SQL 前缀迁到 info.。
@@ -777,9 +704,18 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
     Ok(conn)
 }
 
-/// 探测身份库结构版本：main 库有 monitors 表 = full 版（现行）；否则按 slim 版校验。
+/// 探测身份库结构版本：terminals 为 11 列 = slim 版（生产在用）；25 列 = full 版。
+/// monitors 表已随 IT 资产副本废除，不能再作为版本判据。
 fn is_slim_db(conn: &Connection) -> bool {
-    count_table(conn, "main", "monitors").unwrap_or(0) == 0
+    let cols: Vec<String> = conn
+        .prepare("PRAGMA main.table_info(terminals)")
+        .map(|mut s| {
+            s.query_map([], |r| r.get::<_, String>(1))
+                .map(|rows| rows.filter_map(|r| r.ok()).collect())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    cols.len() <= 11
 }
 
 /// 服务端入口：按环境变量 `A11_DB`（缺省 `a11_center.db`）打开既有身份库。
@@ -957,7 +893,7 @@ mod tests {
         let mut ids = crate::model::SystemTimeId::new(0);
         let conn = create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
 
-        // terminals 瘦身 11 列；monitors 不在 main、在 res。
+        // terminals 瘦身 11 列；IT 资产副本（monitors/it_terminals/it_assets）已废除。
         let t_cols: Vec<String> = conn
             .prepare("PRAGMA main.table_info(terminals)")
             .unwrap()
@@ -967,22 +903,16 @@ mod tests {
             .unwrap();
         assert_eq!(t_cols.len(), 11, "terminals 瘦身应为 11 列：{t_cols:?}");
         assert!(!t_cols.iter().any(|c| c == "terminal_kind"));
-        let monitors_in_main: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='monitors'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(monitors_in_main, 0, "瘦身后 main 库不应再有 monitors");
-        let m_cols: Vec<String> = conn
-            .prepare("PRAGMA res.table_info(monitors)")
-            .unwrap()
-            .query_map([], |r| r.get::<_, String>(1))
-            .unwrap()
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .unwrap();
-        assert!(m_cols.contains(&"asset_no".to_string()));
+        for gone in ["monitors", "it_terminals", "it_assets"] {
+            let n: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [gone],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 0, "IT 资产副本表 {gone} 应已废除");
+        }
 
         // 重开库：open_db_at 自动探测 slim 版并通过校验。
         drop(conn);
@@ -992,7 +922,7 @@ mod tests {
         crate::transfer::ensure_block_readers(&conn).unwrap();
         let n: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM res.block_readers WHERE resource_id=0 AND role=1 AND principal_id=0",
+                "SELECT COUNT(*) FROM main.block_readers WHERE resource_id=0 AND role=1 AND principal_id=0",
                 [],
                 |r| r.get(0),
             )
@@ -1020,16 +950,17 @@ mod tests {
         let mut ids = crate::model::SystemTimeId::new(0);
         let conn = create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
 
-        // 三个源库 + 链库 + 会话库物理文件都存在（中心库自身即 db_path）。
+        // 人事源 + 信息中心 + 链库 + 会话库物理文件存在；IT 台账副本已并入中心 main，
+        // 不再创建 a11_it.db（中心库自身即 db_path）。
         for p in [
             hr_db_path(db_path.to_str().unwrap()),
-            resource_db_path(db_path.to_str().unwrap()),
             info_db_path(db_path.to_str().unwrap()),
             chain_db_path(db_path.to_str().unwrap()),
             message_db_path(db_path.to_str().unwrap()),
         ] {
             assert!(p.exists(), "库文件缺失：{}", p.display());
         }
+        assert!(!resource_db_path(db_path.to_str().unwrap()).exists(), "不应再建 a11_it.db");
         // 旧四源库文件不再创建（资源管理源已并入中心、日志源改名信息中心）。
         assert!(!db_path.with_file_name("a11_resource.db").exists(), "不应再建 a11_resource.db");
         assert!(!db_path.with_file_name("a11_log.db").exists(), "不应再建 a11_log.db");
@@ -1229,29 +1160,36 @@ mod tests {
     }
 
     #[test]
-    fn monitors_store_ids_enum_and_time_as_i64() {
+    fn anchor_tables_store_ids_enum_as_i64() {
+        // IT 资产副本（含 monitors）已废除；认定锚点 macs/disks 仍保留在 main。
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(&identity_schema()).unwrap();
-        let cols: Vec<(String, String)> = conn
-            .prepare("PRAGMA table_info(monitors)")
-            .unwrap()
-            .query_map([], |r| Ok((r.get(1)?, r.get(2)?)))
-            .unwrap()
-            .collect::<std::result::Result<Vec<_>, rusqlite::Error>>()
-            .unwrap();
-        for name in ["department", "owner", "usage", "purchase_date"] {
-            assert!(
-                cols.iter().any(|(n, t)| n == name && t == "INTEGER"),
-                "monitors.{name} 应为 INTEGER(i64)"
-            );
+        conn.execute_batch(&it_ledger_schema()).unwrap();
+        for (table, int_cols) in [
+            ("terminal_macs", vec!["mac", "net_type"]),
+            ("terminal_disks", vec!["disk_type"]),
+        ] {
+            let cols: Vec<(String, String)> = conn
+                .prepare(&format!("PRAGMA table_info({table})"))
+                .unwrap()
+                .query_map([], |r| Ok((r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<std::result::Result<Vec<_>, rusqlite::Error>>()
+                .unwrap();
+            for name in int_cols {
+                assert!(
+                    cols.iter().any(|(n, t)| n == &name && t == "INTEGER"),
+                    "{table}.{name} 应为 INTEGER(i64)"
+                );
+            }
         }
-        assert!(
-            cols.iter().any(|(n, t)| n == "brand_model" && t == "TEXT"),
-            "品牌型号仍为文本"
-        );
-        // 枚举常量：1=在用 2=报废
-        assert_eq!(crate::terminal::MONITOR_USAGE_IN_USE, 1);
-        assert_eq!(crate::terminal::MONITOR_USAGE_SCRAPPED, 2);
+        // monitors 表已随 IT 资产副本废除
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='monitors'",
+                [], |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0, "monitors 不应被重建");
     }
 
     #[test]
@@ -1330,9 +1268,9 @@ mod tests {
                 assert_eq!(count_table(&conn, "main", table).unwrap(), 0);
                 assert_eq!(count_table(&conn, "msg", table).unwrap(), 1);
             }
-            // v3.7：app_log 归位身份库 main；资源库留空文件供后续资源模型用。
+            // v3.7：app_log 真源在信息中心 info，中心 main 为运行副本。
             assert_eq!(count_table(&conn, "main", APP_LOG_TABLE).unwrap(), 1);
-            assert_eq!(count_table(&conn, "res", APP_LOG_TABLE).unwrap(), 0);
+            assert_eq!(count_table(&conn, "info", APP_LOG_TABLE).unwrap(), 1);
             assert_eq!(count_table(&conn, "msg", APP_LOG_TABLE).unwrap(), 0);
             // app_log 列：id 自带时间（无独立 ts 列），盘古写建库审计、服务端续写。
             let cols: Vec<String> = conn
@@ -1348,17 +1286,21 @@ mod tests {
                 assert_eq!(count_table(&conn, "hr", table).unwrap(), 1, "缺少人事表 hr.{table}");
                 assert_eq!(count_table(&conn, "main", table).unwrap(), 0, "人事表不应留在身份副本");
             }
-            // IT 源库：完整 terminals 25 列（身份副本只投影 11 列）。
-            assert_eq!(count_table(&conn, "res", "terminals").unwrap(), 1);
+            // IT 资产副本已废除：it_terminals / monitors / it_assets 不应存在；
+            // 认定锚点 macs / disks 保留。
+            assert_eq!(count_table(&conn, "main", "it_terminals").unwrap(), 0);
+            assert_eq!(count_table(&conn, "main", "monitors").unwrap(), 0);
+            assert_eq!(count_table(&conn, "main", "terminal_macs").unwrap(), 1);
+            assert_eq!(count_table(&conn, "main", "terminal_disks").unwrap(), 1);
             let it_cols: Vec<String> = conn
-                .prepare("PRAGMA res.table_info(terminals)")
+                .prepare("PRAGMA main.table_info(terminals)")
                 .unwrap()
                 .query_map([], |r| r.get::<_, String>(1))
                 .unwrap()
                 .collect::<std::result::Result<_, _>>()
                 .unwrap();
             for col in ["cpu_model", "brand_model", "memory", "asset_no", "purchase_date"] {
-                assert!(it_cols.iter().any(|c| c == col), "IT 源库 terminals 缺少列 {col}");
+                assert!(it_cols.iter().any(|c| c == col), "full 版 terminals 缺少列 {col}");
             }
             // hr_staff 与 hr_leave 列必须完全一致（整行归档 + UNION 视图前提）。
             let cols_of = |t: &str| -> Vec<String> {
@@ -1390,9 +1332,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 架构回归：源库（hr/it）写入 → 投影 → 身份副本（main）得到人员/部门 + 11 列设备锚点。
+    /// 架构回归：人事源库（hr）写入 → 投影 → 身份副本（main）得到人员/部门；
+    /// 设备由握手 / IT 确认流程直接写 11 列 terminals，不再经 it_terminals 回投影。
     #[test]
-    fn project_sources_builds_identity_copy_from_hr_and_it() {
+    fn project_sources_builds_identity_copy_from_hr() {
         let dir = std::env::temp_dir().join(format!(
             "a11_project_sources_test_{}_{}",
             std::process::id(),
@@ -1422,11 +1365,12 @@ mod tests {
             "INSERT INTO hr.department_members (user_id,dept_id) VALUES (?1,?2)",
             params![uid, did],
         ).unwrap();
-        // IT 源库写入一台设备（完整 25 列，含资产字段）。
+        // IT 确认流程直接写 11 列 terminals（锚点 + 归属）；it_terminals 已废除。
         let tid = ids.next_id(IdKind::Terminal).as_i64();
         conn.execute(
-            "INSERT INTO res.terminals (id,cpu_model,brand_model,department,owner) \
-             VALUES (?1,'i7-12700','Dell 7010',?2,?3)",
+            "INSERT INTO main.terminals \
+             (id,machine_guid,system_uuid,cpu,department,owner,owner_suffix,state,edit_mask,last_hello,audit) \
+             VALUES (?1,x'0102030405060708090A0B0C0D0E0F10',x'',0,?2,?3,'',0,0,0,'[]')",
             params![tid, did, uid],
         ).unwrap();
 
