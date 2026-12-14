@@ -5,9 +5,9 @@
 用法：python tests/e2e_hr_sync.py
 
 覆盖：
-  1) 登录 → 上传一个压缩块（同资源多条动作已由客户端压成一条）
-  2) 拉取人事链 → 块内容原样返回（服务器不解读、不合并）
-  3) 0 号全量块 → 旧链转历史、当前链以此为新起点
+  1) 登录 → 上传一个压缩后的增量包（同资源多条动作已由客户端压成一条）
+  2) 拉取人事链 → 增量包内容原样返回（服务器不解读、不合并）
+  3) 0 号全量包 → 旧链转历史、当前链以此为新起点
   4) 未登录不可上传 / 拉取
   5) 写权校验：空 device_id 被拒；普通用户 + 未登记设备被拒（PANGU 初始拥有人放行）
 """
@@ -51,7 +51,7 @@ def main():
     r1 = rid(STAFF_KIND, 1000)
     r2 = rid(DEPT_KIND, 2000)
 
-    # ---------- 1) 上传增量块 ----------
+    # ---------- 1) 上传增量包 ----------
     incr = block(
         "100000", "100001",
         [
@@ -62,7 +62,7 @@ def main():
     resp = admin.call("push_hr_block", device_id="test-device-" + SUF, block=incr)[0]
     assert resp["evt"] == "hr_block_pushed", resp
     assert resp["count"] == 2 and resp["archived"] is False, resp
-    print("[1] 增量块上传成功，服务器暂存 2 条变更、未合并")
+    print("[1] 增量包上传成功，服务器暂存 2 条变更、未合并")
 
     # ---------- 2) 拉取，验证原样 ----------
     pulled = admin.call("pull_hr_blocks", since="", limit=200)[0]
@@ -75,9 +75,9 @@ def main():
     # payload 原样（服务器不解读、不改写）
     body = json.loads(base64.b64decode(got["changes"][0]["payload"]).decode("utf-8"))
     assert body["position"] == "高级工程师", body
-    print("[2] 拉取到原样块，服务器未合并/未改写内容")
+    print("[2] 拉取到原样增量包，服务器未合并/未改写内容")
 
-    # ---------- 3) 0 号全量块 → 旧链转历史 ----------
+    # ---------- 3) 0 号全量包 → 旧链转历史 ----------
     full = block(
         "0", "200000",
         [change(2, r1, {"user_id": int(r1), "position": "院长"})],
@@ -85,9 +85,9 @@ def main():
     resp2 = admin.call("push_hr_block", device_id="test-device-" + SUF, block=full)[0]
     assert resp2["archived"] is True and resp2["count"] == 1, resp2
     pulled2 = admin.call("pull_hr_blocks", since="", limit=200)[0]
-    assert len(pulled2["blocks"]) == 1, f"全量上传后当前链应只剩 1 块：{pulled2}"
-    assert pulled2["blocks"][0]["id"] == "0", "新链起点应是 0 号块"
-    print("[3] 0 号全量块已把旧链转历史，当前链重置为新起点")
+    assert len(pulled2["blocks"]) == 1, f"全量上传后当前链应只剩 1 增量包：{pulled2}"
+    assert pulled2["blocks"][0]["id"] == "0", "新链起点应是 0 号全量包"
+    print("[3] 0 号全量包已把旧链转历史，当前链重置为新起点")
 
     # ---------- 4) 未登录不可写 / 不可读 ----------
     anon = Client("anon")

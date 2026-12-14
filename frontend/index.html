@@ -358,7 +358,7 @@
             <button class="btn btn-ghost btn-sm" id="hr-stage" type="button">暂存动作</button>
             <button class="btn btn-primary btn-sm" id="hr-save" type="button">保存并上传</button>
           </div>
-          <p class="hr-hint">每次编辑暂存一条增量记录；点「保存并上传」才把这段时间的所有动作压缩成一个块上传。</p>
+          <p class="hr-hint">每次编辑暂存一条增量记录；点「保存并上传」才把这段时间的所有动作压缩成一个增量包上传。</p>
         </div>
       </section>
 
@@ -402,7 +402,7 @@
         <div class="content-empty">
           <div class="ce-ico"><svg viewBox="0 0 24 24"><use href="#ico-flow"/></svg></div>
           <h2>流程</h2>
-          <p>流程与审批将在此列呈现，与聊天共用同一块对话区。<br>当前为模块预留位，待服务端业务就绪后接入。</p>
+          <p>流程与审批将在此列呈现，与聊天共用同一片对话区。<br>当前为模块预留位，待服务端业务就绪后接入。</p>
           <div class="ce-tags"><span>发起申请</span><span>审批办理</span><span>流转记录</span></div>
         </div>
       </section>
@@ -411,7 +411,7 @@
         <div class="content-empty">
           <div class="ce-ico"><svg viewBox="0 0 24 24"><use href="#ico-plan"/></svg></div>
           <h2>计划</h2>
-          <p>计划、任务与日程将在此列呈现，与聊天共用同一块对话区。<br>当前为模块预留位，待服务端业务就绪后接入。</p>
+          <p>计划、任务与日程将在此列呈现，与聊天共用同一片对话区。<br>当前为模块预留位，待服务端业务就绪后接入。</p>
           <div class="ce-tags"><span>我的任务</span><span>日程安排</span><span>进度跟踪</span></div>
         </div>
       </section>
@@ -421,7 +421,7 @@
           <div class="ce-ico"><svg viewBox="0 0 24 24"><use href="#ico-contacts"/></svg></div>
           <h2>人事增量同步</h2>
           <p>每个编辑动作形成一条增量记录，暂存于本机；点「保存并上传」时，
-             这段时间内的动作按资源 id 压缩成一个块上传服务器。服务器以链表保存、不合并。</p>
+             这段时间内的动作按资源 id 压缩成一个增量包上传服务器。服务器以链表保存、不合并。</p>
           <div class="ce-tags"><span>动作级增量</span><span>点保存上传</span><span>上传前压缩</span><span>链表留存</span></div>
           <div class="hr-log" id="hr-log"></div>
         </div>

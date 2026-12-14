@@ -54,7 +54,7 @@
 
 **消息**
 - 全量消息持久化到 SQLite；送达的唯一真相是 `msg_cursors`（每个用户的会话游标），离线者登录时按**游标差集**补发未拉到的消息（旧 `offline_queue` 已删除，不记名单、不推完即删）
-- 在线消息实时推送；历史分页与增量块同步（`pull_blocks`）
+- 在线消息实时推送；历史分页与增量包同步（`pull_blocks`）
 
 **安全**
 - HTTPS（进程内或 Caddy 终结）、HSTS / CSP 安全响应头、CORS 白名单（默认只允许同源）
@@ -191,7 +191,7 @@ powershell -ExecutionPolicy Bypass -File scripts\sync-release.ps1
 
 ## 端到端测试
 
-服务端运行后另开终端（登录、录入、私聊复用、建群、消息收发、离线补发、分页、块同步、身份证查阅等）。临时库必须先由盘古 CLI 建好：
+服务端运行后另开终端（登录、录入、私聊复用、建群、消息收发、离线补发、分页、增量包同步、身份证查阅等）。临时库必须先由盘古 CLI 建好：
 
 ```bash
 pangu.exe --init-slim <临时目录>/a11_center.db
@@ -257,7 +257,7 @@ HTTP 层基于 **Axum 0.8**（`axum-server 0.7` 提供进程内 rustls，`tower-
 
 **历史分页**：`list_messages { conv_id, before, limit }` 按消息 id 倒序取一页，`before` 为空表示从最新开始；响应 `messages` 携带按 id 升序的 `messages` 与 `has_more`，前端「加载更早」按钮用首条 id 作下一页游标。
 
-**增量块同步**：领域 `Block[id,end)` 已接入在线协议。`pull_blocks { cursors, limit }` 的 `cursors` 是 `HashMap<会话资源id, 下一块起点>`（wire 串，空 map = 所有可见会话从头拉），**一个群一份会话资源、游标按资源分开记**；返回 `blocks: Vec<SystemDelta>`（`SystemDelta` 定义于 `crates/a11-core/src/model/sync/delta.rs`，id 用十进制串、payload 用文本编码，避开 JS 精度问题），前端按块 `end` 推进各自游标。旧 `message` 实时推送通道保留，二者按 id 去重。人事 / IT 另有 `pull_hr_blocks` / `pull_it_blocks` 从 `a11_chain.db` 对应链拉取。
+**增量包同步**：领域 `Block[id,end)` 已接入在线协议。`pull_blocks { cursors, limit }` 的 `cursors` 是 `HashMap<会话资源id, 下一个增量包起点>`（wire 串，空 map = 所有可见会话从头拉），**一个群一份会话资源、游标按资源分开记**；返回 `blocks: Vec<SystemDelta>`（`SystemDelta` 定义于 `crates/a11-core/src/model/sync/delta.rs`，id 用十进制串、payload 用文本编码，避开 JS 精度问题），前端按增量包 `end` 推进各自游标。旧 `message` 实时推送通道保留，二者按 id 去重。人事 / IT 另有 `pull_hr_blocks` / `pull_it_blocks` 从 `a11_chain.db` 对应链拉取。
 
 ## 领域内核
 
@@ -268,7 +268,7 @@ HTTP 层基于 **Axum 0.8**（`axum-server 0.7` 提供进程内 rustls，`tower-
 - **时间库独立成 `const-time`**：纯时间类型（`DateTime` / `Duration` / `Period` / `TimeRange` / `Timezone` 及浮点、字符串扩展）已提取为零第三方依赖、全 `const` 的独立 crate，发布在 crates.io（<https://crates.io/crates/const-time>），源码在 `E:\source\const-time`；本仓库通过 `const-time = "1.2.1"`（`features = ["win32", "tz-beijing"]`）引用，不再含本地 path 依赖。`a11::time` / `a11::model::*` 一律重导出，内核引用零改动；默认时区别名 `DefaultDateTime` / `DefaultDateTimeRange` 直接重导出 `const_time::Default*`，随 `tz-*` feature 切换。`TimeId` 因依赖 serde 与 Id/IdKind 仍留在 `id` 模块。
 - **主体与关系**：`User` / `Group` / `Terminal`，`Relation` + `RelationSet` 支持多父 DAG（祖先、后代、到根路径、防环）。
 - **资源数据化**：`ResourceKind` 是数据记录而非 Rust enum，`Resource` 的 payload 为 `Vec<u8>`。
-- **区间块同步**：`Block[id,end)` + `Changes(RawChange)`，无显式 ChangeOp，操作由资源 id 符号与块起点比较推断。
+- **区间增量包同步**：`Block[id,end)` + `Changes(RawChange)`，无显式 ChangeOp，操作由资源 id 符号与增量包起点比较推断。
 
 内核内部沿用 `crate::id` / `crate::time` / `crate::principal` / `crate::sync` 引用，`lib.rs` 将其再导出为根级别名，因此移植代码零改动即可编译。
 
@@ -285,7 +285,7 @@ Excel 导入只在**盘古工具**执行；导入对象是**部门 + 用户**，
 
 **通讯录全员可读、无需权限控制**，是「断网可查看」的第一批数据：`nvwa` 内部页面在线时，`bridge_cmd` 转发 `login`/`resume` 响应，嗅探其中的 `ready` 事件，把 me/users/departments 整份写入 exe 同目录的独立副本库 `a11_contacts.db`（不碰服务端中心库）；断网时 `resume` 失败，前端回退调 `offline_ready` 读副本还原 ready，进入只读离线工作台照常查看通讯录。换服务器地址副本自动作废，需在线重新登录一次。副本逻辑在 `crates/nvwa/src/contacts_db.rs`（7 项单测），前端分流在 `core.js:takeOfflineReady` / `app.js:resumeSession`。消息历史不在本轮下发范围。
 
-**人事增量同步（写侧，§0A/§0B 落地）**：女娲内部页面「人事」工具是编辑入口——每个编辑动作（增/改/删/标记）经 `hr_stage_action` 记一条增量记录（`op` + 资源 id + 整行快照 JSON，身份证原文出站裁剪、字段集与列序按建表固定）暂存在本机 `a11_hr_actions.db`；**只有点「保存并上传」**才触发 `hr_save`，把这段时间内的动作按资源 id 压缩成一个块（`Changes` 同 id 后者覆盖，最后一次动作定净操作）经桥上传。服务端 `api_sync` 以链表把整块原样存进增量链库 `a11_chain.db` 的 `hr_chain`（不解读、不合并），`start=0` 的全量包把当前链转入历史表作新起点；读者用 `pull_hr_blocks` 逐项拉取、客户端拼接。领域压缩逻辑在 `crates/a11-core/src/hr_sync.rs`（9 项单测），本地队列在 `crates/nvwa/src/hr_actions.rs`，端到端见 `crates/a11-server/tests/e2e_hr_sync.py`（上传/拉取/全量归档/未登录拒绝）。当前落地的是「已登录 + 审计记录 device_id」写权；严格的「device_id → owner 且设备 confirmed」校验接口已在 `api_sync::check_write_auth` 标出，待设备映射链补齐后接入。完整 8 表专用编辑表单是下一步（当前为通用动作录入入口）。
+**人事增量同步（写侧，§0A/§0B 落地）**：女娲内部页面「人事」工具是编辑入口——每个编辑动作（增/改/删/标记）经 `hr_stage_action` 记一条增量记录（`op` + 资源 id + 整行快照 JSON，身份证原文出站裁剪、字段集与列序按建表固定）暂存在本机 `a11_hr_actions.db`；**只有点「保存并上传」**才触发 `hr_save`，把这段时间内的动作按资源 id 压缩成一个增量包（`Changes` 同 id 后者覆盖，最后一次动作定净操作）经桥上传。服务端 `api_sync` 以链表把整增量包原样存进增量链库 `a11_chain.db` 的 `hr_chain`（不解读、不合并），`start=0` 的全量包把当前链转入历史表作新起点；读者用 `pull_hr_blocks` 逐项拉取、客户端拼接。领域压缩逻辑在 `crates/a11-core/src/hr_sync.rs`（9 项单测），本地队列在 `crates/nvwa/src/hr_actions.rs`，端到端见 `crates/a11-server/tests/e2e_hr_sync.py`（上传/拉取/全量归档/未登录拒绝）。当前落地的是「已登录 + 审计记录 device_id」写权；严格的「device_id → owner 且设备 confirmed」校验接口已在 `api_sync::check_write_auth` 标出，待设备映射链补齐后接入。完整 8 表专用编辑表单是下一步（当前为通用动作录入入口）。
 
 **Markdown 文档（2026-12-03）**：渲染统一在 `a11-core/src/md.rs`（pulldown-cmark + ammonia 白名单清洗，前端不引 JS markdown 库，聊天 Markdown 化直接复用）。两条入口共用一套协议与渲染：① 女娲托盘「Markdown 编辑器…」开本地独立窗（`dist/md/`），打开/编辑/另存本机 .md，三视图（编辑/预览/分栏）；② 网页版/女娲内部页「文档」工具只操作服务端 `server_md/`（exe 同目录）下的 md，偏手机浏览——列表/打开/新建/保存/删除，编辑时经 `md_render` 服务端即时预览。协议变体 `md_list/md_read/md_render/md_write/md_delete`，服务端 `api_md` 要求登录、文件名白名单防路径穿越、写临时文件原子改名，端到端见 `crates/a11-server/tests/e2e_md.py`。
 
@@ -295,7 +295,7 @@ Excel 导入只在**盘古工具**执行；导入对象是**部门 + 用户**，
 - 实时性仍靠 150ms HTTP(S) 轮询（同一会话事件由服务端积压、前端定时取走）；Axum 已具备 `WebSocketUpgrade`，但协议尚未切换，当前仍是轮询。
 - 会话 token 只存内存，服务端重启后浏览器需重新登录；匿名会话无过期回收。
 - 消息发送为纯文本；群聊创建、单人录入、身份证查阅入口全员可用。
-- 增量块目前只承载消息资源（删除标记 `RawChange::deleted` 已在领域层支持，在线协议暂未下发删除块）。
+- 增量包目前只承载消息资源（删除标记 `RawChange::deleted` 已在领域层支持，在线协议暂未下发删除增量包）。
 - PANGU 初始密码写在源码中（存哈希）；无强制改密流程，登录后请从工具列「改密」主动修改。
 - 审计目前仍是落盘日志文件（真源在 `info.app_log`），中心 `main.app_log` 为运行副本；身份证原文归人事库，a11 侧只留压缩 `id_card_i64` 用于展示与校验。
 - 离线能力依赖 Tauri 壳；纯网页版必须在线。

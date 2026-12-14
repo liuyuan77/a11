@@ -13,7 +13,7 @@
 //! **瘦身库适配（2026-12-14 收口）**：身份库 terminals 只留 11 列（4 锚点 + 归属 +
 //! 状态审计）；IT 资产关系副本（it_assets / it_terminals / monitors）已全部废除，
 //! 资产信息随 0 包进 `chain.it_chain`。本模块只做**设备认定**，不写任何资产副本。
-//! `os_install_time` 的 bit1 软件ID变化判定从 `chain.it_chain` 增量块读取
+//! `os_install_time` 的 bit1 软件ID变化判定从 `chain.it_chain` 增量包读取
 //! （无记录视为未登记，不误报）。MAC / 硬盘锚点写入 main 认定附表，供重装/克隆识别。
 
 use anyhow::{anyhow, Result};
@@ -46,9 +46,9 @@ fn push_audit(existing: &str, event: &str) -> String {
 /// 从 IT 增量链读终端已登记的 os_install_time。
 ///
 /// 服务器 IT 资源副本就是增量链（用户 2026-12-14 定调），不再保留 it_assets
-/// 关系表。流程每次返回的 0 包（全量块）含全部资产字段；这里按 `__rid=终端id`
+/// 关系表。流程每次返回的 0 包（全量包）含全部资产字段；这里按 `__rid=终端id`
 /// 找到对应变更行，取 os_install_time。链未建 / 无该终端 / 无字段均返回 0 ——
-/// 视为"尚未登记"，不做软件ID变化误报。取最新一块（seq 倒序）即最新登记值。
+/// 视为"尚未登记"，不做软件ID变化误报。取最新一个增量包（seq 倒序）即最新登记值。
 fn stored_install_time(db: &rusqlite::Connection, tid: i64) -> i64 {
     use a11::model::{RawChange, SystemDelta};
     let blocks: Vec<String> = {
@@ -132,7 +132,7 @@ fn terminal_hello_inner(
     let at_i64 = datetime_i64();            // 表内时间列存内部 i64
     let install_i64 = datetime_i64_from_text(os_install_time.trim());
     // 资产采集字段不入库（外迁到 main.it_assets，走流程投影），但写入 hello 审计留痕，
-    // 供 IT 核实时与流程块对照。
+    // 供 IT 核实时与流程增量包对照。
     let reported = serde_json::json!({
         "cpu_model": cpu_model.trim(),
         "brand_model": check.0,
@@ -210,7 +210,7 @@ fn terminal_hello_inner(
             )?;
         }
         // 瘦身库只写主表 11 列中的可变部分：state / last_hello / audit。
-        // 资产字段（cpu_model 等）由 IT 合并后的流程块投影到 main.it_assets，不在此写。
+        // 资产字段（cpu_model 等）由 IT 合并后的流程增量包投影到 main.it_assets，不在此写。
         db.execute(
             "UPDATE terminals SET state=?1, last_hello=?2, audit=?3 WHERE id=?4",
             params![

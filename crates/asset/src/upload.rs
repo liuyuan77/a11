@@ -12,7 +12,7 @@
 //! 后台四步（前端一个"确定"按钮）：
 //! ① `terminal_hello`（免登录，设备线①，同时判断服务器可达）→ 回执带本机终端 id；
 //! ② `login`（1/1，cookie 会话，reqwest cookie_store 自动保持）；
-//! ③ `submit_flow`（采集块原文，服务器只缓存）；
+//! ③ `submit_flow`（采集增量包原文，服务器只缓存）；
 //! ④ `logout`（发完即退，GUI 停在流程视图提示成功，人工点退出按钮）。
 
 use anyhow::{anyhow, Context, Result};
@@ -30,15 +30,15 @@ pub struct UploadParams {
     pub password: String,
 }
 
-/// 组装采集块（纯函数，可单测）。
+/// 组装采集增量包（纯函数，可单测）。
 ///
 /// - 资源 = 本机终端 id（hello 认定后的 `Terminal` 资源），op = 2（Update：
-///   终端已由 hello 建档，本块覆盖其资产字段，IT 确认后人工字段再由 IT 补）；
+///   终端已由 hello 建档，本增量包覆盖其资产字段，IT 确认后人工字段再由 IT 补）；
 /// - payload = IT 协议固定列 JSON（与服务端 `IT_ASSET_COLUMNS` 对齐），
 ///   人工确认字段一律留空 / 0——**机器采集的字段机器填，人工确认的字段 IT 填**；
 /// - `id` / `end` = 当前北京时间 time-id（十进制串，非全量包 `"0"`，不触发归档）。
 pub fn build_it_block(terminal_id: i64, d: &LocalTerminal, now: i64) -> SystemDelta {
-    // 采集块构造已下沉到 `a11-terminal`（asset / nvwa 共用一份，避免两处漂移）。
+    // 采集增量包构造已下沉到 `a11-terminal`（asset / nvwa 共用一份，避免两处漂移）。
     d.asset_block(terminal_id, now)
 }
 
@@ -106,7 +106,7 @@ pub fn push_local_assets(p: &UploadParams) -> Result<String> {
         .json()?;
     ensure_ok(&v).context("登录失败（1 号匿名用户不可用：请确认盘古已播种 1 号、密码为 1）")?;
 
-    // ③ submit_flow：采集块原文交服务器缓存，服务器不解读、不合并。
+    // ③ submit_flow：采集增量包原文交服务器缓存，服务器不解读、不合并。
     let block = build_it_block(terminal_id, &d, a11::util::datetime_i64());
     let v: serde_json::Value = client
         .post(&url)

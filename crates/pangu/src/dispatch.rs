@@ -1,4 +1,4 @@
-//! 盘古定向分发：把人/设备内容打包成增量块，指定给某个人，上传服务器等其设备出现。
+//! 盘古定向分发：把人/设备内容打包成增量包，指定给某个人，上传服务器等其设备出现。
 //!
 //! # 数据从哪来
 //!
@@ -15,7 +15,7 @@
 //! # 上传
 //!
 //! 走业务口 `/api/cmd`：0 号 + **空 device_id**（盘古通道，不参与设备准入），
-//! 登录后发 `dispatch_content`。服务器把块存进对应链（只投给目标人）并建流程。
+//! 登录后发 `dispatch_content`。服务器把增量包存进对应链（只投给目标人）并建流程。
 
 use anyhow::{anyhow, Context, Result};
 use a11::rusqlite::types::ValueRef;
@@ -201,7 +201,7 @@ fn value_ref_to_json(v: ValueRef<'_>) -> serde_json::Value {
     }
 }
 
-/// 多个人事记录合成一个块（一次指定一批内容，一条流程带多条变化）。
+/// 多个人事记录合成一个增量包（一次指定一批内容，一条流程带多条变化）。
 pub fn build_hr_blocks(hr_db: &str, user_ids: &[i64], now: i64) -> Result<SystemDelta> {
     let conn = Connection::open(hr_db).with_context(|| format!("打开人事库失败：{hr_db}"))?;
     let mut changes = Vec::new();
@@ -212,7 +212,7 @@ pub fn build_hr_blocks(hr_db: &str, user_ids: &[i64], now: i64) -> Result<System
     Ok(block_of(RESOURCE_ID_HR, changes, now))
 }
 
-/// 多台设备合成一个 IT 块。
+/// 多台设备合成一个 IT 增量包。
 pub fn build_it_blocks(it_db: &str, terminal_ids: &[i64], now: i64) -> Result<SystemDelta> {
     let conn = Connection::open(it_db).with_context(|| format!("打开 IT 库失败：{it_db}"))?;
     let mut changes = Vec::new();
@@ -239,15 +239,15 @@ fn block_of(
     changes: Vec<RawChange>,
     now: i64,
 ) -> SystemDelta {
-    // 块级归属：hr / it 分发各用对应固定资源 ID。
-    // 最小区间：next_id 必须严格大于 id；`now-1` 与资产块同一约定。
+    // 包级归属：hr / it 分发各用对应固定资源 ID。
+    // 最小区间：next_id 必须严格大于 id；`now-1` 与资产增量包同一约定。
     Delta::from_value(
         resource_id,
         SystemTimeId::new(now - 1).to_id(IdKind::Delta),
         SystemTimeId::new(now).to_id(IdKind::Delta),
         &changes,
     )
-    .expect("分发块载荷编码不应失败")
+    .expect("分发增量包载荷编码不应失败")
 }
 
 /// 上传一次分发：0 号无设备登录（盘古通道）→ `dispatch_content`。
@@ -286,7 +286,7 @@ pub fn upload_dispatch(
         .context("登录回执不是 JSON")?;
     ensure_ok(&v).context("0 号登录失败（请确认盘古口令）")?;
 
-    // ② 分发：块进链（只投给目标）+ 建流程（holder=目标）。
+    // ② 分发：增量包进链（只投给目标）+ 建流程（holder=目标）。
     let body = serde_json::json!({
         "cmd": "dispatch_content",
         "scope": scope,

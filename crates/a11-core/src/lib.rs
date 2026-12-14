@@ -78,7 +78,7 @@ pub const DEFAULT_TZ_OFFSET_MS: i64 = const_time::DEFAULT_OFFSET_MS;
 /// 所有客户端（nvwa / asset / pangu）的预填与示例一律取此常量，不再散写 IP。
 pub const DEFAULT_SERVER_URL: &str = "https://10.17.0.55:42024";
 
-/// 默认时区下的时间标识生成器（发号、块起点、ID 时间解码都用它）。
+/// 默认时区下的时间标识生成器（发号、增量包起点、ID 时间解码都用它）。
 pub type DefaultTimeId = model::id::TimeId<{ DEFAULT_TZ_OFFSET_MS }>;
 /// 默认时区下的 ID。
 pub type DefaultId = model::id::Id<{ DEFAULT_TZ_OFFSET_MS }>;

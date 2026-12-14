@@ -42,10 +42,10 @@ pub fn parse_id(s: &str) -> Option<DefaultId> {
 }
 
 // ============================================================
-// 块协议专用 id 承载（base64；与全站十进制 id_string/parse_id 隔离）
+// 增量包协议专用 id 承载（base64；与全站十进制 id_string/parse_id 隔离）
 // ============================================================
 
-/// 块协议 id（i64）→ 线上 base64 字符串。
+/// 增量包协议 id（i64）→ 线上 base64 字符串。
 ///
 /// 用于 `Delta` 线上形状的 `id/next_id`：这些是内部句柄，
 /// 前端当不透明串回传、不做数值解读。工号等身份标识不走这里。
@@ -61,10 +61,10 @@ pub fn payload_to_wire(bytes: &[u8]) -> String {
     b64().encode(bytes)
 }
 
-/// 线上块 id 字符串 → i64。
+/// 线上增量包 id 字符串 → i64。
 ///
 /// 优先按 base64 解（新协议，8 字节小端）；若为**纯十进制串**则按十进制解——
-/// 兼容全量包哨兵 `"0"`（不编码直接传）与历史库里已存的十进制块。
+/// 兼容全量包哨兵 `"0"`（不编码直接传）与历史库里已存的十进制增量包。
 /// 两种都失败返回 None。
 pub fn block_id_from_wire(s: &str) -> Option<i64> {
     wire_decode(s)
@@ -72,7 +72,7 @@ pub fn block_id_from_wire(s: &str) -> Option<i64> {
 
 /// 消息实体。线上的 id / conv_id / sender_id 均为十进制字符串。
 ///
-/// `state` 表达消息自身的命运（消息是会话资源的块内容，块不可变，撤回只能
+/// `state` 表达消息自身的命运（消息是会话资源的增量包内容，增量包不可变，撤回只能
 /// 追加「作废」事实而不是删除行）：
 /// - 0 = 正常
 /// - 2 = 已撤回（内容以"已撤回"呈现，正文不再展示）
@@ -120,7 +120,7 @@ mod tests {
         // 新协议 base64
         assert_eq!(block_id_from_wire(&block_id_to_wire(281474976710656)), Some(281474976710656));
         assert_eq!(block_id_from_wire(&block_id_to_wire(0)), Some(0));
-        // 兼容裸十进制（全量包 "0" 与历史十进制块）
+        // 兼容裸十进制（全量包 "0" 与历史十进制增量包）
         assert_eq!(block_id_from_wire("0"), Some(0));
         assert_eq!(block_id_from_wire("999"), Some(999));
         // 非法串

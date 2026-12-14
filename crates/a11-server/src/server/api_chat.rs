@@ -1,4 +1,4 @@
-//! 通讯录、会话与消息：用户列表、建会话、发消息、历史分页、增量块。
+//! 通讯录、会话与消息：用户列表、建会话、发消息、历史分页、增量包。
 //!
 //! 权限约定：私聊（2 人）任何登录用户可建；群聊（≥3 人）仅管理员可建；
 //! 拉历史 / 发消息必须是会话成员。
@@ -8,14 +8,14 @@
 //! | 段 | 发起者 | 起始持有者 | 终态 | 回流 |
 //! |---|---|---|---|---|
 //! | 上行 | 客户端 | 客户端设备 | 服务器收到 → 闭环（**安全发出**） | 不回流 |
-//! | 下行 | 服务器 | 服务器 | 写成**会话资源**的块 | 成员按 read 权限拉取 |
+//! | 下行 | 服务器 | 服务器 | 写成**会话资源**的增量包 | 成员按 read 权限拉取 |
 //!
 //! 下行**不是流程**：不建 n 条流程实例、不需要 correlation 聚合 n 条，
 //! 而是把内容写成一份**会话资源**（owner = `Server:id`），目标集合用读权限
 //! 表达——上游可写、下游只读。送达的唯一真相是 `msg_cursors`，登录补发按游标差集取。
 //!
 //! 撤回是**第二轮流程**：发起人 → 服务器持棒 → 按送达事实判定三种结局
-//! （认可 / 部分接收 / 全盘否定）→ 回起点。块不可变，撤回只追加"作废"事实。
+//! （认可 / 部分接收 / 全盘否定）→ 回起点。增量包不可变，撤回只追加"作废"事实。
 
 use std::sync::Arc;
 
@@ -199,7 +199,7 @@ pub(crate) fn create_conversation(
 /// 发消息 = **上行流程**（客户端 → 服务器）。
 ///
 /// 服务器一收到即闭环，这一刻就是"安全发出"，与对方读没读无关。
-/// 随后走下行：消息写进**会话资源**的块（owner = `Server:id`），
+/// 随后走下行：消息写进**会话资源**的增量包（owner = `Server:id`），
 /// 成员按读权限拉取——服务器是会话资源的 owner，写权免设备比对。
 pub(crate) fn send_message(
     state: &AppState,
@@ -336,7 +336,7 @@ pub(crate) fn send_message(
 ///
 /// 三种结局（回发起人）：
 /// - 认可 `recalled`：窗口内且无人拉到 → 干净撤回；
-/// - 部分接收 `partial`：窗口内但已有人拉到 → 块不可变，只能语义撤回；
+/// - 部分接收 `partial`：窗口内但已有人拉到 → 增量包不可变，只能语义撤回；
 /// - 全盘否定 `rejected`：超过撤回窗口 → 拒绝，第一轮历史不改。
 pub(crate) fn recall_message(
     state: &AppState,
@@ -401,7 +401,7 @@ pub(crate) fn recall_message(
     let detail;
     let (verdict, outcome, flow_state) = if elapsed_ms > flow_engine::RECALL_WINDOW_SECS * 1000 {
         detail = format!(
-            "超过撤回窗口（{} 秒），块可能已被拉走，无法回收",
+            "超过撤回窗口（{} 秒），增量包可能已被拉走，无法回收",
             flow_engine::RECALL_WINDOW_SECS
         );
         ("rejected", "全盘否定：超时窗口已过", FLOW_REJECTED)
@@ -418,7 +418,7 @@ pub(crate) fn recall_message(
         state, flow_id, flow_state, outcome, server, me_raw, action, &detail,
     )?;
     if verdict != "rejected" {
-        // 块不可变：不删行，只把作废事实落到 blocks 内容（拉块者据此显示"已撤回"）。
+        // 增量包不可变：不删行，只把作废事实落到 blocks 内容（拉增量包者据此显示"已撤回"）。
         let db = state.db.lock().unwrap();
         db.execute(
             "UPDATE messages SET state=?1 WHERE id=?2 AND conv_id=?3",
@@ -529,12 +529,12 @@ pub(crate) fn list_messages(
     }])
 }
 
-/// 增量包：**一个群（含 2 人私聊）一份会话资源**，下行按会话资源分块。
+/// 增量包：**一个群（含 2 人私聊）一份会话资源**，下行按会话资源分增量包。
 ///
-/// 每块自带块级 `resource_id` = 该群的会话资源 id（`ensure_conv_resource` 登记），
+/// 每个增量包自带包级 `resource_id` = 该群的会话资源 id（`ensure_conv_resource` 登记），
 /// 服务器据此分发、终端据此验身份；`cursors` 按该 id 分别记 `next_id`，
 /// 不同会话的区间各走各的，绝不混用（否则就是"张三的货给了李四"）。
-/// 送达的唯一真相仍是 `msg_cursors`：块拉走即按会话推进本人游标。
+/// 送达的唯一真相仍是 `msg_cursors`：增量包拉走即按会话推进本人游标。
 pub(crate) fn pull_blocks(
     state: &AppState,
     session: &Arc<Session>,

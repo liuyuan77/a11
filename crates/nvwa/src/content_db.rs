@@ -8,14 +8,14 @@
 //!
 //! # 表与游标
 //!
-//! - `blocks`：原样存线上块（scope + 块 id 主键），保留内容原文，投影可重建；
-//! - `cursors`：每个 scope 的最后链序号。**定向块会让序号跳号**，游标只能由服务端
-//!   回传（`HrBlocks.cursor`），不能自己数块数；
+//! - `blocks`：原样存线上增量包（scope + 增量包 id 主键），保留内容原文，投影可重建；
+//! - `cursors`：每个 scope 的最后链序号。**定向增量包会让序号跳号**，游标只能由服务端
+//!   回传（`HrBlocks.cursor`），不能自己数增量包个数；
 //! - `hr_person` / `it_device`：投影表，界面直接读这两张，不解析 JSON。
 //!
 //! # 落库节奏
 //!
-//! 登录成功（收到 `ready`）后由前端拉块 → 交 [`save_blocks`] 落本地 → 前端回执
+//! 登录成功（收到 `ready`）后由前端拉增量包 → 交 [`save_blocks`] 落本地 → 前端回执
 //! `ack_dispatch` 办结流程。离线版（内部页）才有壳可写；外链网页版不落库。
 
 use a11::rusqlite::{params, Connection};
@@ -88,9 +88,9 @@ pub fn cursor(scope: &str) -> Result<String, String> {
     Ok(v.map(|n| n.to_string()).unwrap_or_default())
 }
 
-/// 落一批块：存原文 + 推进游标 + 重建投影（单事务，宁缺勿脏）。
+/// 落一批增量包：存原文 + 推进游标 + 重建投影（单事务，宁缺勿脏）。
 ///
-/// `cursor` 是服务端回传的本次最后链序号；为空表示这批没有新块，只更新投影。
+/// `cursor` 是服务端回传的本次最后链序号；为空表示这批没有新的增量包，只更新投影。
 pub fn save_blocks(scope: &str, blocks: &[Value], cursor: &str) -> Result<usize, String> {
     let mut conn = open()?;
     save_blocks_conn(&mut conn, scope, blocks, cursor)
@@ -134,7 +134,7 @@ fn save_blocks_conn(
     Ok(n)
 }
 
-/// 一块 → 投影：人事进 `hr_person`，设备进 `it_device`；不认识的内容只存原文。
+/// 一个增量包 → 投影：人事进 `hr_person`，设备进 `it_device`；不认识的内容只存原文。
 fn project_block(
     tx: &Connection,
     scope: &str,
@@ -327,7 +327,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["name"], "张三");
         assert_eq!(rows[0]["dept"], "IT部");
-        // 游标按服务端回传的序号记，不靠块数
+        // 游标按服务端回传的序号记，不靠增量包数
         let cur: i64 = c
             .query_row("SELECT last_seq FROM cursors WHERE scope='hr'", [], |r| r.get(0))
             .unwrap();
@@ -357,7 +357,7 @@ mod tests {
         let b = block(1_700_000_000_000, doc);
         save_blocks_conn(&mut c, "hr", std::slice::from_ref(&b), "7").unwrap();
         save_blocks_conn(&mut c, "hr", &[b], "7").unwrap();
-        assert_eq!(load_content_conn(&c, "hr").unwrap().len(), 1, "重复落同一块不重复计数");
+        assert_eq!(load_content_conn(&c, "hr").unwrap().len(), 1, "重复落同一个增量包不重复计数");
         assert!(save_blocks_conn(&mut c, "identity", &[], "1").is_err());
     }
 }

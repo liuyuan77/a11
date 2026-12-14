@@ -8,8 +8,8 @@
        之后那台设备才允许离线、才谈得上绑定资源。
    ============================================================ */
 
-/** base64 → UTF-8 文本（块 payload 的口径） */
-/** 采集块 payload 是 Vec<RawChange> 的 JSON 文本（字节为数字数组），取首条资产行 */
+/** base64 → UTF-8 文本（增量包 payload 的口径） */
+/** 采集增量包 payload 是 Vec<RawChange> 的 JSON 文本（字节为数字数组），取首条资产行 */
 function firstAssetRow(block) {
   try {
     const changes = JSON.parse((block && block.payload) || '') || [];
@@ -21,7 +21,7 @@ function firstAssetRow(block) {
   }
 }
 
-/** 采集块的资产摘要（人看的几列） */
+/** 采集增量包的资产摘要（人看的几列） */
 function flowSummary(flow) {
   const f = firstAssetRow(flow.block);
   if (!Object.keys(f).length) return '(无采集字段)';

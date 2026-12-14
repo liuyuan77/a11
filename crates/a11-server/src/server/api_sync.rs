@@ -2,14 +2,14 @@
 //!
 //! # 定位（docs/人事库结构模板.md §0A）
 //!
-//! 服务器只是**数据中转站**，不合并拥有者的增量块：以链表形式逐块追加，
+//! 服务器只是**数据中转站**，不合并拥有者的增量包：以链表形式逐包追加，
 //! 保留完整变化历史。服务器不解读、不改写人事内容，也不扫描人事库全库。
 //!
-//! - 架构定调（2026-12-14）：增量块的唯一真源是 `chain` 库（a11_chain.db）三条链；
+//! - 架构定调（2026-12-14）：增量包的唯一真源是 `chain` 库（a11_chain.db）三条链；
 //!   当前仍暂存 `res` schema（服务器中转），下一批迁到 `chain` 库；幂等建表、不碰中心结构。
-//! - `push_hr_block`：已登录即可上传；块整条 JSON 存链，`start=0` 的全量包
+//! - `push_hr_block`：已登录即可上传；增量包整条 JSON 存链，`start=0` 的全量包
 //!   先把当前链搬进历史表再写入，称为"清缓存转历史"。
-//! - `pull_hr_blocks`：读者按 seq 游标逐块拉取 + 客户端拼接。
+//! - `pull_hr_blocks`：读者按 seq 游标逐包拉取 + 客户端拼接。
 //!
 //! # 写权
 //!
@@ -36,7 +36,7 @@ use a11::util::{guid_text_to_blob, to_raw, to_wire};
 
 use crate::state::{AppState, Session};
 
-/// 当前链表（服务器中转库 res schema）。每块一行，整条 SystemDelta JSON 存储。
+/// 当前链表（服务器中转库 res schema）。每个增量包一行，整条 SystemDelta JSON 存储。
 const CHAIN_TABLE: &str = "hr_chain";
 /// 历史表：全量包（start=0）到达时，当前链整表搬入此处，历史不丢。
 const HISTORY_TABLE: &str = "hr_chain_history";
@@ -73,7 +73,7 @@ fn ensure_tables(state: &AppState) -> Result<()> {
     Ok(())
 }
 
-/// 按 scope 准备块链（hr 归本模块，it / identity 归 api_resource）。
+/// 按 scope 准备增量包链（hr 归本模块，it / identity 归 api_resource）。
 ///
 /// 盘古分发只关心 hr / it；这里做一次分派，避免调用方自己判断建表入口。
 pub(crate) fn ensure_chain_for(state: &AppState, scope: &str) -> Result<()> {
@@ -212,7 +212,7 @@ pub(crate) fn check_write_auth(
     Ok(me)
 }
 
-/// 上传一个压缩块。start="0" 是全量包：当前链整表转历史，以此为新链起点。
+/// 上传一个压缩后的增量包。start="0" 是全量包：当前链整表转历史，以此为新链起点。
 pub(crate) fn push_hr_block(
     state: &AppState,
     session: &Arc<Session>,
@@ -276,7 +276,7 @@ pub(crate) fn push_hr_block(
     }])
 }
 
-/// 逐块拉取。`since` 为空从链头开始；返回按 seq 升序的块。
+/// 逐包拉取。`since` 为空从链头开始；返回按 seq 升序的增量包。
 pub(crate) fn pull_hr_blocks(
     state: &AppState,
     session: &Arc<Session>,
@@ -286,7 +286,7 @@ pub(crate) fn pull_hr_blocks(
     session.current_uid()?; // 读者需登录
     // 设备这一维（服务器判）：人事全员可读，但设备必须确认且其拥有人可读。
     if !crate::api_device::can_read_scope(state, session, crate::api_resource::SCOPE_HR)? {
-        return Err(anyhow!("无权读取人事资源块"));
+        return Err(anyhow!("无权读取人事资源增量包"));
     }
     ensure_tables(state)?;
     let me = to_raw(&session.current_uid()?)?;
@@ -294,7 +294,7 @@ pub(crate) fn pull_hr_blocks(
     let take = (limit.clamp(1, 200) + 1) as i64;
     let rows: Vec<(i64, String)> = {
         let db = state.db.lock().unwrap();
-        // 投递过滤：公开块人人可拉；盘古定向块只给目标本人（等其设备出现再下传）。
+        // 投递过滤：公开增量包人人可拉；盘古定向增量包只给目标本人（等其设备出现再下传）。
         let mut stmt = db.prepare(&format!(
             "SELECT seq, block FROM chain.{CHAIN_TABLE} \
              WHERE seq > ?1 AND (target_user=0 OR target_user=?2) ORDER BY seq LIMIT ?3"
@@ -305,7 +305,7 @@ pub(crate) fn pull_hr_blocks(
         .collect::<std::result::Result<Vec<_>, _>>()?
     };
     let has_more = rows.len() > limit.clamp(1, 200);
-    // 游标 = 本次最后一块的链序号（定向块会让序号跳号，不能靠计数）。
+    // 游标 = 本次最后一个增量包的链序号（定向增量包会让序号跳号，不能靠计数）。
     let cursor = rows
         .iter()
         .take(limit.clamp(1, 200))

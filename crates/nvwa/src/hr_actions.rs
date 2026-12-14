@@ -5,7 +5,7 @@
 //! - **编辑时**：HR 在内部页面每做一个动作（增/改/删/标记），调 `stage_action`
 //!   往本地队列追加一条增量记录；不联网、不上传。
 //! - **点保存时**：调 `flush`，把队列里这段时间的动作用 `a11::hr_sync`
-//!   按资源 id 压缩成一个块（`normalize_changes` 同 id 后者覆盖），经 Rust 桥上传。
+//!   按资源 id 压缩成一个增量包（`normalize_changes` 同 id 后者覆盖），经 Rust 桥上传。
 //!   上传成功才清空队列；失败保留，下次可重试。
 //!
 //! 队列存 exe 同目录 `a11_hr_actions.db`（绿色便携，独立于通讯录副本库
@@ -92,10 +92,10 @@ fn drain_rows(conn: &Connection) -> Result<Vec<(u8, String, String)>, String> {
     Ok(rows)
 }
 
-/// 把队列压缩成一个待上传块（不发送、不清队列）。
+/// 把队列压缩成一个待上传增量包（不发送、不清队列）。
 ///
 /// `start` / `next_id` 为增量包区间坐标：start 用首动作时的游标（这里统一用 "0" 之外
-/// 的时间戳），next_id 用压缩块最大资源 id，交给调用方决定。返回 (SystemDelta, 压缩后条数)。
+/// 的时间戳），next_id 用压缩后的增量包最大资源 id，交给调用方决定。返回 (SystemDelta, 压缩后条数)。
 pub fn compress_pending() -> Result<(a11::model::SystemDelta, usize), String> {
     let conn = open()?;
     let rows = drain_rows(&conn)?;
@@ -109,7 +109,7 @@ pub fn compress_pending() -> Result<(a11::model::SystemDelta, usize), String> {
         actions.push(HrAction { op: ChangeOp::from_u8(*op).unwrap(), resource: resource.clone(), fields: fmap });
     }
     // 区间坐标：start = 队列最小 seq 对应的时间不可得，这里用 "0" 保留给全量包；
-    // 增量包 start 用当前时间，next_id 用 start 后 +1（块坐标只作单调标识，链序另由服务端 seq 维护）。
+    // 增量包 start 用当前时间，next_id 用 start 后 +1（增量包坐标只作单调标识，链序另由服务端 seq 维护）。
     let now = a11::util::datetime_i64();
     let start = now.to_string();
     let next_id = (now + 1).to_string();

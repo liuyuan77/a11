@@ -246,7 +246,7 @@ fn require_receiver(state: &AppState, to_owner: i64, want_terminal: i64) -> Resu
     Ok(())
 }
 
-/// 资源所属的块链 scope（`res_hr` → `hr`），无对应资源类型时返回 None。
+/// 资源所属的增量包链 scope（`res_hr` → `hr`），无对应资源类型时返回 None。
 fn scope_of_resource(state: &AppState, resource_id: i64) -> Option<String> {
     let db = state.db.lock().unwrap();
     let code: Option<String> = db
@@ -459,7 +459,7 @@ fn propose_to_server(
             params![server, res_raw],
         )?;
         // 老拥有者转只读封存；身份库「读权限全体」——其余账号一律补 read 行。
-        // 信息中心按块级授权收敛，不继承身份库的全体可读。
+        // 信息中心按包级授权收敛，不继承身份库的全体可读。
         sync_readers(&tx, scope, from_owner, server)?;
         if scope == crate::api_resource::SCOPE_IDENTITY {
             tx.execute(
@@ -860,7 +860,7 @@ pub(crate) fn seal_migration(
                 end,
                 end,
                 now,
-                "第二~四步 排空完成 + 封存 + 快照（全量块转交新终端）",
+                "第二~四步 排空完成 + 封存 + 快照（全量包转交新终端）",
                 mig_id
             ],
         )?;

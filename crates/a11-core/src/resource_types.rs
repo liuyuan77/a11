@@ -30,7 +30,7 @@ pub struct ResourceTypeSeed {
 /// 开天标准清单。三类业务资源 + 两类基础流程模板。
 ///
 /// - res_hr / res_it / res_identity：三个广义资源大类，各自是 `main.resources`
-///   一行、块链一条（hr/it/identity）。
+///   一行、增量包链一条（hr/it/identity）。
 /// - 流程模板 id 从 100 起，与资源大类 id（1/2/3）错开，便于人肉核对。
 pub const STANDARD_RESOURCE_TYPES: &[ResourceTypeSeed] = &[
     ResourceTypeSeed { id: 1, code: "res_hr", name: "人事资源", storage_mode: 1 },

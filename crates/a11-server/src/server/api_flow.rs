@@ -10,16 +10,16 @@
 //! - **第一棒 = IT 拥有者**（`receiver_of`）：只有他能拉、能确认。
 //! - **确认即入库**（`resolve_flow`）：IT 确认前设备只在 `terminal_requests`
 //!   暂存（握手不写台账，见 `api_terminal`）；确认时同一事务把行搬进 11 列
-//!   `main.terminals`，资产块随 0 包进 `it_chain`（IT 资产关系副本已废除），然后关单。
+//!   `main.terminals`，资产增量包随 0 包进 `it_chain`（IT 资产关系副本已废除），然后关单。
 //! - **确认后可离线**：设备入库后握手返回 `confirmed`，女娲才签发离线凭据。
 //!
-//! 旧实现在 `res.flow_cache` 里存「块原文 + 基线游标」，状态机只有 1/2，
+//! 旧实现在 `res.flow_cache` 里存「增量包原文 + 基线游标」，状态机只有 1/2，
 //! id 还借用 `IdKind::Resource`（0x0002）——同一个 kind 既是资源实例又是流程实例，
 //! 按 kind 查流程会漏、查资源会捞到流程。现在全部并入 `flow_engine`：
 //!
 //! - 流程 id 用 `IdKind::Flow`（0x0011），与资源 id 域彻底分开；
 //! - 状态用引擎的 1..5（流转中 / 办结 / 打回 / 抛弃 / 全盘否定）；
-//! - 时间轴落在 `flow_steps`，步骤可审计；块内容放 `payload`（全量、体量小）；
+//! - 时间轴落在 `flow_steps`，步骤可审计；增量包内容放 `payload`（全量、体量小）；
 //! - **过你了你已放弃权利**：resolve 后棒回到发起人，流程办结。
 
 use std::sync::Arc;
@@ -34,12 +34,12 @@ use crate::flow_engine::{self, FlowSpec};
 use crate::state::{AppState, Session};
 use crate::util::guid_text_to_blob;
 
-/// 流程 payload：终端确认要带的东西（全量块 + 基线 + 采集设备 + 自荐归属）。
+/// 流程 payload：终端确认要带的东西（全量包 + 基线 + 采集设备 + 自荐归属）。
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ConfirmPayload {
     /// 被确认设备的 machine_guid（线上文本）
     device_id: String,
-    /// 基线游标（块的起点 id），供拥有者设备做三方合并的 merge-base。
+    /// 基线游标（增量包的起点 id），供拥有者设备做三方合并的 merge-base。
     base: String,
     block: SystemDelta,
     /// 提交人（登录 uid，raw；0 = 1 号匿名资产工具）
@@ -410,7 +410,7 @@ fn decide_owner(
     Ok(owner)
 }
 
-/// 确认并入库：块进 it 链 + 设备落台账 + 资产投影 + 关单。
+/// 确认并入库：增量包进 it 链 + 设备落台账 + 资产投影 + 关单。
 ///
 /// # 判权
 ///
@@ -548,7 +548,7 @@ pub(crate) fn resolve_flow(
         )?;
         // 归属只在 11 列 terminals 上维护：it_terminals 副本已废除（2026-12-14），
         // 不再有「副本改 owner 被 project_sources 覆盖回 0」的问题。
-        // ③ 合并结果按增量块追加进 it 链（与 push_it_block 同存储语义，不解读）。
+        // ③ 合并结果按增量包追加进 it 链（与 push_it_block 同存储语义，不解读）。
         tx.execute(
             "INSERT INTO chain.it_chain (start,next_id,block,device_id,uploader,created_at) \
              VALUES (?1,?2,?3,?4,?5,?6)",
@@ -645,7 +645,7 @@ mod tests {
         .unwrap()
     }
 
-    /// 一台设备的采集块（resource = 设备 id，payload 含终端资产列）。
+    /// 一台设备的采集增量包（resource = 设备 id，payload 含终端资产列）。
     fn device_block(tid: i64, now: i64) -> SystemDelta {
         let payload = serde_json::json!({
             "__rid": tid,

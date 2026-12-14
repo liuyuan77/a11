@@ -6,7 +6,7 @@
 //!   避免任何"服务端自动生成身份"的逻辑形成后门（2026-11-29 定调）。
 //! - 单连接 ATTACH 三库：`main` = 身份库副本（人/部门/设备锚点 + 运行日志 app_log + 资源模型），
 //!   `msg` = 会话库（groups/relations/messages/msg_cursors），`res` = IT 源库/资源库
-//!   （完整 terminals 与资产附表 + 块链）。盘古建库时写第一条审计，服务端日志是它的延续，
+//!   （完整 terminals 与资产附表 + 增量包链）。盘古建库时写第一条审计，服务端日志是它的延续，
 //!   两者共用 main.app_log。所有 app_log SQL 显式写 `main.` 限定，避免 SQLite 按
 //!   temp→main→attached 顺序误路由到资源库。
 //! - 所有建表 SQL 的唯一真源在 [`crate::schema`]；本模块只负责建库/开库/校验/查询逻辑。
@@ -31,7 +31,7 @@ pub const DB_PATH: &str = "a11_center.db";
 /// 人事源库（拥有者=人事，本地保存）：花名册人员/组织 + hr_* 档案表 + 派生视图。
 /// 服务端 `hr` 别名只读投影；写权在人事本地，改保存产出增量包上传服务器。
 pub const HR_DB_FILE: &str = "a11_hr.db";
-/// IT 源库（拥有者=IT，本地保存）：完整 terminals + 资产附表 + 块链/读者表。
+/// IT 源库（拥有者=IT，本地保存）：完整 terminals + 资产附表 + 增量包链/读者表。
 /// 服务端 `res` 别名指向本文件，资源侧既有 SQL（`res.*`）无需改写。
 pub const IT_DB_FILE: &str = "a11_it.db";
 /// 兼容旧常量名（源码内多处引用）；文件名已改为 IT 库。

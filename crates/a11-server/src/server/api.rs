@@ -152,7 +152,7 @@ pub(crate) fn handle_msg(
             api_sync::pull_hr_blocks(state, session, &since, limit)
         }
 
-        // IT 资源块 + 身份库副本块（服务器读者投影底座）
+        // IT 资源增量包 + 身份库副本增量包（服务器读者投影底座）
         ClientMsg::PushItBlock { device_id, block } => {
             api_resource::push_it_block(state, session, &device_id, &block)
         }
@@ -229,7 +229,7 @@ pub(crate) fn handle_msg(
 /// 写命令清单：只读会话（被授权人 / 设备未确认）的写一律拦在这里。
 ///
 /// 不在此列的都是只读或账号自身动作：登录/登出/恢复/改自己密码、通讯录与会话读取、
-/// 各类块拉取、流程查询、资源与设备名单查询。
+/// 各类增量包拉取、流程查询、资源与设备名单查询。
 fn needs_write(msg: &ClientMsg) -> bool {
     matches!(
         msg,

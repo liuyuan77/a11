@@ -39,7 +39,7 @@ use crate::DefaultId;
 /// 增量包：资源在 `[id, next_id)` 的净变化载体。
 ///
 /// `OFFSET_MS` 与时区 `Id` 保持一致；`resource_id` 复用 [`ResourceId`]
-/// 承载块级归属（行级资源 id 已内嵌在各 `RawChange.payload` 的 `__rid`）。
+/// 承载包级归属（行级资源 id 已内嵌在各 `RawChange.payload` 的 `__rid`）。
 /// 三个 id 字段都是完整 [`Id`]，端点裸时间从 `time_bits()` 取。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delta<const OFFSET_MS: i64> {
@@ -53,7 +53,7 @@ pub struct Delta<const OFFSET_MS: i64> {
     pub payload: Vec<u8>,
 }
 
-/// 默认时区下的增量包（块链、流程全量变更）。
+/// 默认时区下的增量包（增量包链、流程全量变更）。
 ///
 /// 时区真源：[`crate::DEFAULT_TZ_OFFSET_MS`]（即 `const_time::DEFAULT_OFFSET_MS`，当前 UTC+8）。
 /// 业务统一用此名，不另设 `Default*` 别名。
@@ -140,16 +140,16 @@ impl DeltaWire {
     /// 线上 → 领域：解析三个 id 并校验区间，payload 文本原样转回字节。
     fn into_domain<const OFFSET_MS: i64>(self) -> Result<Delta<OFFSET_MS>, String> {
         if self.resource_id.is_empty() {
-            return Err("块缺少 resource_id（上层归属必填）".to_string());
+            return Err("增量包缺少 resource_id（上层归属必填）".to_string());
         }
         let resource_id_raw = block_id_from_wire(&self.resource_id)
-            .ok_or_else(|| format!("块 resource_id 非法：{}", self.resource_id))?;
+            .ok_or_else(|| format!("增量包 resource_id 非法：{}", self.resource_id))?;
         let id_raw = block_id_from_wire(&self.id)
-            .ok_or_else(|| format!("块 id 非法：{}", self.id))?;
+            .ok_or_else(|| format!("增量包 id 非法：{}", self.id))?;
         let next_id_raw = block_id_from_wire(&self.next_id)
-            .ok_or_else(|| format!("块 next_id 非法：{}", self.next_id))?;
+            .ok_or_else(|| format!("增量包 next_id 非法：{}", self.next_id))?;
         if next_id_raw <= id_raw {
-            return Err(format!("块区间非法：next_id({next_id_raw}) <= id({id_raw})"));
+            return Err(format!("增量包区间非法：next_id({next_id_raw}) <= id({id_raw})"));
         }
         Ok(Delta::from_bytes(
             ResourceId::new(DefaultId::from_raw(resource_id_raw)),

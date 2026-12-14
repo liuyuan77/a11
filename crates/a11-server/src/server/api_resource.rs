@@ -1,16 +1,16 @@
-//! IT 资源块链与身份块（服务器作为读者，投影生成身份库副本）。
+//! IT 资源增量包链与身份增量包（服务器作为读者，投影生成身份库副本）。
 //!
 //! # 定位（知识库《IT资源库与服务器身份设计定稿说明》）
 //!
 //! - 三类资源（人事 / IT / 身份库）**初始拥有人都是 0 号（PANGU，万物起源）**；
 //!   移交模块实现后，own 从 0 号移交给真实拥有人（身份库→Server、IT→IT管理员）。
-//! - 服务器对 `hr` / `it` / `info` 是读者（read），读块后提取有用部分投影进资源调度中心；
-//!   中心由服务器拥有（own），生成全量身份块供全体拉取。
-//! - 架构定调（2026-12-14）：增量块的唯一真源是 `chain` 库（a11_chain.db）的三条链；
-//!   当前块链仍暂存 `res` schema（沿用 hr_chain 幂等建表模式），下一批迁到 `chain` 库。
+//! - 服务器对 `hr` / `it` / `info` 是读者（read），读增量包后提取有用部分投影进资源调度中心；
+//!   中心由服务器拥有（own），生成全量身份增量包供全体拉取。
+//! - 架构定调（2026-12-14）：增量包的唯一真源是 `chain` 库（a11_chain.db）的三条链；
+//!   当前增量包链仍暂存 `res` schema（沿用 hr_chain 幂等建表模式），下一批迁到 `chain` 库。
 //!   **不碰中心结构、不动建库权**。
-//! - 身份块：建 `identity_chain` + history，每次全量块（`start=0`）触发旧块归档，
-//!   链上恒 1 块（与 `hr_chain` 同规律，非特例）。
+//! - 身份增量包：建 `identity_chain` + history，每次全量包（`start=0`）触发旧增量包归档，
+//!   链上恒 1 增量包（与 `hr_chain` 同规律，非特例）。
 //!
 //! # 读者表
 //!
@@ -31,7 +31,7 @@ use a11::model::ChangeOp;
 
 use crate::state::{AppState, Session};
 
-/// 块读者角色：1=own（拥有 / 写 / 合并），2=read（只读）。
+/// 增量包读者角色：1=own（拥有 / 写 / 合并），2=read（只读）。
 pub(crate) const ROLE_OWN: i64 = 1;
 pub(crate) const ROLE_READ: i64 = 2;
 
@@ -53,7 +53,7 @@ fn history_table(scope: &str) -> String {
     format!("{scope}_chain_history")
 }
 
-/// 块链的投递目标列：`0` = 公开（全员可拉），非 0 = 只投给该工号（盘古定向分发）。
+/// 增量包链的投递目标列：`0` = 公开（全员可拉），非 0 = 只投给该工号（盘古定向分发）。
 ///
 /// 老库已建表时用 `ALTER TABLE` 幂等补列（表名限定在 res schema，不接受外部拼接）。
 pub(crate) fn ensure_target_column(db: &rusqlite::Connection, table: &str) -> Result<()> {
@@ -161,7 +161,7 @@ pub(crate) fn is_reader(state: &AppState, scope: &str, principal_id: i64) -> Res
     Ok(n > 0)
 }
 
-/// 拉取某 scope 的当前块链（按 seq 升序）。读者需通过 `is_reader` 校验，由调用方做。
+/// 拉取某 scope 的当前增量包链（按 seq 升序）。读者需通过 `is_reader` 校验，由调用方做。
 ///
 /// `since` 为 seq 游标（空表示从链头），`limit` 限 1..=200。
 pub(crate) fn pull_scope_blocks(
@@ -181,8 +181,8 @@ pub(crate) fn pull_scope_blocks(
     let table = chain_table(scope);
     let (rows, has_more) = {
         let db = state.db.lock().unwrap();
-        // 投递过滤：公开块（target_user=0）人人可拉；定向块只给目标本人。
-        // 盘古指定后「等目标设备出现再下传」= 目标登录前谁都拉不到这几块。
+        // 投递过滤：公开增量包（target_user=0）人人可拉；定向增量包只给目标本人。
+        // 盘古指定后「等目标设备出现再下传」= 目标登录前谁都拉不到这几个增量包。
         let mut stmt = db.prepare(&format!(
             "SELECT seq, block FROM chain.{table} \
              WHERE seq > ?1 AND (target_user=0 OR target_user=?2) ORDER BY seq LIMIT ?3"
@@ -200,16 +200,16 @@ pub(crate) fn pull_scope_blocks(
         .into_iter()
         .filter_map(|(_, json)| serde_json::from_str(&json).ok())
         .collect();
-    // 复用 HrBlocks 结构承载任意 scope 的块（前端按块 resource_id 与 payload 分派）。
+    // 复用 HrBlocks 结构承载任意 scope 的增量包（前端按增量包 resource_id 与 payload 分派）。
     Ok(vec![ServerMsg::HrBlocks { blocks, has_more, cursor }])
 }
 
-/// 生成并写入一份身份库全量副本块（服务器投影产物，移交后 own=Server）。
+/// 生成并写入一份身份库全量副本增量包（服务器投影产物，移交后 own=Server）。
 ///
 /// - 内容 = users + departments 视图 JSON（身份库默认协议，见定稿 6.7）；
-/// - 形态 = 全量块（`start=0`），写 identity_chain 前先把当前链整表转入历史表，
-///   因此链上恒 1 块（与 hr_chain 全量包同规律，见定稿 4.5）；
-/// - 幂等：同一毫秒内重复生成只保留最新一块。
+/// - 形态 = 全量包（`start=0`），写 identity_chain 前先把当前链整表转入历史表，
+///   因此链上恒 1 增量包（与 hr_chain 全量包同规律，见定稿 4.5）；
+/// - 幂等：同一毫秒内重复生成只保留最新一个增量包。
 pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     ensure_tables(state)?;
     let users = crate::query::users_snapshot(state)?;
@@ -217,7 +217,7 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     let snapshot = serde_json::json!({ "users": users, "departments": departments });
     let payload = serde_json::to_vec(&snapshot)?;
 
-    // 块级 resource_id = 身份库固定资源锚点（这是谁的货）。
+    // 包级 resource_id = 身份库固定资源锚点（这是谁的货）。
     // 快照 JSON 作为一个 Insert 变更的载荷，wire 上即 changes[0].payload（前端直读）。
     let now = a11::util::datetime_i64();
     let change = a11::model::RawChange {
@@ -237,7 +237,7 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     let hist = history_table(SCOPE_IDENTITY);
     let mut db = state.db.lock().unwrap();
     let tx = db.transaction()?;
-    // 全量包：旧链整表转历史，再写入新块（清缓存语义）。
+    // 全量包：旧链整表转历史，再写入新的增量包（清缓存语义）。
     tx.execute(
         &format!(
             "INSERT INTO chain.{hist} (seq,start,next_id,block,device_id,uploader,created_at,archived_at) \
@@ -255,13 +255,13 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     )?;
     tx.commit()?;
     drop(db);
-    state.audit("identity_snapshot", "server", &format!("全量身份块 next_id={next_id_wire}"));
+    state.audit("identity_snapshot", "server", &format!("全量身份增量包 next_id={next_id_wire}"));
     Ok(())
 }
 
-/// 拉取当前身份库全量副本块（读者=全体；网页/女娲本地副本）。
+/// 拉取当前身份库全量副本增量包（读者=全体；网页/女娲本地副本）。
 ///
-/// 身份链恒 1 块，无需 since 分页；返回 `Blocks` 变体，前端按 resource kind 解码。
+/// 身份链恒 1 增量包，无需 since 分页；返回 `Blocks` 变体，前端按 resource kind 解码。
 pub(crate) fn pull_identity_block(state: &AppState) -> Result<Vec<ServerMsg>> {
     ensure_tables(state)?;
     let chain = chain_table(SCOPE_IDENTITY);
@@ -402,7 +402,7 @@ pub(crate) fn resource_owner(state: &AppState, scope: &str) -> Result<Option<i64
 /// 播种三类资源本体（启动时调一次，保证判权与读者名单开箱可用）。
 ///
 /// 进程内幂等：`scope_resource_id` 只建不覆盖，成功一次后本进程不再进库。
-/// 读路径（`is_reader`）每次读块都会经过这里，不加标记就是纯白工；
+/// 读路径（`is_reader`）每次读增量包都会经过这里，不加标记就是纯白工；
 /// 标记**不缓存 owner**，移交后的归属仍每次从 `resources.owner_id` 现读。
 pub(crate) fn ensure_scope_resources(state: &AppState) -> Result<()> {
     if *state.scope_ready.lock().unwrap() {
@@ -445,12 +445,12 @@ pub(crate) fn ensure_scope_resources(state: &AppState) -> Result<()> {
     Ok(())
 }
 
-/// IT 资源块上传入口（拥有者设备写权校验 → 存链 → 投影 → 触发身份快照）。
+/// IT 资源增量包上传入口（拥有者设备写权校验 → 存链 → 投影 → 触发身份快照）。
 ///
-/// - 写权唯一路径：与人事块共用 `check_write_auth`——登录且设备 owner = 登录者；
-///   盘的初始 own=0 放行仅属建库阶段，**1 号不写资源块**（它只发流程，见 api_flow）。
+/// - 写权唯一路径：与人事增量包共用 `check_write_auth`——登录且设备 owner = 登录者；
+///   盘的初始 own=0 放行仅属建库阶段，**1 号不写资源增量包**（它只发流程，见 api_flow）。
 /// - 存储与投影：`start=0` 全量包先归档；资产明细随包进链，不再落 it_assets。
-/// - 触发：服务器作为读者，块落库后立即重投影身份库全量块（见定稿 7.2）。
+/// - 触发：服务器作为读者，增量包落库后立即重投影身份库全量包（见定稿 7.2）。
 pub(crate) fn push_it_block(
     state: &AppState,
     session: &Arc<Session>,
@@ -497,7 +497,7 @@ pub(crate) fn push_it_block(
 
     // 服务器只存链、不落 IT 资产关系副本（2026-12-14 定调）：
     // it_terminals / it_assets / monitors 已废除，资产信息随 0 包进 it_chain。
-    // 块落链后只重投影人事副本（users/departments）；设备锚点由握手/确认直接维护。
+    // 增量包落链后只重投影人事副本（users/departments）；设备锚点由握手/确认直接维护。
     {
         let db = state.db.lock().unwrap();
         a11::db::project_sources(&db)?;
@@ -511,12 +511,12 @@ pub(crate) fn push_it_block(
             device_id
         ),
     );
-    // 服务器读者：IT 块落库后重投影身份库全量块（幂等，链上恒 1 块）。
+    // 服务器读者：IT 增量包落库后重投影身份库全量包（幂等，链上恒 1 增量包）。
     emit_identity_snapshot(state)?;
     Ok(vec![])
 }
 
-/// IT 块拉取入口：读者校验后复用通用链拉取。
+/// IT 增量包拉取入口：读者校验后复用通用链拉取。
 pub(crate) fn pull_it_blocks(
     state: &AppState,
     session: &Arc<Session>,
@@ -526,13 +526,13 @@ pub(crate) fn pull_it_blocks(
     session.current_uid()?;
     // 设备这一维（服务器判）：设备已确认且其拥有人可读；人的范围由客户端执行。
     if !crate::api_device::can_read_scope(state, session, SCOPE_IT)? {
-        return Err(anyhow!("无权读取 IT 资源块"));
+        return Err(anyhow!("无权读取 IT 资源增量包"));
     }
     let me = to_raw(&session.current_uid()?)?;
     pull_scope_blocks(state, SCOPE_IT, me, since, limit)
 }
 
-/// 身份块拉取入口：全体可读，仅需登录；链空时首次生成一份（避免空副本）。
+/// 身份增量包拉取入口：全体可读，仅需登录；链空时首次生成一份（避免空副本）。
 pub(crate) fn pull_identity_block_for(
     state: &AppState,
     session: &Arc<Session>,
@@ -540,7 +540,7 @@ pub(crate) fn pull_identity_block_for(
     session.current_uid()?;
     // 设备这一维（服务器判）：身份副本全员可读，但设备必须确认且其拥有人可读。
     if !crate::api_device::can_read_scope(state, session, SCOPE_IDENTITY)? {
-        return Err(anyhow!("无权读取身份副本块"));
+        return Err(anyhow!("无权读取身份副本增量包"));
     }
     ensure_tables(state)?;
     let chain = chain_table(SCOPE_IDENTITY);
@@ -801,7 +801,7 @@ mod tests {
         (c, dir)
     }
 
-    /// 移交只改 `resources.owner_id` 一列：块链、读者名单都不动（唯一真源）。
+    /// 移交只改 `resources.owner_id` 一列：增量包链、读者名单都不动（唯一真源）。
     #[test]
     fn resource_owner_is_single_source_of_truth() {
         let (c, dir) = temp_conn("own");

@@ -873,7 +873,7 @@ impl PanguApp {
                     ),
                     Err(e) => format!("[失败] 上传失败：{e:#}"),
                 },
-                Err(e) => format!("[失败] 组块失败：{e:#}"),
+                Err(e) => format!("[失败] 组装增量包失败：{e:#}"),
             };
             let _ = tx.send(msg);
         });
