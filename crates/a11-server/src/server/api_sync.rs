@@ -36,52 +36,22 @@ use a11::util::{guid_text_to_blob, to_raw, to_wire};
 
 use crate::state::{AppState, Session};
 
-/// 当前链表（服务器中转库 res schema）。每个增量包一行，整条 SystemDelta JSON 存储。
-const CHAIN_TABLE: &str = "hr_chain";
-/// 历史表：全量包（start=0）到达时，当前链整表搬入此处，历史不丢。
-const HISTORY_TABLE: &str = "hr_chain_history";
-
-/// 幂等建链表（服务器自己的中转资源，不属于盘古身份库结构）。
+/// 幂等建增量包链单表（四链已合并为 `chain.deltas`，scope 列逻辑分区）。
+/// 结构唯一真源在 [`a11::schema::chain_schema`]，与建库共用同一份 DDL。
 fn ensure_tables(state: &AppState) -> Result<()> {
     let db = state.db.lock().unwrap();
-    db.execute_batch(&format!(
-        "CREATE TABLE IF NOT EXISTS chain.{CHAIN_TABLE} (\
-             seq INTEGER PRIMARY KEY AUTOINCREMENT,\
-             start TEXT NOT NULL,\
-             next_id TEXT NOT NULL,\
-             block TEXT NOT NULL,\
-             device_id TEXT NOT NULL DEFAULT '',\
-             uploader TEXT NOT NULL DEFAULT '',\
-             created_at INTEGER NOT NULL,\
-             target_user INTEGER NOT NULL DEFAULT 0\
-         );\
-         CREATE TABLE IF NOT EXISTS chain.{HISTORY_TABLE} (\
-             seq INTEGER NOT NULL,\
-             start TEXT NOT NULL,\
-             next_id TEXT NOT NULL,\
-             block TEXT NOT NULL,\
-             device_id TEXT NOT NULL DEFAULT '',\
-             uploader TEXT NOT NULL DEFAULT '',\
-             created_at INTEGER NOT NULL,\
-             target_user INTEGER NOT NULL DEFAULT 0,\
-             archived_at INTEGER NOT NULL\
-         );"
-    ))?;
-    // 老库已建表：补投递目标列（0 = 公开，非 0 = 定向给该工号）。
-    crate::api_resource::ensure_target_column(&db, CHAIN_TABLE)?;
-    crate::api_resource::ensure_target_column(&db, HISTORY_TABLE)?;
+    db.execute_batch(&a11::schema::chain_schema())?;
     Ok(())
 }
 
-/// 按 scope 准备增量包链（hr 归本模块，it / identity 归 api_resource）。
-///
-/// 盘古分发只关心 hr / it；这里做一次分派，避免调用方自己判断建表入口。
+/// 按 scope 准备增量包链。四链合并后所有 scope 共用单表，入口统一。
+/// 保留 scope 白名单校验，防止拼错的大类写进链。
 pub(crate) fn ensure_chain_for(state: &AppState, scope: &str) -> Result<()> {
     match scope {
-        crate::api_resource::SCOPE_HR => ensure_tables(state),
-        crate::api_resource::SCOPE_IT | crate::api_resource::SCOPE_IDENTITY => {
-            crate::api_resource::ensure_tables(state)
-        }
+        crate::api_resource::SCOPE_HR
+        | crate::api_resource::SCOPE_IT
+        | crate::api_resource::SCOPE_IDENTITY
+        | crate::api_resource::SCOPE_INFO => ensure_tables(state),
         other => Err(anyhow!("未知的资源大类 scope={other}")),
     }
 }
@@ -227,28 +197,29 @@ pub(crate) fn push_hr_block(
     let payload = serde_json::to_string(block)?;
     let now = a11::util::datetime_i64();
     let count: usize = block.into_value::<Vec<RawChange>>()?.len();
+    let rid_wire = block_id_to_wire(block.resource_id.as_i64());
+    let scope = crate::api_resource::SCOPE_HR;
 
     let mut db = state.db.lock().unwrap();
     let tx = db.transaction()?;
     if is_full {
-        // 清缓存转历史：当前链整表搬迁，历史不丢。
+        // 清缓存转历史：本 scope 的增量包搬迁，历史不丢。
         tx.execute(
-            &format!(
-                "INSERT INTO chain.{HISTORY_TABLE} \
-                 (seq,start,next_id,block,device_id,uploader,created_at,archived_at) \
-                 SELECT seq,start,next_id,block,device_id,uploader,created_at,?1 \
-                 FROM chain.{CHAIN_TABLE}"
-            ),
-            params![now],
+            "INSERT INTO chain.deltas_history \
+             (seq,scope,resource_id,id,next_id,payload,device_id,uploader,created_at,archived_at) \
+             SELECT seq,scope,resource_id,id,next_id,payload,device_id,uploader,created_at,?1 \
+             FROM chain.deltas WHERE scope=?2",
+            params![now, scope],
         )?;
-        tx.execute(&format!("DELETE FROM chain.{CHAIN_TABLE}"), [])?;
+        tx.execute("DELETE FROM chain.deltas WHERE scope=?1", params![scope])?;
     }
     tx.execute(
-        &format!(
-            "INSERT INTO chain.{CHAIN_TABLE} (start,next_id,block,device_id,uploader,created_at) \
-             VALUES (?1,?2,?3,?4,?5,?6)"
-        ),
+        "INSERT INTO chain.deltas \
+         (scope,resource_id,id,next_id,payload,device_id,uploader,created_at) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
         params![
+            scope,
+            rid_wire,
             block_id_to_wire(block.id.time_bits()),
             block_id_to_wire(block.next_id.time_bits()),
             payload, device_id, uploader, now
@@ -294,12 +265,14 @@ pub(crate) fn pull_hr_blocks(
     let take = (limit.clamp(1, 200) + 1) as i64;
     let rows: Vec<(i64, String)> = {
         let db = state.db.lock().unwrap();
+        // 四链已合并为单表 deltas，用 scope 列逻辑分区（本轮保留 scope 判权）。
         // 投递过滤：公开增量包人人可拉；盘古定向增量包只给目标本人（等其设备出现再下传）。
-        let mut stmt = db.prepare(&format!(
-            "SELECT seq, block FROM chain.{CHAIN_TABLE} \
-             WHERE seq > ?1 AND (target_user=0 OR target_user=?2) ORDER BY seq LIMIT ?3"
-        ))?;
-        stmt.query_map(params![cursor, me, take], |r| {
+        let mut stmt = db.prepare(
+            "SELECT seq, payload FROM chain.deltas \
+             WHERE scope=?1 AND seq > ?2 AND (target_user=0 OR target_user=?3) \
+             ORDER BY seq LIMIT ?4",
+        )?;
+        stmt.query_map(params![crate::api_resource::SCOPE_HR, cursor, me, take], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?

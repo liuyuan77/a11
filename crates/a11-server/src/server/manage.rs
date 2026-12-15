@@ -495,7 +495,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             guid_cols: &[],
         },
         "terminals" => IdentityTable {
-            label: "终端台账（中心副本：11 列 = 认定锚点 + 归属 + 状态；显示器不收录；资产明细随 0 包进 it_chain，不落关系表）",
+            label: "终端台账（中心副本：11 列 = 认定锚点 + 归属 + 状态；显示器不收录；资产明细随 0 包进 chain.deltas，不落关系表）",
             headers: &[
                 "id", "machine_guid", "system_uuid", "cpu", "department", "owner",
                 "owner_suffix", "state", "edit_mask", "last_hello", "audit",
@@ -792,7 +792,7 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
     let main_tables = table_names("main")?;
     let msg_tables = table_names("msg")?;
     // IT 资产关系副本（it_terminals / it_assets / monitors）已全部废除：服务器 IT
-    // 资源副本就是 it_chain 增量链。中心 main 只保留两张认定锚点表（macs / disks），
+    // 资源副本就是 chain.deltas 增量链（scope=it）。中心 main 只保留两张认定锚点表（macs / disks），
     // 它们是设备重装/克隆识别的实时数据源，不是资产副本。
     let it_ledger_tables: Vec<String> = ["terminal_macs", "terminal_disks"]
         .iter()
@@ -865,7 +865,7 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
         "identity": {
             "db": db_path,
             "message_db": msg_path,
-            "resource_db": "（IT 资产副本已废除：服务器只有 it_chain 增量链；认定锚点在中心 main）",
+            "resource_db": "（IT 资产副本已废除：服务器只有 chain.deltas 增量链；认定锚点在中心 main）",
             "info_db": info_path,
             "chain_db": chain_path,
             "db_exists": std::path::Path::new(&db_path).exists(),

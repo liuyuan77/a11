@@ -10,7 +10,7 @@
 //! - **第一棒 = IT 拥有者**（`receiver_of`）：只有他能拉、能确认。
 //! - **确认即入库**（`resolve_flow`）：IT 确认前设备只在 `terminal_requests`
 //!   暂存（握手不写台账，见 `api_terminal`）；确认时同一事务把行搬进 11 列
-//!   `main.terminals`，资产增量包随 0 包进 `it_chain`（IT 资产关系副本已废除），然后关单。
+//!   `main.terminals`，资产增量包随 0 包进 `chain.deltas`（IT 资产关系副本已废除），然后关单。
 //! - **确认后可离线**：设备入库后握手返回 `confirmed`，女娲才签发离线凭据。
 //!
 //! 旧实现在 `res.flow_cache` 里存「增量包原文 + 基线游标」，状态机只有 1/2，
@@ -422,7 +422,7 @@ fn decide_owner(
 ///
 /// 确认前设备只在 `terminal_requests` 暂存。确认时同一事务完成：
 /// 搬行进 11 列 `main.terminals`（锚点 + owner = 刚定的归属）→ 暂存行置 1
-/// （已入库）→ 关单。资产字段随 0 包进 `it_chain`，IT 资产关系副本已废除。
+/// （已入库）→ 关单。资产字段随 0 包进 `chain.deltas`，IT 资产关系副本已废除。
 /// 之后握手才会返回 confirmed、才允许离线。
 pub(crate) fn resolve_flow(
     state: &AppState,
@@ -549,10 +549,14 @@ pub(crate) fn resolve_flow(
         // 归属只在 11 列 terminals 上维护：it_terminals 副本已废除（2026-12-14），
         // 不再有「副本改 owner 被 project_sources 覆盖回 0」的问题。
         // ③ 合并结果按增量包追加进 it 链（与 push_it_block 同存储语义，不解读）。
+        // 四链已合并为单表 deltas，scope='it' 逻辑分区。
+        let rid_wire = block_id_to_wire(block.resource_id.as_i64());
         tx.execute(
-            "INSERT INTO chain.it_chain (start,next_id,block,device_id,uploader,created_at) \
-             VALUES (?1,?2,?3,?4,?5,?6)",
+            "INSERT INTO chain.deltas \
+             (scope,resource_id,id,next_id,payload,device_id,uploader,created_at) \
+             VALUES ('it',?1,?2,?3,?4,?5,?6,?7)",
             params![
+                rid_wire,
                 block_id_to_wire(block.id.time_bits()),
                 block_id_to_wire(block.next_id.time_bits()),
                 block_json, device_id, uploader, now
@@ -586,7 +590,7 @@ pub(crate) fn resolve_flow(
     };
 
     // ⑤ 投影（事务外，与 push_it_block 一致）：只投影人事副本。
-    //    资产明细随 0 包进 it_chain，it_terminals / it_assets 副本已废除；
+    //    资产明细随 0 包进 chain.deltas，it_terminals / it_assets 副本已废除；
     //    设备锚点/归属由本流程与握手直接写入 11 列 terminals（2026-12-14 定调）。
     {
         let db = state.db.lock().unwrap();

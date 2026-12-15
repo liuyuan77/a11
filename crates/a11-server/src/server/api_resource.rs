@@ -7,10 +7,10 @@
 //! - 服务器对 `hr` / `it` / `info` 是读者（read），读增量包后提取有用部分投影进资源调度中心；
 //!   中心由服务器拥有（own），生成全量身份增量包供全体拉取。
 //! - 架构定调（2026-12-14）：增量包的唯一真源是 `chain` 库（a11_chain.db）的三条链；
-//!   当前增量包链仍暂存 `res` schema（沿用 hr_chain 幂等建表模式），下一批迁到 `chain` 库。
+//!   当前增量包链仍暂存 `res` schema（沿用 chain.deltas 幂等建表），下一批迁到 `chain` 库。
 //!   **不碰中心结构、不动建库权**。
-//! - 身份增量包：建 `identity_chain` + history，每次全量包（`start=0`）触发旧增量包归档，
-//!   链上恒 1 增量包（与 `hr_chain` 同规律，非特例）。
+//! - 身份增量包：写 `chain.deltas`（scope=identity），每次全量包（`start=0`）触发旧增量包归档，
+//!   链上恒 1 增量包（与人事链同规律，非特例）。
 //!
 //! # 读者表
 //!
@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use rusqlite::params;
 
 use a11::model::{
@@ -45,36 +45,18 @@ pub(crate) const SCOPE_INFO: &str = "info";
 /// PANGU（万物起源 / 初始拥有人）。
 const PANGU_ID: i64 = 0;
 
-/// 当前链表名（每个 scope 一条链 + 一条历史表）。
-fn chain_table(scope: &str) -> String {
-    format!("{scope}_chain")
-}
-fn history_table(scope: &str) -> String {
-    format!("{scope}_chain_history")
-}
-
-/// 增量包链的投递目标列：`0` = 公开（全员可拉），非 0 = 只投给该工号（盘古定向分发）。
-///
-/// 老库已建表时用 `ALTER TABLE` 幂等补列（表名限定在 res schema，不接受外部拼接）。
-pub(crate) fn ensure_target_column(db: &rusqlite::Connection, table: &str) -> Result<()> {
-    let n: i64 = db.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info(?1,'chain') WHERE name='target_user'",
-        params![table],
-        |r| r.get(0),
-    )?;
-    if n == 0 {
-        db.execute_batch(&format!(
-            "ALTER TABLE chain.{table} ADD COLUMN target_user INTEGER NOT NULL DEFAULT 0"
-        ))
-        .with_context(|| format!("补 target_user 列失败：chain.{table}"))?;
-    }
-    Ok(())
-}
+/// 增量包链单表名（2026-12-15 四链合并，原 `{scope}_chain` 已废除）。
+/// 逻辑分区用 `deltas.scope` 列；结构唯一真源在 `a11::schema::chain_schema()`。
+pub(crate) const DELTAS_TABLE: &str = "deltas";
+pub(crate) const DELTAS_HISTORY_TABLE: &str = "deltas_history";
 
 /// 资源库建表 SQL（纯函数，供生产建表与单测共用，杜绝两份 SQL 漂移）。
+///
+/// 增量包链表（`chain.deltas` / `chain.deltas_history` / `chain.cursors`）由
+/// [`a11::schema::chain_schema`] 统一建，这里只管中心库 main 的表。
 fn schema_statements() -> Vec<String> {
     // 认定锚点表 macs / disks 在中心 main（IT 资产副本 it_terminals/monitors/it_assets 已废除）。
-    let mut v = vec![a11::db::it_ledger_schema(), concat!(
+    vec![a11::db::it_ledger_schema(), concat!(
         "CREATE TABLE IF NOT EXISTS main.block_readers (",
         "scope TEXT NOT NULL,",
         "resource_id INTEGER NOT NULL,",
@@ -84,55 +66,20 @@ fn schema_statements() -> Vec<String> {
         ");",
         "CREATE INDEX IF NOT EXISTS idx_block_readers_principal ",
         "ON block_readers(principal_id, scope);",
-    ).to_string()];
-    // 三类链：it / identity（hr 链由 api_sync 建）。表结构与 hr_chain 同构。
-    for scope in [SCOPE_IT, SCOPE_IDENTITY] {
-        let chain = chain_table(scope);
-        let hist = history_table(scope);
-        v.push(format!(concat!(
-            "CREATE TABLE IF NOT EXISTS chain.{chain} (",
-            "seq INTEGER PRIMARY KEY AUTOINCREMENT,",
-            "start TEXT NOT NULL,",
-            "next_id TEXT NOT NULL,",
-            "block TEXT NOT NULL,",
-            "device_id TEXT NOT NULL DEFAULT '',",
-            "uploader TEXT NOT NULL DEFAULT '',",
-            "created_at INTEGER NOT NULL,",
-            "target_user INTEGER NOT NULL DEFAULT 0",
-            ");",
-            "CREATE TABLE IF NOT EXISTS chain.{hist} (",
-            "seq INTEGER NOT NULL,",
-            "start TEXT NOT NULL,",
-            "next_id TEXT NOT NULL,",
-            "block TEXT NOT NULL,",
-            "device_id TEXT NOT NULL DEFAULT '',",
-            "uploader TEXT NOT NULL DEFAULT '',",
-            "created_at INTEGER NOT NULL,",
-            "target_user INTEGER NOT NULL DEFAULT 0,",
-            "archived_at INTEGER NOT NULL",
-            ");",
-        ), chain = chain, hist = hist));
-    }
-    // it_assets 已废除（2026-12-14）：服务器 IT 资源副本就是 it_chain 增量链，
-    // 资产明细随流程 0 包进链，不再落地关系表。os_install_time 判定改从链读。
-    v
+    ).to_string()]
 }
 
-/// 幂等建资源库表：读者名单 + IT 链表 + 身份链表（历史表同构）。
+/// 幂等建资源库表：中心库读者名单 + 增量包链单表（`chain` 库）。
 ///
-/// `res` 库是 IT 源库（服务器自己的中转库），这些表仍由服务端幂等追加。
-/// **判权不在这里**：own 不再写成 `block_readers` 的一行，而是
-/// `main.resources.owner_id`（唯一真源，见 [`resource_owner`]）。
+/// **判权不在这里**：own 写成 `main.resources.owner_id`（唯一真源，见
+/// [`resource_owner`]）。链表结构与建库共用同一份 [`a11::schema::chain_schema`]。
 pub(crate) fn ensure_tables(state: &AppState) -> Result<()> {
     let db = state.db.lock().unwrap();
     for stmt in schema_statements() {
         db.execute_batch(&stmt)?;
     }
-    // 老库的链已建好：补投递目标列（新表在上面已带该列）。
-    for scope in [SCOPE_IT, SCOPE_IDENTITY] {
-        ensure_target_column(&db, &chain_table(scope))?;
-        ensure_target_column(&db, &history_table(scope))?;
-    }
+    // 增量包链单表：与建库同源的幂等 DDL（老库合并后重复执行无副作用）。
+    db.execute_batch(&a11::schema::chain_schema())?;
     Ok(())
 }
 
@@ -178,17 +125,18 @@ pub(crate) fn pull_scope_blocks(
         since.parse().unwrap_or(0)
     };
     let take = limit.clamp(1, 200);
-    let table = chain_table(scope);
     let (rows, has_more) = {
         let db = state.db.lock().unwrap();
+        // 四链已合并为单表 deltas，用 scope 列做逻辑分区（本轮保留 scope 判权）。
         // 投递过滤：公开增量包（target_user=0）人人可拉；定向增量包只给目标本人。
         // 盘古指定后「等目标设备出现再下传」= 目标登录前谁都拉不到这几个增量包。
-        let mut stmt = db.prepare(&format!(
-            "SELECT seq, block FROM chain.{table} \
-             WHERE seq > ?1 AND (target_user=0 OR target_user=?2) ORDER BY seq LIMIT ?3"
-        ))?;
+        let mut stmt = db.prepare(
+            "SELECT seq, payload FROM chain.deltas \
+             WHERE scope=?1 AND seq > ?2 AND (target_user=0 OR target_user=?3) \
+             ORDER BY seq LIMIT ?4",
+        )?;
         let all: Vec<(i64, String)> = stmt
-            .query_map(params![cursor, me, (take + 1) as i64], |r| {
+            .query_map(params![scope, cursor, me, (take + 1) as i64], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -207,8 +155,8 @@ pub(crate) fn pull_scope_blocks(
 /// 生成并写入一份身份库全量副本增量包（服务器投影产物，移交后 own=Server）。
 ///
 /// - 内容 = users + departments 视图 JSON（身份库默认协议，见定稿 6.7）；
-/// - 形态 = 全量包（`start=0`），写 identity_chain 前先把当前链整表转入历史表，
-///   因此链上恒 1 增量包（与 hr_chain 全量包同规律，见定稿 4.5）；
+/// - 形态 = 全量包（`start=0`），写 chain.deltas 前先把当前链整表转入历史表，
+///   因此链上恒 1 增量包（与人事链全量包同规律，见定稿 4.5）；
 /// - 幂等：同一毫秒内重复生成只保留最新一个增量包。
 pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     ensure_tables(state)?;
@@ -233,25 +181,26 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     let block_json = serde_json::to_string(&block)?;
     let next_id_wire = block_id_to_wire(block.next_id.time_bits());
 
-    let chain = chain_table(SCOPE_IDENTITY);
-    let hist = history_table(SCOPE_IDENTITY);
+    // 身份库的锚点 wire（单表 resource_id 列，供下一轮按 resource_id 分区预置）。
+    let rid_wire = block_id_to_wire(RESOURCE_ID_IDENTITY.as_i64());
     let mut db = state.db.lock().unwrap();
     let tx = db.transaction()?;
-    // 全量包：旧链整表转历史，再写入新的增量包（清缓存语义）。
+    // 全量包：本 scope 的旧链转历史，再写入新的增量包（清缓存语义）。
     tx.execute(
-        &format!(
-            "INSERT INTO chain.{hist} (seq,start,next_id,block,device_id,uploader,created_at,archived_at) \
-             SELECT seq,start,next_id,block,device_id,uploader,created_at,?1 FROM chain.{chain}"
-        ),
-        params![now],
+        "INSERT INTO chain.deltas_history \
+         (seq,scope,resource_id,id,next_id,payload,device_id,uploader,created_at,archived_at) \
+         SELECT seq,scope,resource_id,id,next_id,payload,device_id,uploader,created_at,?1 \
+         FROM chain.deltas WHERE scope=?2",
+        params![now, SCOPE_IDENTITY],
     )?;
-    tx.execute(&format!("DELETE FROM chain.{chain}"), [])?;
     tx.execute(
-        &format!(
-            "INSERT INTO chain.{chain} (start,next_id,block,device_id,uploader,created_at) \
-             VALUES ('0',?1,?2,'server','server',?3)"
-        ),
-        params![next_id_wire, block_json, now],
+        "DELETE FROM chain.deltas WHERE scope=?1",
+        params![SCOPE_IDENTITY],
+    )?;
+    tx.execute(
+        "INSERT INTO chain.deltas (scope,resource_id,id,next_id,payload,device_id,uploader,created_at) \
+         VALUES (?1,?2,'0',?3,?4,'server','server',?5)",
+        params![SCOPE_IDENTITY, rid_wire, next_id_wire, block_json, now],
     )?;
     tx.commit()?;
     drop(db);
@@ -264,13 +213,12 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
 /// 身份链恒 1 增量包，无需 since 分页；返回 `Blocks` 变体，前端按 resource kind 解码。
 pub(crate) fn pull_identity_block(state: &AppState) -> Result<Vec<ServerMsg>> {
     ensure_tables(state)?;
-    let chain = chain_table(SCOPE_IDENTITY);
     let db = state.db.lock().unwrap();
     let rows: Vec<String> = {
-        let mut stmt = db.prepare(&format!(
-            "SELECT block FROM chain.{chain} ORDER BY seq DESC LIMIT 1"
-        ))?;
-        stmt.query_map([], |r| r.get::<_, String>(0))?
+        let mut stmt = db.prepare(
+            "SELECT payload FROM chain.deltas WHERE scope=?1 ORDER BY seq DESC LIMIT 1",
+        )?;
+        stmt.query_map(params![SCOPE_IDENTITY], |r| r.get::<_, String>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?
     };
     drop(db);
@@ -465,28 +413,30 @@ pub(crate) fn push_it_block(
     // Delta 自定义 serde 直接产出 Web 增量包 JSON，不再中转。
     let payload = serde_json::to_string(block)?;
     let now = a11::util::datetime_i64();
-    let chain = chain_table(SCOPE_IT);
-    let hist = history_table(SCOPE_IT);
+    let rid_wire = block_id_to_wire(block.resource_id.as_i64());
     {
         let mut db = state.db.lock().unwrap();
         let tx = db.transaction()?;
         if is_full {
             tx.execute(
-                &format!(
-                    "INSERT INTO chain.{hist} \
-                     (seq,start,next_id,block,device_id,uploader,created_at,archived_at) \
-                     SELECT seq,start,next_id,block,device_id,uploader,created_at,?1 FROM chain.{chain}"
-                ),
-                params![now],
+                "INSERT INTO chain.deltas_history \
+                 (seq,scope,resource_id,id,next_id,payload,device_id,uploader,created_at,archived_at) \
+                 SELECT seq,scope,resource_id,id,next_id,payload,device_id,uploader,created_at,?1 \
+                 FROM chain.deltas WHERE scope=?2",
+                params![now, SCOPE_IT],
             )?;
-            tx.execute(&format!("DELETE FROM chain.{chain}"), [])?;
+            tx.execute(
+                "DELETE FROM chain.deltas WHERE scope=?1",
+                params![SCOPE_IT],
+            )?;
         }
         tx.execute(
-            &format!(
-                "INSERT INTO chain.{chain} (start,next_id,block,device_id,uploader,created_at) \
-                 VALUES (?1,?2,?3,?4,?5,?6)"
-            ),
+            "INSERT INTO chain.deltas \
+             (scope,resource_id,id,next_id,payload,device_id,uploader,created_at) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![
+                SCOPE_IT,
+                rid_wire,
                 block_id_to_wire(block.id.time_bits()),
                 block_id_to_wire(block.next_id.time_bits()),
                 payload, device_id, uploader, now
@@ -496,7 +446,7 @@ pub(crate) fn push_it_block(
     }
 
     // 服务器只存链、不落 IT 资产关系副本（2026-12-14 定调）：
-    // it_terminals / it_assets / monitors 已废除，资产信息随 0 包进 it_chain。
+    // it_terminals / it_assets / monitors 已废除，资产信息随 0 包进 chain.deltas。
     // 增量包落链后只重投影人事副本（users/departments）；设备锚点由握手/确认直接维护。
     {
         let db = state.db.lock().unwrap();
@@ -543,10 +493,13 @@ pub(crate) fn pull_identity_block_for(
         return Err(anyhow!("无权读取身份副本增量包"));
     }
     ensure_tables(state)?;
-    let chain = chain_table(SCOPE_IDENTITY);
     let n: i64 = {
         let db = state.db.lock().unwrap();
-        db.query_row(&format!("SELECT COUNT(*) FROM chain.{chain}"), [], |r| r.get(0))?
+        db.query_row(
+            "SELECT COUNT(*) FROM chain.deltas WHERE scope=?1",
+            params![SCOPE_IDENTITY],
+            |r| r.get(0),
+        )?
     };
     if n == 0 {
         emit_identity_snapshot(state)?;
@@ -701,6 +654,7 @@ mod tests {
             for stmt in schema_statements() {
                 c.execute_batch(&stmt).unwrap();
             }
+            c.execute_batch(&a11::schema::chain_schema()).unwrap();
 
             // seed readers：三类 own 挂 0 号，幂等
             for scope in [SCOPE_HR, SCOPE_IT, SCOPE_IDENTITY] {
@@ -729,7 +683,7 @@ mod tests {
                 .unwrap();
             assert_eq!(x, 1, "缺少表 main.block_readers");
 
-            for t in ["it_chain", "it_chain_history", "identity_chain", "identity_chain_history"] {
+            for t in ["deltas", "deltas_history", "cursors"] {
                 let x: i64 = c
                     .query_row(
                         "SELECT COUNT(*) FROM chain.sqlite_master WHERE type='table' AND name=?1",
@@ -746,17 +700,16 @@ mod tests {
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(x, 0, "it_assets 已废除，服务器 IT 副本就是 it_chain 增量链");
+            assert_eq!(x, 0, "it_assets 已废除，服务器 IT 副本就是 chain.deltas 增量链");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn chain_and_history_names() {
-        assert_eq!(chain_table(SCOPE_IT), "it_chain");
-        assert_eq!(history_table(SCOPE_IT), "it_chain_history");
-        assert_eq!(chain_table(SCOPE_IDENTITY), "identity_chain");
-        assert_eq!(history_table(SCOPE_IDENTITY), "identity_chain_history");
+        // 四链已合并为单表；scope 降级为 deltas 的逻辑分区列。
+        assert_eq!(DELTAS_TABLE, "deltas");
+        assert_eq!(DELTAS_HISTORY_TABLE, "deltas_history");
     }
 
     #[test]

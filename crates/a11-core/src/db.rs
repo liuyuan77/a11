@@ -44,7 +44,7 @@ pub const MESSAGE_DB_FILE: &str = "a11_message.db";
 pub const INFO_DB_FILE: &str = "a11_info.db";
 /// 兼容旧名（源码内引用），值已改为信息中心库。
 pub const LOG_DB_FILE: &str = INFO_DB_FILE;
-/// 增量链库（服务器拥有，别名 `chain`）：hr_chain / it_chain / info_chain 三条链，
+/// 增量链库（服务器拥有，别名 `chain`）：单表 deltas（scope 列逻辑分区），
 /// 从 0 id 到现在的全部增量包；既是同步通道也是服务器备份数据（不另做备份）。
 pub const CHAIN_DB_FILE: &str = "a11_chain.db";
 /// 运行日志表名（第一批仍在中心 main 有运行副本；真源为 info 库，下一批迁 SQL）。
@@ -319,7 +319,7 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
         }
     }
     // 认定锚点（main schema）：macs / disks 是设备重装/克隆识别的实时数据源，必须存在。
-    // IT 资产副本（it_terminals / monitors / it_assets）已废除，资产信息只在 it_chain。
+    // IT 资产副本（it_terminals / monitors / it_assets）已废除，资产信息只在 chain.deltas。
     for table in ["terminal_macs", "terminal_disks"] {
         if count_table(conn, "main", table)? == 0 {
             bail!("调度中心缺少认定锚点表 main.{table}；请先用盘古工具建库");
@@ -513,7 +513,7 @@ fn init_db_at(
         .context("创建信息中心源库表失败")?;
 
     // 增量链库（独立文件 a11_chain.db，别名 chain）：服务器拥有。
-    // 三条链 hr_chain / it_chain / info_chain 从 0 id 至今全量保存，
+    // 单表 deltas 从 0 id 至今全量保存（scope 列分区），
     // 既是同步通道也是服务器备份数据（定调：备份不另做实现）。
     let chain_path = chain_db_path(db_path);
     conn.execute(
@@ -566,7 +566,7 @@ fn init_db_at(
     }
 
     // 兜底设备 Terminal:0 直接注入 11 列身份副本（服务器拥有）；it_terminals 已废除，
-    // 不再经 IT 资产副本回投影。资产信息只在 it_chain。
+    // 不再经 IT 资产副本回投影。资产信息只在 chain.deltas。
     conn.execute(
         "INSERT OR IGNORE INTO main.terminals \
          (id,machine_guid,system_uuid,cpu,department,owner,owner_suffix,state,edit_mask,last_hello,audit) \
@@ -585,7 +585,7 @@ fn init_db_at(
 /// 从人事源库（hr）投影出身份库派生副本（main）。
 ///
 /// 规则（用户 2026-12-14 定调）：身份库是服务器拥有的派生副本；服务器上的 IT 资源
-/// 副本只有增量链 it_chain，不再保留 it_terminals / it_assets / monitors 关系副本。
+/// 副本只有增量链 chain.deltas（scope=it），不再保留 it_terminals / it_assets / monitors 关系副本。
 /// - users / departments / department_members ← hr 源库（人员与组织）；
 /// - terminals（11 列锚点+归属+审计）由握手 / IT 确认流程直接读写（服务器拥有），
 ///   不再从关系副本回投影——这也消除了「副本改 owner 被回投影覆盖成 0」的隐患。
@@ -977,8 +977,8 @@ mod tests {
             assert!(info_cols.iter().any(|x| x == c), "info.app_log 缺列 {c}");
         }
 
-        // 增量链库：三条链齐全。
-        for t in ["hr_chain", "it_chain", "info_chain"] {
+        // 增量链库：四链已合并为单表 deltas + history + cursors。
+        for t in ["deltas", "deltas_history", "cursors"] {
             let n: i64 = conn
                 .query_row(
                     "SELECT COUNT(*) FROM chain.sqlite_master WHERE type='table' AND name=?1",

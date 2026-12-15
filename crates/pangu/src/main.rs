@@ -275,7 +275,7 @@ fn cli_init_slim(args: &[String]) -> anyhow::Result<()> {
     a11::db::project_sources(&conn).context("本机终端投影进身份副本失败")?;
     // 移交前置：读者表就绪（三类 own 挂 0 号，幂等；见 a11::transfer）。
     a11::transfer::ensure_block_readers(&conn)?;
-    println!("[pangu] 瘦身调度中心就绪：{db_path}（terminals 11 列；IT 资产副本已废除，只有 it_chain 增量链；认定锚点 main.terminal_macs / main.terminal_disks；读者表已初始化）");
+    println!("[pangu] 瘦身调度中心就绪：{db_path}（terminals 11 列；IT 资产副本已废除，只有 chain.deltas 增量链；认定锚点 main.terminal_macs / main.terminal_disks；读者表已初始化）");
     Ok(())
 }
 

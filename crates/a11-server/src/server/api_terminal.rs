@@ -12,8 +12,8 @@
 //!
 //! **瘦身库适配（2026-12-14 收口）**：身份库 terminals 只留 11 列（4 锚点 + 归属 +
 //! 状态审计）；IT 资产关系副本（it_assets / it_terminals / monitors）已全部废除，
-//! 资产信息随 0 包进 `chain.it_chain`。本模块只做**设备认定**，不写任何资产副本。
-//! `os_install_time` 的 bit1 软件ID变化判定从 `chain.it_chain` 增量包读取
+//! 资产信息随 0 包进 `chain.deltas`。本模块只做**设备认定**，不写任何资产副本。
+//! `os_install_time` 的 bit1 软件ID变化判定从 `chain.deltas` 增量包读取
 //! （无记录视为未登记，不误报）。MAC / 硬盘锚点写入 main 认定附表，供重装/克隆识别。
 
 use anyhow::{anyhow, Result};
@@ -53,7 +53,7 @@ fn stored_install_time(db: &rusqlite::Connection, tid: i64) -> i64 {
     use a11::model::{RawChange, SystemDelta};
     let blocks: Vec<String> = {
         let Ok(mut stmt) = db.prepare(
-            "SELECT block FROM chain.it_chain ORDER BY seq DESC",
+            "SELECT payload FROM chain.deltas WHERE scope='it' ORDER BY seq DESC",
         ) else { return 0 };
         let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else { return 0 };
         rows.filter_map(|r| r.ok()).collect()

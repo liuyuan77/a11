@@ -99,38 +99,36 @@ pub(crate) fn dispatch_content(
         ));
     }
 
-    // hr 链由 api_sync 建，it 链由 api_resource 建——按 scope 找对建表入口。
+    // 四链已合并为单表 deltas，scope 列逻辑分区；建表入口统一。
     crate::api_sync::ensure_chain_for(state, scope)?;
-    let table = format!("{scope}_chain");
-    let hist = format!("{scope}_chain_history");
     let is_full = block.id.time_bits() == 0;
     let count = changes.len();
     // Delta 自定义 serde 直接产出 Web 增量包 JSON，不再中转。
     let payload = serde_json::to_string(block)?;
     let now = a11::util::datetime_i64();
     let uploader = to_wire(me);
+    let rid_wire = block_id_to_wire(block.resource_id.as_i64());
 
     let seq: i64 = {
         let mut db = state.db.lock().unwrap();
         let tx = db.transaction()?;
         if is_full {
             tx.execute(
-                &format!(
-                    "INSERT INTO chain.{hist} \
-                     (seq,start,next_id,block,device_id,uploader,created_at,target_user,archived_at) \
-                     SELECT seq,start,next_id,block,device_id,uploader,created_at,target_user,?1 \
-                     FROM chain.{table}"
-                ),
-                params![now],
+                "INSERT INTO chain.deltas_history \
+                 (seq,scope,resource_id,id,next_id,payload,device_id,uploader,created_at,target_user,archived_at) \
+                 SELECT seq,scope,resource_id,id,next_id,payload,device_id,uploader,created_at,target_user,?1 \
+                 FROM chain.deltas WHERE scope=?2",
+                params![now, scope],
             )?;
-            tx.execute(&format!("DELETE FROM chain.{table}"), [])?;
+            tx.execute("DELETE FROM chain.deltas WHERE scope=?1", params![scope])?;
         }
         tx.execute(
-            &format!(
-                "INSERT INTO chain.{table} (start,next_id,block,device_id,uploader,created_at,target_user) \
-                 VALUES (?1,?2,?3,'',?4,?5,?6)"
-            ),
+            "INSERT INTO chain.deltas \
+             (scope,resource_id,id,next_id,payload,device_id,uploader,created_at,target_user) \
+             VALUES (?1,?2,?3,?4,?5,'',?6,?7,?8)",
             params![
+                scope,
+                rid_wire,
                 block_id_to_wire(block.id.time_bits()),
                 block_id_to_wire(block.next_id.time_bits()),
                 payload, uploader, now, target_raw
@@ -358,7 +356,7 @@ mod tests {
             let db = st.db.lock().unwrap();
             let (n, target): (i64, i64) = db
                 .query_row(
-                    "SELECT COUNT(*), MAX(target_user) FROM chain.hr_chain",
+                    "SELECT COUNT(*), MAX(target_user) FROM chain.deltas WHERE scope='hr'",
                     [],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
@@ -440,9 +438,14 @@ mod tests {
             let db = st.db.lock().unwrap();
             let json = serde_json::to_string(&sample_block(now)).unwrap();
             db.execute(
-                "INSERT INTO chain.hr_chain (start,next_id,block,device_id,uploader,created_at,target_user) \
-                 VALUES (?1,?2,?3,'','1',0,0)",
-                params![now.to_string(), (now + 1).to_string(), json],
+                "INSERT INTO chain.deltas (scope,resource_id,id,next_id,payload,device_id,uploader,created_at,target_user) \
+                 VALUES ('hr',?1,?2,?3,?4,'','1',0,0)",
+                params![
+                    block_id_to_wire(RESOURCE_ID_HR.as_i64()),
+                    now.to_string(),
+                    (now + 1).to_string(),
+                    json
+                ],
             )
             .unwrap();
         }
