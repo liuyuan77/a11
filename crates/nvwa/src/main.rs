@@ -318,7 +318,7 @@ fn submit_device_via_page(app: &AppHandle, fp: &LocalTerminal, terminal_id: &str
     let body = serde_json::json!({
         "cmd": "submit_flow",
         "device_id": fp.machine_guid,
-        "block": block,
+        "delta": block,
     });
     let js = format!(
         "try{{fetch('/api/cmd',{{method:'POST',credentials:'include',\
@@ -482,22 +482,22 @@ fn md_file_name(path: String) -> String {
 // ---- 内容本地库命令：接收盘古定向下发的人事 / IT 内容 ----
 
 #[tauri::command]
-fn content_cursor(scope: String) -> Result<String, String> {
-    content_db::cursor(&scope)
+fn content_cursor(resource_id: i64) -> Result<String, String> {
+    content_db::cursor(resource_id)
 }
 
 #[tauri::command]
 fn save_content_blocks(
-    scope: String,
+    resource_id: i64,
     blocks: Vec<serde_json::Value>,
     cursor: String,
 ) -> Result<usize, String> {
-    content_db::save_blocks(&scope, &blocks, &cursor)
+    content_db::save_blocks(resource_id, &blocks, &cursor)
 }
 
 #[tauri::command]
-fn load_content(scope: String) -> Result<Vec<serde_json::Value>, String> {
-    content_db::load_content(&scope)
+fn load_content(resource_id: i64) -> Result<Vec<serde_json::Value>, String> {
+    content_db::load_content(resource_id)
 }
 
 #[tauri::command]
@@ -718,9 +718,9 @@ fn hr_save(app: AppHandle, device_id: Option<String>) -> Result<usize, String> {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| local_terminal().machine_guid.clone());
     let body = serde_json::json!({
-        "cmd": "push_hr_block",
+        "cmd": "push_hr_delta",
         "device_id": did,
-        "block": block,
+        "delta": block,
     })
     .to_string();
     let raw = app.state::<AppRuntime>().with_bridge(|b| b.cmd(&body))?;

@@ -122,9 +122,9 @@ pub(crate) fn login(
         .map(|d| crate::api_device::device_info(state, d));
     // 权限分工（用户 2026-12-07 定调，当日澄清）：以「设备用于人的权限」为蓝本，副本只 1 份。
     // 这里下发**登录人自己**的可读范围，只用于「展示 / 编辑入口」这一段；
-    // 「装载」（拉增量包落本地）那一段按 `device.scopes`，不随登录人变化。
+    // 「装载」（拉增量包落本地）那一段按 `device.resource_ids`，不随登录人变化。
     // 两段各管一段，交集自然成立（展示 ⊆ 本机副本 ⊆ 设备），服务器不据此拒人。
-    let read_scopes = crate::api_device::readable_scopes(state, id_raw).unwrap_or_default();
+    let read_resources = crate::api_device::readable_resources(state, id_raw).unwrap_or_default();
 
     let users = users_snapshot(state)?;
     let conversations = conversations_snapshot(state, &id)?;
@@ -141,7 +141,7 @@ pub(crate) fn login(
         departments,
         conversations,
         device: device_info,
-        read_scopes,
+        read_resources,
     });
 
     // 未读补发：按**游标差集**取（不再有离线队列）。

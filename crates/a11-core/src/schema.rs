@@ -7,7 +7,7 @@
 //! - full 版（[`IDENTITY_SCHEMA`]）：terminals 25 列，兼容旧建库入口；
 //! - slim 版（[`IDENTITY_SCHEMA_SLIM`]）：terminals 11 列，生产在用；
 //! - 定稿结构以 slim 为准（见生产库实测）。显示器 monitors 与 IT 资产副本
-//!   （it_terminals / it_assets）已废除——服务器 IT 资源副本只有增量链 chain.deltas（scope=it）；
+//!   （it_terminals / it_assets）已废除——服务器 IT 资源副本只有增量链 chain.deltas（resource_id=IT 锚点）；
 //!   认定锚点 macs / disks 留 main（见 [`IT_SOURCE_SCHEMA`]）。
 
 use crate::model::DEPARTMENT_ROOT_ID;
@@ -511,7 +511,7 @@ pub const IDENTITY_SCHEMA_SLIM: &str = "PRAGMA journal_mode=WAL;
 /// IT 源库表结构（`a11_it.db`，盘古先建）：**身份库压缩前的全部字段**。
 /// IT 资产附表（认定锚点）：macs / disks。
 ///
-/// 2026-12-14 收口：IT 资源副本在服务器上只有增量链 `chain.deltas`（scope=it，0 包含全部资产信息），
+/// 2026-12-14 收口：IT 资源副本在服务器上只有增量链 `chain.deltas`（resource_id=IT 锚点，0 包含全部资产信息），
 /// `it_terminals` / `monitors` / `it_assets` 三张关系副本表已废除。macs / disks 不是
 /// 资产副本，而是设备重装/克隆识别的实时锚点（握手直接读写），留在中心 main。
 pub const IT_SOURCE_SCHEMA: &str = "
@@ -625,19 +625,18 @@ pub fn log_schema() -> String {
 
 /// 增量链库表结构（独立 db：`a11_chain.db`，别名 `chain`）。
 ///
-/// 2026-12-15：原四张 `{scope}_chain` 合并为单表 `deltas`，用 `scope` 列做逻辑
-/// 分区（本轮保留 scope 判权体系，完全去 scope 留待下一轮）。Delta 的四个协议
+/// 2026-12-15 定稿：原四张 `{scope}_chain` 合并为单表 `deltas`，彻底去 scope，
+/// 按 `resource_id`（包级锚点的 wire 串，见 [`crate::model::block_id_to_wire`]）做
+/// 逻辑分区——scope 只是锚点的显示别名，同一件事不留两套标识。Delta 的四个协议
 /// 字段 `resource_id / id / next_id / payload` 摊成列——读出一行即可拼回增量包；
 /// 列名 `id`（区间起点，原 `start`）、`payload`（整包 JSON，原 `block`）。
-/// `resource_id` 为包级锚点（冗余列，为下一轮按 resource_id 分区预置），`seq`
-/// 递增即链序，`target_user` 支持盘古定向分发。
+/// `seq` 递增即链序，`target_user` 支持盘古定向分发。
 /// - `deltas_history`：全量包（`id` 起点为 0）到达时当前链整表归档；
-/// - `cursors`：按 (scope, principal_id) 记录读者游标，供跳号场景续读。
+/// - `cursors`：按 (resource_id, principal_id) 记录读者游标，供跳号场景续读。
 /// 结构与服务端的增量包读写（`api_resource` / `api_sync` / `api_dispatch`）共用同一份。
 pub const CHAIN_SCHEMA: &str = "
          CREATE TABLE IF NOT EXISTS deltas (
              seq INTEGER PRIMARY KEY AUTOINCREMENT,
-             scope TEXT NOT NULL,
              resource_id TEXT NOT NULL,
              id TEXT NOT NULL,
              next_id TEXT NOT NULL,
@@ -649,7 +648,6 @@ pub const CHAIN_SCHEMA: &str = "
          );
          CREATE TABLE IF NOT EXISTS deltas_history (
              seq INTEGER NOT NULL,
-             scope TEXT NOT NULL,
              resource_id TEXT NOT NULL,
              id TEXT NOT NULL,
              next_id TEXT NOT NULL,
@@ -661,12 +659,12 @@ pub const CHAIN_SCHEMA: &str = "
              archived_at INTEGER NOT NULL DEFAULT 0
          );
          CREATE TABLE IF NOT EXISTS cursors (
-             scope TEXT NOT NULL,
+             resource_id TEXT NOT NULL,
              principal_id INTEGER NOT NULL DEFAULT 0,
              last_seq INTEGER NOT NULL DEFAULT 0,
-             PRIMARY KEY (scope, principal_id)
+             PRIMARY KEY (resource_id, principal_id)
          );
-         CREATE INDEX IF NOT EXISTS idx_deltas_scope_seq ON deltas(scope, seq);";
+         CREATE INDEX IF NOT EXISTS idx_deltas_resource_seq ON deltas(resource_id, seq);";
 
 /// 增量链库建库 SQL（限定到 `chain` schema，单表 `deltas`）。
 pub fn chain_schema() -> String {

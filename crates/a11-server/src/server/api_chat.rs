@@ -607,5 +607,5 @@ pub(crate) fn pull_blocks(
             .map_err(|e| anyhow!("聊天载荷编码失败：{e}"))?;
         blocks.push(cs);
     }
-    Ok(vec![ServerMsg::Blocks { blocks, has_more }])
+    Ok(vec![ServerMsg::Deltas { deltas: blocks, has_more }])
 }

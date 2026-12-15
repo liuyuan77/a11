@@ -36,7 +36,7 @@ use a11::util::{guid_text_to_blob, to_raw, to_wire};
 
 use crate::state::{AppState, Session};
 
-/// 幂等建增量包链单表（四链已合并为 `chain.deltas`，scope 列逻辑分区）。
+/// 幂等建增量包链单表（四链已合并为 `chain.deltas`，按 resource_id 锚点分区）。
 /// 结构唯一真源在 [`a11::schema::chain_schema`]，与建库共用同一份 DDL。
 fn ensure_tables(state: &AppState) -> Result<()> {
     let db = state.db.lock().unwrap();
@@ -44,15 +44,15 @@ fn ensure_tables(state: &AppState) -> Result<()> {
     Ok(())
 }
 
-/// 按 scope 准备增量包链。四链合并后所有 scope 共用单表，入口统一。
-/// 保留 scope 白名单校验，防止拼错的大类写进链。
-pub(crate) fn ensure_chain_for(state: &AppState, scope: &str) -> Result<()> {
-    match scope {
-        crate::api_resource::SCOPE_HR
-        | crate::api_resource::SCOPE_IT
-        | crate::api_resource::SCOPE_IDENTITY
-        | crate::api_resource::SCOPE_INFO => ensure_tables(state),
-        other => Err(anyhow!("未知的资源大类 scope={other}")),
+/// 按锚点准备增量包链。四链合并后所有资源共用单表，入口统一。
+/// 保留锚点白名单校验，防止拼错的资源写进链。
+pub(crate) fn ensure_chain_for(state: &AppState, resource_id: i64) -> Result<()> {
+    match resource_id {
+        crate::api_resource::RES_HR
+        | crate::api_resource::RES_IT
+        | crate::api_resource::RES_SCHEDULE
+        | crate::api_resource::RES_INFO => ensure_tables(state),
+        other => Err(anyhow!("未知的锚点 resource_id={other}")),
     }
 }
 
@@ -125,14 +125,14 @@ pub(crate) fn check_write_auth(
     state: &AppState,
     session: &Arc<Session>,
     device_id: &str,
-    scope: &str,
+    resource_id: i64,
 ) -> Result<String> {
     let me = session.current_uid()?; // 未登录不可写
     if device_id.trim().is_empty() {
         return Err(anyhow!("设备未认可：缺少 device_id"));
     }
 
-    let (res_id, owner, explicit) = crate::api_resource::resource_route(state, scope)?;
+    let (res_id, owner, explicit) = crate::api_resource::resource_route(state, resource_id)?;
     // 移交冻结（用户 2026-12-07 定调）：受理后到提交前，该资源的写一律拒绝。
     // 离线端可以本地编辑，但服务器不接收——「未收全之前不许改」。
     if let Some(mid) = crate::api_migration::freezing_migration(state, res_id)? {
@@ -189,7 +189,7 @@ pub(crate) fn push_hr_block(
     device_id: &str,
     block: &SystemDelta,
 ) -> Result<Vec<ServerMsg>> {
-    let uploader = check_write_auth(state, session, device_id, crate::api_resource::SCOPE_HR)?;
+    let uploader = check_write_auth(state, session, device_id, crate::api_resource::RES_HR)?;
     ensure_tables(state)?;
 
     let is_full = block.id.time_bits() == 0;
@@ -198,27 +198,25 @@ pub(crate) fn push_hr_block(
     let now = a11::util::datetime_i64();
     let count: usize = block.into_value::<Vec<RawChange>>()?.len();
     let rid_wire = block_id_to_wire(block.resource_id.as_i64());
-    let scope = crate::api_resource::SCOPE_HR;
 
     let mut db = state.db.lock().unwrap();
     let tx = db.transaction()?;
     if is_full {
-        // 清缓存转历史：本 scope 的增量包搬迁，历史不丢。
+        // 清缓存转历史：本资源的增量包搬迁，历史不丢。
         tx.execute(
             "INSERT INTO chain.deltas_history \
-             (seq,scope,resource_id,id,next_id,payload,device_id,uploader,created_at,archived_at) \
-             SELECT seq,scope,resource_id,id,next_id,payload,device_id,uploader,created_at,?1 \
-             FROM chain.deltas WHERE scope=?2",
-            params![now, scope],
+             (seq,resource_id,id,next_id,payload,device_id,uploader,created_at,archived_at) \
+             SELECT seq,resource_id,id,next_id,payload,device_id,uploader,created_at,?1 \
+             FROM chain.deltas WHERE resource_id=?2",
+            params![now, rid_wire],
         )?;
-        tx.execute("DELETE FROM chain.deltas WHERE scope=?1", params![scope])?;
+        tx.execute("DELETE FROM chain.deltas WHERE resource_id=?1", params![rid_wire])?;
     }
     tx.execute(
         "INSERT INTO chain.deltas \
-         (scope,resource_id,id,next_id,payload,device_id,uploader,created_at) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+         (resource_id,id,next_id,payload,device_id,uploader,created_at) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7)",
         params![
-            scope,
             rid_wire,
             block_id_to_wire(block.id.time_bits()),
             block_id_to_wire(block.next_id.time_bits()),
@@ -239,7 +237,7 @@ pub(crate) fn push_hr_block(
         ),
     );
 
-    Ok(vec![ServerMsg::HrBlockPushed {
+    Ok(vec![ServerMsg::HrDeltaPushed {
         start: block_id_to_wire(block.id.time_bits()),
         next_id: block_id_to_wire(block.next_id.time_bits()),
         count,
@@ -256,23 +254,23 @@ pub(crate) fn pull_hr_blocks(
 ) -> Result<Vec<ServerMsg>> {
     session.current_uid()?; // 读者需登录
     // 设备这一维（服务器判）：人事全员可读，但设备必须确认且其拥有人可读。
-    if !crate::api_device::can_read_scope(state, session, crate::api_resource::SCOPE_HR)? {
+    if !crate::api_device::can_read_resource(state, session, crate::api_resource::RES_HR)? {
         return Err(anyhow!("无权读取人事资源增量包"));
     }
     ensure_tables(state)?;
     let me = to_raw(&session.current_uid()?)?;
     let cursor: i64 = if since.is_empty() { 0 } else { since.parse().unwrap_or(0) };
     let take = (limit.clamp(1, 200) + 1) as i64;
+    let rid_wire = block_id_to_wire(crate::api_resource::RES_HR);
     let rows: Vec<(i64, String)> = {
         let db = state.db.lock().unwrap();
-        // 四链已合并为单表 deltas，用 scope 列逻辑分区（本轮保留 scope 判权）。
-        // 投递过滤：公开增量包人人可拉；盘古定向增量包只给目标本人（等其设备出现再下传）。
+        // 单表 deltas 按 resource_id 分区。投递过滤：公开包人人可拉；定向包只给目标本人。
         let mut stmt = db.prepare(
             "SELECT seq, payload FROM chain.deltas \
-             WHERE scope=?1 AND seq > ?2 AND (target_user=0 OR target_user=?3) \
+             WHERE resource_id=?1 AND seq > ?2 AND (target_user=0 OR target_user=?3) \
              ORDER BY seq LIMIT ?4",
         )?;
-        stmt.query_map(params![crate::api_resource::SCOPE_HR, cursor, me, take], |r| {
+        stmt.query_map(params![rid_wire, cursor, me, take], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?
@@ -285,12 +283,12 @@ pub(crate) fn pull_hr_blocks(
         .last()
         .map(|(s, _)| s.to_string())
         .unwrap_or_default();
-    let blocks = rows
+    let deltas = rows
         .into_iter()
         .take(limit.clamp(1, 200))
         .filter_map(|(_, json)| serde_json::from_str::<SystemDelta>(&json).ok())
         .collect();
-    Ok(vec![ServerMsg::HrBlocks { blocks, has_more, cursor }])
+    Ok(vec![ServerMsg::HrDeltas { deltas, has_more, cursor }])
 }
 
 #[cfg(test)]

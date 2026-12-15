@@ -23,24 +23,26 @@ use anyhow::{anyhow, Result};
 use rusqlite::params;
 
 use a11::model::{
-    block_id_to_wire, IdKind, ResourceTypeView, ResourceView, ServerMsg, SystemDelta,
-    RESOURCE_ID_IDENTITY,
+    block_id_to_wire, ResourceTypeView, ResourceView, ServerMsg, SystemDelta,
+    RESOURCE_ID_HR, RESOURCE_ID_IDENTITY, RESOURCE_ID_INFO, RESOURCE_ID_IT,
+    RESOURCE_ID_SCHEDULE,
 };
 use a11::util::{to_raw, to_wire};
 use a11::model::ChangeOp;
 
 use crate::state::{AppState, Session};
 
-/// 增量包读者角色：1=own（拥有 / 写 / 合并），2=read（只读）。
+/// 增量包读者角色：1=own（会话资源等仍写读者表），2=read（只读投递名单）。
+/// 广义资源的 own 由 `resources.owner_id` 表达，不再写读者表；chat 等仍用本表。
 pub(crate) const ROLE_OWN: i64 = 1;
 pub(crate) const ROLE_READ: i64 = 2;
 
-/// scope 常量。
-pub(crate) const SCOPE_HR: &str = "hr";
-pub(crate) const SCOPE_IT: &str = "it";
-pub(crate) const SCOPE_IDENTITY: &str = "identity";
-/// 信息中心（a11_info.db，运行日志真源；2026-12-14 定调移交服务器）。
-pub(crate) const SCOPE_INFO: &str = "info";
+/// 四类广义资源的包级锚点 i64（= resources 行 id，去 scope 后统一用它路由/判权）。
+/// scope 字符串仅作显示别名与协议历史口径，内部一律用锚点。
+pub(crate) const RES_HR: i64 = RESOURCE_ID_HR.as_i64();
+pub(crate) const RES_IT: i64 = RESOURCE_ID_IT.as_i64();
+pub(crate) const RES_SCHEDULE: i64 = RESOURCE_ID_SCHEDULE.as_i64();
+pub(crate) const RES_INFO: i64 = RESOURCE_ID_INFO.as_i64();
 
 /// PANGU（万物起源 / 初始拥有人）。
 const PANGU_ID: i64 = 0;
@@ -58,14 +60,13 @@ fn schema_statements() -> Vec<String> {
     // 认定锚点表 macs / disks 在中心 main（IT 资产副本 it_terminals/monitors/it_assets 已废除）。
     vec![a11::db::it_ledger_schema(), concat!(
         "CREATE TABLE IF NOT EXISTS main.block_readers (",
-        "scope TEXT NOT NULL,",
         "resource_id INTEGER NOT NULL,",
         "principal_id INTEGER NOT NULL,",
         "role INTEGER NOT NULL,",
-        "PRIMARY KEY (scope, resource_id, principal_id)",
+        "PRIMARY KEY (resource_id, principal_id)",
         ");",
         "CREATE INDEX IF NOT EXISTS idx_block_readers_principal ",
-        "ON block_readers(principal_id, scope);",
+        "ON block_readers(principal_id, resource_id);",
     ).to_string()]
 }
 
@@ -83,42 +84,43 @@ pub(crate) fn ensure_tables(state: &AppState) -> Result<()> {
     Ok(())
 }
 
-/// 某 principal 是否是某 scope 的读者。
+/// 某 principal 是否是某锚点资源的读者。
 ///
-/// 两个来源、一条语义：**资源拥有人天然可读**（`resources.owner_id`），
-/// 其余按 `block_readers` 的 read 行（投递名单）。own 行不再作为判权依据。
-pub(crate) fn is_reader(state: &AppState, scope: &str, principal_id: i64) -> Result<bool> {
+/// 两个来源、一条语义：**资源拥有人天然可读**（`resources.owner_id`，唯一真源），
+/// 其余按 `block_readers` 的 read 行（投递名单）。own 由 owner_id 表达，不再写读者表。
+/// `resource_id` 为锚点完整 i64——与 `resources.id` 同一维度，scope 字符串退场。
+pub(crate) fn is_reader(state: &AppState, resource_id: i64, principal_id: i64) -> Result<bool> {
     ensure_tables(state)?;
-    ensure_scope_resources(state)?;
     let db = state.db.lock().unwrap();
     let owned: i64 = db.query_row(
-        "SELECT COUNT(*) FROM main.resources r JOIN main.resource_types t ON t.id=r.kind_id \
-         WHERE t.code=?1 AND r.owner_id=?2",
-        params![format!("res_{scope}"), principal_id],
+        "SELECT COUNT(*) FROM main.resources WHERE id=?1 AND owner_id=?2",
+        params![resource_id, principal_id],
         |r| r.get(0),
     )?;
     if owned > 0 {
         return Ok(true);
     }
     let n: i64 = db.query_row(
-        "SELECT COUNT(*) FROM main.block_readers WHERE scope=?1 AND principal_id=?2 AND role=?3",
-        params![scope, principal_id, ROLE_READ],
+        "SELECT COUNT(*) FROM main.block_readers WHERE resource_id=?1 AND principal_id=?2 AND role=?3",
+        params![resource_id, principal_id, ROLE_READ],
         |r| r.get(0),
     )?;
     Ok(n > 0)
 }
 
-/// 拉取某 scope 的当前增量包链（按 seq 升序）。读者需通过 `is_reader` 校验，由调用方做。
+/// 拉取某锚点资源的当前增量包链（按 seq 升序）。读者需通过 `is_reader` 校验，由调用方做。
 ///
-/// `since` 为 seq 游标（空表示从链头），`limit` 限 1..=200。
+/// `resource_id` 为锚点 i64，单表 deltas 按它的 wire 串逻辑分区。`since` 为 seq 游标，
+/// 空表示从链头，`limit` 限 1..=200。
 pub(crate) fn pull_scope_blocks(
     state: &AppState,
-    scope: &str,
+    resource_id: i64,
     me: i64,
     since: &str,
     limit: usize,
 ) -> Result<Vec<ServerMsg>> {
     ensure_tables(state)?;
+    let rid_wire = block_id_to_wire(resource_id);
     let cursor: i64 = if since.is_empty() {
         0
     } else {
@@ -127,16 +129,15 @@ pub(crate) fn pull_scope_blocks(
     let take = limit.clamp(1, 200);
     let (rows, has_more) = {
         let db = state.db.lock().unwrap();
-        // 四链已合并为单表 deltas，用 scope 列做逻辑分区（本轮保留 scope 判权）。
-        // 投递过滤：公开增量包（target_user=0）人人可拉；定向增量包只给目标本人。
-        // 盘古指定后「等目标设备出现再下传」= 目标登录前谁都拉不到这几个增量包。
+        // 单表 deltas 按 resource_id 分区。投递过滤：公开包（target_user=0）人人可拉；
+        // 定向包只给目标本人——目标设备出现前谁都拉不到（流程一直挂着）。
         let mut stmt = db.prepare(
             "SELECT seq, payload FROM chain.deltas \
-             WHERE scope=?1 AND seq > ?2 AND (target_user=0 OR target_user=?3) \
+             WHERE resource_id=?1 AND seq > ?2 AND (target_user=0 OR target_user=?3) \
              ORDER BY seq LIMIT ?4",
         )?;
         let all: Vec<(i64, String)> = stmt
-            .query_map(params![scope, cursor, me, (take + 1) as i64], |r| {
+            .query_map(params![rid_wire, cursor, me, (take + 1) as i64], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -144,12 +145,11 @@ pub(crate) fn pull_scope_blocks(
         (all.into_iter().take(take).collect::<Vec<_>>(), more)
     };
     let cursor = rows.last().map(|(s, _)| s.to_string()).unwrap_or_default();
-    let blocks = rows
+    let deltas = rows
         .into_iter()
         .filter_map(|(_, json)| serde_json::from_str(&json).ok())
         .collect();
-    // 复用 HrBlocks 结构承载任意 scope 的增量包（前端按增量包 resource_id 与 payload 分派）。
-    Ok(vec![ServerMsg::HrBlocks { blocks, has_more, cursor }])
+    Ok(vec![ServerMsg::HrDeltas { deltas, has_more, cursor }])
 }
 
 /// 生成并写入一份身份库全量副本增量包（服务器投影产物，移交后 own=Server）。
@@ -181,26 +181,26 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     let block_json = serde_json::to_string(&block)?;
     let next_id_wire = block_id_to_wire(block.next_id.time_bits());
 
-    // 身份库的锚点 wire（单表 resource_id 列，供下一轮按 resource_id 分区预置）。
+    // 身份库锚点 wire（单表 deltas 的分区键）。
     let rid_wire = block_id_to_wire(RESOURCE_ID_IDENTITY.as_i64());
     let mut db = state.db.lock().unwrap();
     let tx = db.transaction()?;
-    // 全量包：本 scope 的旧链转历史，再写入新的增量包（清缓存语义）。
+    // 全量包：本资源的旧链转历史，再写入新的增量包（清缓存语义）。
     tx.execute(
         "INSERT INTO chain.deltas_history \
-         (seq,scope,resource_id,id,next_id,payload,device_id,uploader,created_at,archived_at) \
-         SELECT seq,scope,resource_id,id,next_id,payload,device_id,uploader,created_at,?1 \
-         FROM chain.deltas WHERE scope=?2",
-        params![now, SCOPE_IDENTITY],
+         (seq,resource_id,id,next_id,payload,device_id,uploader,created_at,archived_at) \
+         SELECT seq,resource_id,id,next_id,payload,device_id,uploader,created_at,?1 \
+         FROM chain.deltas WHERE resource_id=?2",
+        params![now, rid_wire],
     )?;
     tx.execute(
-        "DELETE FROM chain.deltas WHERE scope=?1",
-        params![SCOPE_IDENTITY],
+        "DELETE FROM chain.deltas WHERE resource_id=?1",
+        params![rid_wire],
     )?;
     tx.execute(
-        "INSERT INTO chain.deltas (scope,resource_id,id,next_id,payload,device_id,uploader,created_at) \
-         VALUES (?1,?2,'0',?3,?4,'server','server',?5)",
-        params![SCOPE_IDENTITY, rid_wire, next_id_wire, block_json, now],
+        "INSERT INTO chain.deltas (resource_id,id,next_id,payload,device_id,uploader,created_at) \
+         VALUES (?1,'0',?2,?3,'server','server',?4)",
+        params![rid_wire, next_id_wire, block_json, now],
     )?;
     tx.commit()?;
     drop(db);
@@ -213,20 +213,21 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
 /// 身份链恒 1 增量包，无需 since 分页；返回 `Blocks` 变体，前端按 resource kind 解码。
 pub(crate) fn pull_identity_block(state: &AppState) -> Result<Vec<ServerMsg>> {
     ensure_tables(state)?;
+    let rid_wire = block_id_to_wire(RESOURCE_ID_IDENTITY.as_i64());
     let db = state.db.lock().unwrap();
     let rows: Vec<String> = {
         let mut stmt = db.prepare(
-            "SELECT payload FROM chain.deltas WHERE scope=?1 ORDER BY seq DESC LIMIT 1",
+            "SELECT payload FROM chain.deltas WHERE resource_id=?1 ORDER BY seq DESC LIMIT 1",
         )?;
-        stmt.query_map(params![SCOPE_IDENTITY], |r| r.get::<_, String>(0))?
+        stmt.query_map(params![rid_wire], |r| r.get::<_, String>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?
     };
     drop(db);
-    let blocks = rows
+    let deltas = rows
         .into_iter()
         .filter_map(|json| serde_json::from_str::<SystemDelta>(&json).ok())
         .collect();
-    Ok(vec![ServerMsg::Blocks { blocks, has_more: false }])
+    Ok(vec![ServerMsg::Deltas { deltas, has_more: false }])
 }
 
 /// 列出全部资源类型（响应 ClientMsg::ListResourceTypes）。
@@ -248,146 +249,79 @@ pub(crate) fn list_resource_types(state: &AppState) -> Result<Vec<ServerMsg>> {
     Ok(vec![ServerMsg::ResourceTypes { items }])
 }
 
-/// 某 scope 的展示名（也是资源行的 name）。
-fn scope_name(scope: &str) -> &'static str {
-    match scope {
-        SCOPE_HR => "人事资源",
-        SCOPE_IT => "IT资源",
-        SCOPE_INFO => "信息中心资源",
-        _ => "身份库资源",
+/// 锚点资源的展示名（也是 resources 行的 name）。
+fn resource_name(resource_id: i64) -> &'static str {
+    match resource_id {
+        RES_HR => "人事资源",
+        RES_IT => "IT资源",
+        RES_INFO => "信息中心资源",
+        RES_SCHEDULE => "资源调度中心",
+        _ => "资源",
     }
 }
 
-/// 取（或登记）某 scope 的资源本体 id。
-///
-/// 三类资源（人事 / IT / 身份库）各自是 `main.resources` 的一行，`kind_id` 指向
-/// `resource_types` 的 `res_hr` / `res_it` / `res_identity`，`ref_id=0`。
-/// 首次登记时的 owner 取旧 `block_readers` 的 own 行（老库可能已移交），
-/// 没有则 0 号（PANGU，万物起源）。
-pub(crate) fn scope_resource_id(state: &AppState, scope: &str) -> Result<i64> {
-    ensure_tables(state)?;
-    let name = scope_name(scope);
-    let code = format!("res_{scope}");
-    // 先联表判存在：命中即返回。资源已在库时连类型行都不必再查，
-    // 读路径（is_reader → 这里）就不会每次都白跑一遍 type_id。
-    {
-        let db = state.db.lock().unwrap();
-        let hit: Option<i64> = db
-            .query_row(
-                "SELECT r.id FROM main.resources r \
-                 JOIN main.resource_types t ON t.id=r.kind_id \
-                 WHERE t.code=?1 AND r.ref_id=0 LIMIT 1",
-                params![code],
-                |r| r.get(0),
-            )
-            .ok();
-        if let Some(id) = hit {
-            return Ok(id);
-        }
+/// 锚点资源对应的 resource_types.code（开天播种用）。
+fn resource_code(resource_id: i64) -> Option<&'static str> {
+    match resource_id {
+        RES_HR => Some("res_hr"),
+        RES_IT => Some("res_it"),
+        RES_INFO => Some("res_info"),
+        RES_SCHEDULE => Some("res_identity"),
+        _ => None,
     }
-    let kind = crate::flow_engine::type_id(
-        state,
-        &code,
-        name,
-        crate::flow_engine::STORAGE_INCREMENTAL,
-    )?;
-    // 三类资源**开天时都归盘古代持**（用户 2026-12-07 定调）：身份库不是一上来    // 就归服务器，而是开天初期由盘古持有，开天后经盘古移交交给「保存它的那台
-    // 服务器」（`Server:id`，可能多台、但身份库只一处，该处就是网页端服务端）。
-    // 所以这里统一读已有 own 行——老库已移交就取移交后的 owner，缺省 0 号。
-    let owner: i64 = {
+}
+
+/// 确保锚点资源行存在（兼容老库：开天已播种则命中即返回，缺失则补种 owner=0）。
+///
+/// 去 scope 后 `resources.id` 即锚点 i64，不再发号建行。新库由盘古建库时播种，
+/// 这里只做兜底幂等补种，避免服务端打开老库时查不到锚点行。
+fn ensure_anchor_resource(state: &AppState, resource_id: i64) -> Result<()> {
+    ensure_tables(state)?;
+    let exists: i64 = {
         let db = state.db.lock().unwrap();
-        db.query_row(
-            "SELECT principal_id FROM main.block_readers WHERE scope=?1 AND role=?2",
-            params![scope, ROLE_OWN],
-            |r| r.get(0),
-        )
-        .unwrap_or(PANGU_ID)
+        db.query_row("SELECT COUNT(*) FROM main.resources WHERE id=?1", params![resource_id], |r| r.get(0))?
     };
-    let fresh = {
-        let mut generator = state.ids.lock().unwrap();
-        generator.next_id(IdKind::Resource).as_i64()
-    };
-    crate::flow_engine::ensure_resource(state, fresh, kind, 0, 0, owner, name)?;
-    let db = state.db.lock().unwrap();
-    // own 行与资源归属保持一致：开天归 0 号，交服务器后归 Server:id。
-    db.execute(
-        "INSERT OR REPLACE INTO main.block_readers (scope,resource_id,principal_id,role) \
-         VALUES (?1,0,?2,?3)",
-        params![scope, owner, ROLE_OWN],
-    )?;
-    db.query_row(
-        "SELECT id FROM main.resources WHERE kind_id=?1 AND ref_id=0 LIMIT 1",
-        params![kind],
-        |r| r.get(0),
-    )
-    .map_err(|e| anyhow!("资源登记失败（scope={scope}）：{e}"))
+    if exists > 0 {
+        return Ok(());
+    }
+    let code = resource_code(resource_id)
+        .ok_or_else(|| anyhow!("未知的锚点 resource_id={resource_id}"))?;
+    let kind = crate::flow_engine::type_id(state, code, resource_name(resource_id), 1)?;
+    crate::flow_engine::ensure_resource(state, resource_id, kind, 0, 0, PANGU_ID, resource_name(resource_id))
 }
 
 /// 资源路由：`(资源 id, 拥有者, 显式绑定的修改终端)`。
 ///
-/// `terminal_id = 0` 表示该资源尚未显式绑机，判权侧按「owner 名下第一个真实终端」
-/// 推导（用户 2026-12-06：「拥有的第一个终端就是资源修改终端」）。移交完成后
-/// `terminal_id` 会被写成具体终端，此后判定就锁在那台机器上，不再随设备增减漂移。
+/// `resource_id` 为锚点 i64（= resources.id）。`terminal_id = 0` 表示尚未显式绑机，
+/// 判权侧按「owner 名下第一个真实终端」推导；移交后写成具体终端，判定锁在那台机器。
 pub(crate) fn resource_route(
     state: &AppState,
-    scope: &str,
+    resource_id: i64,
 ) -> Result<(i64, i64, Option<i64>)> {
-    let id = scope_resource_id(state, scope)?;
+    ensure_anchor_resource(state, resource_id)?;
     let db = state.db.lock().unwrap();
     let (owner, term): (i64, i64) = db.query_row(
         "SELECT owner_id, terminal_id FROM main.resources WHERE id=?1",
-        params![id],
+        params![resource_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    Ok((id, owner, if term == 0 { None } else { Some(term) }))
+    Ok((resource_id, owner, if term == 0 { None } else { Some(term) }))
 }
 
-/// 某 scope 的拥有人（`main.resources.owner_id`，唯一真源）。
-pub(crate) fn resource_owner(state: &AppState, scope: &str) -> Result<Option<i64>> {
-    Ok(Some(resource_route(state, scope)?.1))
+/// 某锚点资源的拥有人（`main.resources.owner_id`，唯一真源）。
+pub(crate) fn resource_owner(state: &AppState, resource_id: i64) -> Result<Option<i64>> {
+    Ok(Some(resource_route(state, resource_id)?.1))
 }
 
-/// 播种三类资源本体（启动时调一次，保证判权与读者名单开箱可用）。
+/// 确保四类锚点资源可用（启动时调一次，兼容老库补种）。
 ///
-/// 进程内幂等：`scope_resource_id` 只建不覆盖，成功一次后本进程不再进库。
-/// 读路径（`is_reader`）每次读增量包都会经过这里，不加标记就是纯白工；
-/// 标记**不缓存 owner**，移交后的归属仍每次从 `resources.owner_id` 现读。
+/// 进程内幂等：开天已播种则本进程不再进库；标记不缓存 owner，移交后归属仍现读。
 pub(crate) fn ensure_scope_resources(state: &AppState) -> Result<()> {
     if *state.scope_ready.lock().unwrap() {
         return Ok(());
     }
-    for scope in [SCOPE_HR, SCOPE_IT, SCOPE_IDENTITY, SCOPE_INFO] {
-        scope_resource_id(state, scope)?;
-    }
-    // own 行与 `resources.owner_id` 必须一致且每个 scope 只有一条（多 own 会让
-    // 读清单与判权各认一个主人）。以资源表为准收敛：身份库开天归盘古、移交后
-    // 归服务器，两种状态都靠这条收敛成立，不做「恒为服务器」的特判。
-    {
-        let db = state.db.lock().unwrap();
-        for scope in [SCOPE_HR, SCOPE_IT, SCOPE_IDENTITY, SCOPE_INFO] {
-            let owner: Option<i64> = db
-                .query_row(
-                    "SELECT r.owner_id FROM main.resources r \
-                     JOIN main.resource_types t ON t.id=r.kind_id \
-                     WHERE t.code=?1 AND r.ref_id=0 LIMIT 1",
-                    params![format!("res_{scope}")],
-                    |r| r.get(0),
-                )
-                .ok();
-            let Some(owner) = owner else { continue };
-            // 资源表是唯一真源：哪怕 owner 是 0 号（开天代持），也按它收敛，
-            // 保证每个 scope 只有一条 own 行。
-            db.execute(
-                "INSERT OR REPLACE INTO main.block_readers (scope,resource_id,principal_id,role) \
-                 VALUES (?1,0,?2,?3)",
-                params![scope, owner, ROLE_OWN],
-            )?;
-            db.execute(
-                "DELETE FROM main.block_readers \
-                 WHERE scope=?1 AND role=?2 AND resource_id=0 AND principal_id<>?3",
-                params![scope, ROLE_OWN, owner],
-            )?;
-        }
+    for id in [RES_HR, RES_IT, RES_SCHEDULE, RES_INFO] {
+        ensure_anchor_resource(state, id)?;
     }
     *state.scope_ready.lock().unwrap() = true;
     Ok(())
@@ -406,7 +340,7 @@ pub(crate) fn push_it_block(
     block: &SystemDelta,
 ) -> Result<Vec<ServerMsg>> {
     let uploader =
-        crate::api_sync::check_write_auth(state, session, device_id, SCOPE_IT)?;
+        crate::api_sync::check_write_auth(state, session, device_id, RES_IT)?;
     ensure_tables(state)?;
 
     let is_full = block.id.time_bits() == 0;
@@ -420,22 +354,21 @@ pub(crate) fn push_it_block(
         if is_full {
             tx.execute(
                 "INSERT INTO chain.deltas_history \
-                 (seq,scope,resource_id,id,next_id,payload,device_id,uploader,created_at,archived_at) \
-                 SELECT seq,scope,resource_id,id,next_id,payload,device_id,uploader,created_at,?1 \
-                 FROM chain.deltas WHERE scope=?2",
-                params![now, SCOPE_IT],
+                 (seq,resource_id,id,next_id,payload,device_id,uploader,created_at,archived_at) \
+                 SELECT seq,resource_id,id,next_id,payload,device_id,uploader,created_at,?1 \
+                 FROM chain.deltas WHERE resource_id=?2",
+                params![now, rid_wire],
             )?;
             tx.execute(
-                "DELETE FROM chain.deltas WHERE scope=?1",
-                params![SCOPE_IT],
+                "DELETE FROM chain.deltas WHERE resource_id=?1",
+                params![rid_wire],
             )?;
         }
         tx.execute(
             "INSERT INTO chain.deltas \
-             (scope,resource_id,id,next_id,payload,device_id,uploader,created_at) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+             (resource_id,id,next_id,payload,device_id,uploader,created_at) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![
-                SCOPE_IT,
                 rid_wire,
                 block_id_to_wire(block.id.time_bits()),
                 block_id_to_wire(block.next_id.time_bits()),
@@ -475,11 +408,11 @@ pub(crate) fn pull_it_blocks(
 ) -> Result<Vec<ServerMsg>> {
     session.current_uid()?;
     // 设备这一维（服务器判）：设备已确认且其拥有人可读；人的范围由客户端执行。
-    if !crate::api_device::can_read_scope(state, session, SCOPE_IT)? {
+    if !crate::api_device::can_read_resource(state, session, RES_IT)? {
         return Err(anyhow!("无权读取 IT 资源增量包"));
     }
     let me = to_raw(&session.current_uid()?)?;
-    pull_scope_blocks(state, SCOPE_IT, me, since, limit)
+    pull_scope_blocks(state, RES_IT, me, since, limit)
 }
 
 /// 身份增量包拉取入口：全体可读，仅需登录；链空时首次生成一份（避免空副本）。
@@ -489,15 +422,15 @@ pub(crate) fn pull_identity_block_for(
 ) -> Result<Vec<ServerMsg>> {
     session.current_uid()?;
     // 设备这一维（服务器判）：身份副本全员可读，但设备必须确认且其拥有人可读。
-    if !crate::api_device::can_read_scope(state, session, SCOPE_IDENTITY)? {
+    if !crate::api_device::can_read_resource(state, session, RES_SCHEDULE)? {
         return Err(anyhow!("无权读取身份副本增量包"));
     }
     ensure_tables(state)?;
     let n: i64 = {
         let db = state.db.lock().unwrap();
         db.query_row(
-            "SELECT COUNT(*) FROM chain.deltas WHERE scope=?1",
-            params![SCOPE_IDENTITY],
+            "SELECT COUNT(*) FROM chain.deltas WHERE resource_id=?1",
+            params![block_id_to_wire(RESOURCE_ID_IDENTITY.as_i64())],
             |r| r.get(0),
         )?
     };
@@ -656,23 +589,11 @@ mod tests {
             }
             c.execute_batch(&a11::schema::chain_schema()).unwrap();
 
-            // seed readers：三类 own 挂 0 号，幂等
-            for scope in [SCOPE_HR, SCOPE_IT, SCOPE_IDENTITY] {
-                c.execute(
-                    "INSERT OR IGNORE INTO main.block_readers \
-                     (scope, resource_id, principal_id, role) VALUES (?1, 0, ?2, ?3)",
-                    params![scope, PANGU_ID, ROLE_OWN],
-                )
-                .unwrap();
-            }
+            // 去 scope：读者表初始空（own 由 resources.owner_id 表达，不写读者表）。
             let n: i64 = c
-                .query_row(
-                    "SELECT COUNT(*) FROM main.block_readers WHERE role=?1",
-                    params![ROLE_OWN],
-                    |r| r.get(0),
-                )
+                .query_row("SELECT COUNT(*) FROM main.block_readers", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(n, 3, "三类资源 own 初始挂 0 号");
+            assert_eq!(n, 0, "读者表初始无 own 行");
 
             let x: i64 = c
                 .query_row(

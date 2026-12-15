@@ -792,7 +792,7 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
     let main_tables = table_names("main")?;
     let msg_tables = table_names("msg")?;
     // IT 资产关系副本（it_terminals / it_assets / monitors）已全部废除：服务器 IT
-    // 资源副本就是 chain.deltas 增量链（scope=it）。中心 main 只保留两张认定锚点表（macs / disks），
+    // 资源副本就是 chain.deltas 增量链（resource_id=IT 锚点）。中心 main 只保留两张认定锚点表（macs / disks），
     // 它们是设备重装/克隆识别的实时数据源，不是资产副本。
     let it_ledger_tables: Vec<String> = ["terminal_macs", "terminal_disks"]
         .iter()

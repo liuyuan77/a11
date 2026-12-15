@@ -127,7 +127,7 @@ pub enum ClientMsg {
     /// 拉取聊天增量包：**一个群一份会话资源**，故游标按资源分开记。
     /// `cursors` 的 key = 会话资源 id（wire 串），value = 该资源的下一个增量包起点；
     /// 空 map = 拉取当前用户所有可见会话资源从头开始。
-    PullBlocks {
+    PullDeltas {
         #[serde(default)]
         cursors: std::collections::HashMap<String, String>,
         limit: usize,
@@ -147,35 +147,35 @@ pub enum ClientMsg {
     /// `start=0` 是全量包（服务端清当前链转历史、以此为新起点）；
     /// 日常增量只传变化行，服务端以链表逐包保存、不合并（§0A）。
     /// `device_id` 为写权凭据（写权绑唯一设备 id），服务端校验其为拥有者设备。
-    PushHrBlock {
+    PushHrDelta {
         device_id: String,
-        block: SystemDelta,
+        delta: SystemDelta,
     },
     /// 拉取人事增量链（读者逐项拉取 + 客户端拼接）。`since` 为空从链头开始。
-    PullHrBlocks {
+    PullHrDeltas {
         since: String,
         limit: usize,
     },
     /// IT 资源增量上传（IT管理员设备）：上传一个压缩后的增量包；`start=0` 为全量包。
     /// `device_id` 为写权凭据，与人事共用同一写权校验函数（拥有人设备）。
-    PushItBlock {
+    PushItDelta {
         device_id: String,
-        block: SystemDelta,
+        delta: SystemDelta,
     },
     /// 拉取 IT 资源增量链（读者逐项拉取）。`since` 为空从链头开始。
-    PullItBlocks {
+    PullItDeltas {
         since: String,
         limit: usize,
     },
     /// 拉取身份库全量副本增量包（服务器投影产物，全体可读）。
-    PullIdentityBlock {},
+    PullIdentityDelta {},
     /// ===== 流程（Git 式 PR）：1 号资产工具匿名账号发"终端确认流程" =====
     /// asset / nvwa 共用本接口，只是 GUI 不同。1 号不是资源 owner——只发流程，
     /// 服务器只缓存转发、不解读不合并；IT 拥有者拉取后在其设备做三方合并。
     /// `device_id` 为设备线凭据（hello 登记）；`block` 为采集变更增量包（原文）。
     SubmitFlow {
         device_id: String,
-        block: SystemDelta,
+        delta: SystemDelta,
     },
     /// IT 拥有者拉取发给自己的待确认流程（只缓存、不做合并）。
     PullFlows { since: String, limit: usize },
@@ -186,7 +186,7 @@ pub enum ClientMsg {
     ResolveFlow {
         flow_id: String,
         device_id: String,
-        block: SystemDelta,
+        delta: SystemDelta,
         #[serde(default)]
         owner: String,
     },
@@ -248,7 +248,7 @@ pub enum ClientMsg {
     SealMigration {
         migration_id: String,
         device_id: String,
-        block: SystemDelta,
+        delta: SystemDelta,
     },
     /// 第五步「确认」：新终端报告已收到的链尾（必须达到快照终点才算收全），
     /// 收全之后才允许提交、才开通上传能力。
@@ -294,15 +294,15 @@ pub enum ClientMsg {
     /// `holder` = 目标人——目标设备一直不出现，流程就一直挂着；出现后才下发。
     /// 仅 `0 号 + 无设备会话`（盘古通道）可调用，不参与设备写权校验。
     DispatchContent {
-        /// 资源大类：hr / it（与增量包链 scope 同口径）
-        scope: String,
+        /// 目标资源锚点 i64（hr / it 对应锚点，去 scope 后统一按 resource_id 路由）
+        resource_id: i64,
         /// 目标人工号（线上十进制串；必须是真实用户，不能是 0/1）
         target: String,
         /// 人话摘要（流程标题 / 客户端提示用）
         #[serde(default)]
         summary: String,
         /// 增量包（内容本体，客户端拿到后落本地）
-        block: SystemDelta,
+        delta: SystemDelta,
     },
     /// 目标设备上线后查自己的待接收分发（holder=我）。
     ListDispatches {},
@@ -373,9 +373,9 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device: Option<DeviceInfo>,
         /// **登录人自己的可读 scope 清单**。权限分工（2026-12-07）：只管**展示 / 编辑入口**
-        /// 这一段；「装载」那一段按 `device.scopes`（副本只 1 份、以设备为蓝本）。
+        /// 这一段；「装载」那一段按 `device.resource_ids`（副本只 1 份、以设备为蓝本）。
         #[serde(default)]
-        read_scopes: Vec<String>,
+        read_resources: Vec<i64>,
     },
     Ok {
         message: String,
@@ -402,13 +402,13 @@ pub enum ServerMsg {
         has_more: bool,
     },
     /// 变更增量包批次（按区间单调递增）
-    Blocks {
-        blocks: Vec<SystemDelta>,
+    Deltas {
+        deltas: Vec<SystemDelta>,
         has_more: bool,
     },
     /// 人事增量链批次（读者逐项拉取）
-    HrBlocks {
-        blocks: Vec<SystemDelta>,
+    HrDeltas {
+        deltas: Vec<SystemDelta>,
         has_more: bool,
         /// 本次最后一个增量包的链序号（客户端落库后用它当游标）。
         /// 定向分发会跳过别人的增量包，序号不连续——必须由服务端回传，不能自己数。
@@ -416,7 +416,7 @@ pub enum ServerMsg {
         cursor: String,
     },
     /// 人事增量包上传回执：服务端已追加到链、未合并。
-    HrBlockPushed {
+    HrDeltaPushed {
         start: String,
         next_id: String,
         count: usize,
@@ -559,7 +559,7 @@ pub struct DispatchView {
     /// 流程 id（十进制串）
     pub flow_id: String,
     /// 资源大类：hr / it
-    pub scope: String,
+    pub resource_id: i64,
     /// 人话摘要
     pub summary: String,
     /// 发起人（恒为 0 号盘古）
@@ -586,9 +586,9 @@ pub struct DeviceInfo {
     pub read_only: bool,
     /// **设备可读的 scope 清单**（设备拥有人可读哪些资源）——本机副本的**装载蓝本**。
     /// 权限分工（2026-12-07）：副本只 1 份、不以人为中心，装载按这份清单，
-    /// 登录人自己的 `Ready.read_scopes` 只管展示；两段各管一段，不合成交集。
+    /// 登录人自己的 `Ready.read_resources` 只管展示；两段各管一段，不合成交集。
     #[serde(default)]
-    pub scopes: Vec<String>,
+    pub resource_ids: Vec<i64>,
 }
 
 /// 流程视图：一条待确认的终端采集变更（服务器缓存，原文下发）。
@@ -601,7 +601,7 @@ pub struct FlowView {
     /// 设备 machine_guid（设备线凭据）
     pub device_id: String,
     /// 采集变更增量包（SystemDelta 原文，客户端自己做三方合并）
-    pub block: SystemDelta,
+    pub delta: SystemDelta,
     /// 基线游标：发起时的 it 链终点（拥有者据此取 ours）
     pub base: String,
     /// 创建时间（十进制串）

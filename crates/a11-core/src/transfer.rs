@@ -13,8 +13,8 @@
 //!
 //! # 动作与审计
 //!
-//! - 动作本体：`UPDATE main.block_readers SET principal_id=新拥有人
-//!   WHERE scope=? AND role=own AND principal_id=0`（只改初始行，幂等防重）；
+//! - 动作本体：`UPDATE main.resources SET owner_id=新拥有人
+//!   WHERE id=?（锚点 i64）`（只改锚点行，幂等防重）；
 //! - 审计：`main.app_log` 写一条 `LogAudit`（source='transfer'），
 //!   记录三类资源从 0 号到谁的移交结果——谁移交、何时可从 id 低 48 位还原。
 //!
@@ -28,15 +28,12 @@
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection};
 
-use crate::model::{SystemTimeId, IdKind};
+use crate::model::{
+    IdKind, SystemTimeId, RESOURCE_ID_HR, RESOURCE_ID_IT, RESOURCE_ID_SCHEDULE,
+};
 
-/// 资源大类（与资源库 `block_readers.scope` 同口径）。
-pub const SCOPE_HR: &str = "hr";
-pub const SCOPE_IT: &str = "it";
-pub const SCOPE_IDENTITY: &str = "identity";
-
-/// 读者角色：own（拥有 / 写 / 合并）。
-pub const ROLE_OWN: i64 = 1;
+/// 读者角色：read（投递名单，只读）。own 由 `resources.owner_id` 表达，不再写读者表。
+pub const ROLE_READ: i64 = 2;
 
 /// 一次移交的结果（三类资源的最终拥有人）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,38 +46,21 @@ pub struct TransferReport {
     pub it_owner: i64,
 }
 
-/// 幂等建读者表 + 初始化三类 own=0（盘古建表权；服务端 `api_resource` 有同构实现）。
+/// 幂等建读者表（盘古建表权；服务端 `api_resource` 有同构实现）。
 ///
-/// 仅当某 scope **从未有过 own 行**时才播种 0 号——已移交后（own 已改到真实
-/// 拥有人）不得重置回 0 号，否则移交会被静默作废（`INSERT OR IGNORE` 在
-/// 主键含 principal_id 时挡不住"own=0 复活"，必须先查后插）。
+/// 去 scope 后 `block_readers` 只表达**投递名单**（read 行），主键
+/// `(resource_id, principal_id)`；resource_id 为包级锚点完整 i64。
+/// own 不再写这里——归属唯一真源是 `resources.owner_id`（见 [`transfer_own`]）。
 pub fn ensure_block_readers(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS main.block_readers (\
-             scope TEXT NOT NULL,\
              resource_id INTEGER NOT NULL,\
              principal_id INTEGER NOT NULL,\
              role INTEGER NOT NULL,\
-             PRIMARY KEY (scope, resource_id, principal_id)\
+             PRIMARY KEY (resource_id, principal_id)\
          );",
     )
     .context("创建读者表 main.block_readers 失败")?;
-    for scope in [SCOPE_HR, SCOPE_IT, SCOPE_IDENTITY] {
-        let n: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM main.block_readers \
-             WHERE scope=?1 AND resource_id=0 AND role=?2",
-            params![scope, ROLE_OWN],
-            |r| r.get(0),
-        )?;
-        if n == 0 {
-            conn.execute(
-                "INSERT INTO main.block_readers \
-                 (scope, resource_id, principal_id, role) VALUES (?1, 0, 0, ?2)",
-                params![scope, ROLE_OWN],
-            )
-            .with_context(|| format!("播种 {scope} 初始 own=0 失败"))?;
-        }
-    }
     Ok(())
 }
 
@@ -89,37 +69,32 @@ pub fn next_server_id(ids: &mut SystemTimeId) -> i64 {
     ids.next_id(IdKind::Server).as_i64()
 }
 
-/// 移交一个 scope 的 own：0 号 → `new_owner`。返回受影响行数（恒为 1，成功时）。
+/// 移交一份锚点资源的 own：0 号 → `new_owner`。返回受影响行数（恒为 1，成功时）。
 ///
-/// 无 own=0 行时报错——已移交过（幂等防重）或从未播种（先调
-/// [`ensure_block_readers`]）。`scope` 白名单校验，`new_owner` 非负校验。
-pub fn transfer_own(conn: &Connection, scope: &str, new_owner: i64) -> Result<usize> {
-    match scope {
-        SCOPE_HR | SCOPE_IT | SCOPE_IDENTITY => {}
-        other => bail!("未知的资源大类 scope={other}（应为 hr / it / identity）"),
-    }
+/// 归属唯一真源是 `resources.owner_id`：`resources` 行 id 即锚点完整 i64
+/// （开天时按 id=锚点写入），这里直接改它的 owner_id。
+/// `resource_id` 必须是四个锚点之一，`new_owner` 非负校验。
+pub fn transfer_own(conn: &Connection, resource_id: i64, new_owner: i64) -> Result<usize> {
+    let label = match resource_id {
+        x if x == RESOURCE_ID_SCHEDULE.as_i64() => "资源调度中心",
+        x if x == RESOURCE_ID_HR.as_i64() => "人事资源",
+        x if x == RESOURCE_ID_IT.as_i64() => "IT 资源",
+        other => bail!("未知的锚点 resource_id={other}"),
+    };
     if new_owner < 0 {
         bail!("移交目标拥有人 id 非法：{new_owner}");
     }
+    // 幂等防重：只改仍由 0 号代持的行；已移交（owner≠0）影响 0 行 → 报错。
     let updated = conn
         .execute(
-            "UPDATE main.block_readers SET principal_id=?1 \
-             WHERE scope=?2 AND role=?3 AND principal_id=0",
-            params![new_owner, scope, ROLE_OWN],
+            "UPDATE main.resources SET owner_id=?1, terminal_id=0 \
+             WHERE id=?2 AND owner_id=0",
+            params![new_owner, resource_id],
         )
-        .with_context(|| format!("移交 {scope} own 失败"))?;
+        .with_context(|| format!("移交 {label} own 失败"))?;
     if updated == 0 {
-        bail!("scope={scope} 无 own=0 行：已移交过或未播种");
+        bail!("{label}（id={resource_id}）无 own=0 行：已移交过或锚点未开天");
     }
-    // 资源表是归属的唯一真源：已建处（服务端建过 scope 资源）跟着改，
-    // 未建处影响 0 行——服务端首次 ensure 时会以 own 行为准登记 owner。
-    let code = format!("res_{scope}");
-    conn.execute(
-        "UPDATE main.resources SET owner_id=?1, terminal_id=0 \
-         WHERE ref_id=0 AND kind_id IN (SELECT id FROM main.resource_types WHERE code=?2)",
-        params![new_owner, code],
-    )
-    .with_context(|| format!("同步 {code} 资源归属失败"))?;
     Ok(updated)
 }
 
@@ -153,27 +128,26 @@ pub fn transfer_all(
     require_user(conn, it_owner, "IT")?;
 
     let server_id = next_server_id(ids);
-    transfer_own(conn, SCOPE_IDENTITY, server_id)
-        .with_context(|| format!("身份库移交到 Server:{server_id} 失败"))?;
-    transfer_own(conn, SCOPE_HR, hr_owner)
+    transfer_own(conn, RESOURCE_ID_SCHEDULE.as_i64(), server_id)
+        .with_context(|| format!("资源调度中心移交到 Server:{server_id} 失败"))?;
+    transfer_own(conn, RESOURCE_ID_HR.as_i64(), hr_owner)
         .with_context(|| format!("HR 移交到 {hr_owner} 失败"))?;
-    transfer_own(conn, SCOPE_IT, it_owner)
+    transfer_own(conn, RESOURCE_ID_IT.as_i64(), it_owner)
         .with_context(|| format!("IT 移交到 {it_owner} 失败"))?;
 
     write_transfer_audit(conn, &TransferReport { server_id, hr_owner, it_owner })?;
     Ok(TransferReport { server_id, hr_owner, it_owner })
 }
 
-/// 读回某 scope 的当前 own（0 = 仍是初始代持）。
-pub fn current_owner(conn: &Connection, scope: &str) -> Result<i64> {
+/// 读回某锚点资源的当前 own（`resources.owner_id`，0 = 仍是初始代持）。
+pub fn current_owner(conn: &Connection, resource_id: i64) -> Result<i64> {
     let n: i64 = conn
         .query_row(
-            "SELECT principal_id FROM main.block_readers \
-             WHERE scope=?1 AND role=?2 AND resource_id=0",
-            params![scope, ROLE_OWN],
+            "SELECT owner_id FROM main.resources WHERE id=?1",
+            params![resource_id],
             |r| r.get(0),
         )
-        .with_context(|| format!("读取 {scope} own 失败"))?;
+        .with_context(|| format!("读取锚点 {resource_id} 归属失败"))?;
     Ok(n)
 }
 
@@ -252,9 +226,9 @@ mod tests {
         // Server:id 的 kind 必须是 Server（高 14 位 = 0x0010）。
         assert_eq!(((rep.server_id >> 48) & 0x3FFF) as u16, 0x0010);
         // 三类 own 都不再是 0 号。
-        assert_eq!(current_owner(&conn, SCOPE_IDENTITY).unwrap(), rep.server_id);
-        assert_eq!(current_owner(&conn, SCOPE_HR).unwrap(), 101);
-        assert_eq!(current_owner(&conn, SCOPE_IT).unwrap(), 102);
+        assert_eq!(current_owner(&conn, RESOURCE_ID_SCHEDULE.as_i64()).unwrap(), rep.server_id);
+        assert_eq!(current_owner(&conn, RESOURCE_ID_HR.as_i64()).unwrap(), 101);
+        assert_eq!(current_owner(&conn, RESOURCE_ID_IT.as_i64()).unwrap(), 102);
         // 审计落 app_log（source='transfer'）。
         let n: i64 = conn
             .query_row(
@@ -273,14 +247,14 @@ mod tests {
         let conn = crate::db::open_db_at(&tmp.path()).unwrap();
         let mut ids = SystemTimeId::new(0);
         transfer_all(&conn, &mut ids, 101, 102).unwrap();
-        // 第二次移交：own=0 行已不在，必须报错而非静默覆盖。
+        // 第二次移交：调度中心 owner 已非 0 号，必须报错而非静默覆盖。
         let err = transfer_all(&conn, &mut ids, 101, 102).unwrap_err();
         assert!(
             format!("{err:#}").contains("无 own=0 行"),
             "应报无 own=0 行：{err:#}"
         );
         // 首次结果未被第二次破坏。
-        assert_eq!(current_owner(&conn, SCOPE_HR).unwrap(), 101);
+        assert_eq!(current_owner(&conn, RESOURCE_ID_HR.as_i64()).unwrap(), 101);
     }
 
     #[test]
@@ -288,17 +262,17 @@ mod tests {
         let tmp = TempDb::new("guard");
         let conn = crate::db::open_db_at(&tmp.path()).unwrap();
         let mut ids = SystemTimeId::new(0);
-        // 未知 scope。
-        let e = transfer_own(&conn, "msg", 1).unwrap_err();
+        // 未知锚点。
+        let e = transfer_own(&conn, 999999, 1).unwrap_err();
         assert!(e.to_string().contains("未知"), "{e:#}");
         // 拥有人账号不存在（HR 目标 users.id=999 未建）。
         let e2 = transfer_all(&conn, &mut ids, 999, 102).unwrap_err();
         assert!(e2.to_string().contains("不存在"), "{e2:#}");
         // 拥有人 id 非法。
-        let e3 = transfer_own(&conn, SCOPE_IT, -1).unwrap_err();
+        let e3 = transfer_own(&conn, RESOURCE_ID_IT.as_i64(), -1).unwrap_err();
         assert!(e3.to_string().contains("非法"), "{e3:#}");
-        // 失败路径未污染：identity 未被移交（require_user 在生成 Server:id 前中止）。
-        assert_eq!(current_owner(&conn, SCOPE_IDENTITY).unwrap(), 0);
+        // 失败路径未污染：调度中心仍由 0 号代持（require_user 在生成 Server:id 前中止）。
+        assert_eq!(current_owner(&conn, RESOURCE_ID_SCHEDULE.as_i64()).unwrap(), 0);
     }
 
     #[test]
@@ -306,10 +280,23 @@ mod tests {
         let tmp = TempDb::new("seed");
         let conn = crate::db::open_db_at(&tmp.path()).unwrap();
         ensure_block_readers(&conn).unwrap();
-        ensure_block_readers(&conn).unwrap(); // 二次播种不重复、不覆盖
+        ensure_block_readers(&conn).unwrap(); // 二次建表幂等
+        // 去 scope 后读者表只存 read 投递行，own 由 resources.owner_id 表达，故初始为空。
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM main.block_readers", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(n, 3, "恰好三类资源各一行 own=0，实际 {n}");
+        assert_eq!(n, 0, "读者表初始无 own 行，实际 {n}");
+        // 四个锚点资源行由开天播种，owner 全为 0（盘古代持）。
+        for id in [
+            crate::model::RESOURCE_ID_INFO.as_i64(),
+            RESOURCE_ID_SCHEDULE.as_i64(),
+            RESOURCE_ID_HR.as_i64(),
+            RESOURCE_ID_IT.as_i64(),
+        ] {
+            let owner: i64 = conn
+                .query_row("SELECT owner_id FROM main.resources WHERE id=?1", params![id], |r| r.get(0))
+                .unwrap();
+            assert_eq!(owner, 0, "锚点 {id} 初始 owner 应为 0");
+        }
     }
 }

@@ -57,8 +57,6 @@ pub(crate) const STORAGE_FULL: i64 = 2;
 /// 内置流程 / 资源类型编码。新增类型只加一条 `resource_types` 记录，
 /// **不占 IdKind**——kind 只有 14 位，业务差异用类型记录表达。
 pub(crate) const TYPE_CHAT_CONV: &str = "chat_conv";
-/// 会话资源投递名单的 scope（一份群资源一条链，与 hr/it/identity 三库并列）。
-pub(crate) const SCOPE_CHAT: &str = "chat";
 pub(crate) const TYPE_CHAT_MESSAGE: &str = "chat_message";
 pub(crate) const TYPE_CHAT_RECALL: &str = "chat_recall";
 pub(crate) const TYPE_IT_ASSET_CONFIRM: &str = "it_asset_confirm";
@@ -251,16 +249,17 @@ fn sync_conv_readers(state: &AppState, resource_id: i64, group_id: i64) -> Resul
     };
     let server = server_id(state)?;
     let db = state.db.lock().unwrap();
+    // 去 scope：投递名单只按 (resource_id, principal_id) 定位，chat 分区由群资源 id 自带。
     db.execute(
-        "INSERT OR REPLACE INTO main.block_readers (scope,resource_id,principal_id,role) \
-         VALUES (?1,?2,?3,?4)",
-        params![SCOPE_CHAT, resource_id, server, crate::api_resource::ROLE_OWN],
+        "INSERT OR REPLACE INTO main.block_readers (resource_id,principal_id,role) \
+         VALUES (?1,?2,?3)",
+        params![resource_id, server, crate::api_resource::ROLE_OWN],
     )?;
     for m in members {
         db.execute(
-            "INSERT OR REPLACE INTO main.block_readers (scope,resource_id,principal_id,role) \
-             VALUES (?1,?2,?3,?4)",
-            params![SCOPE_CHAT, resource_id, m, crate::api_resource::ROLE_READ],
+            "INSERT OR REPLACE INTO main.block_readers (resource_id,principal_id,role) \
+             VALUES (?1,?2,?3)",
+            params![resource_id, m, crate::api_resource::ROLE_READ],
         )?;
     }
     Ok(())
@@ -706,11 +705,12 @@ mod tests {
             )
             .unwrap();
         assert_eq!(n, 1, "一群一资源");
+        let server = server_id(&st).unwrap();
         let own: i64 = db
             .query_row(
                 "SELECT COUNT(*) FROM main.block_readers \
-                 WHERE scope=?1 AND resource_id=?2 AND role=?3",
-                params![SCOPE_CHAT, r1, ROLE_OWN],
+                 WHERE resource_id=?1 AND principal_id=?2 AND role=?3",
+                params![r1, server, ROLE_OWN],
                 |r| r.get(0),
             )
             .unwrap();
@@ -719,8 +719,8 @@ mod tests {
             let read: i64 = db
                 .query_row(
                     "SELECT COUNT(*) FROM main.block_readers \
-                     WHERE scope=?1 AND resource_id=?2 AND principal_id=?3 AND role=?4",
-                    params![SCOPE_CHAT, r1, m, ROLE_READ],
+                     WHERE resource_id=?1 AND principal_id=?2 AND role=?3",
+                    params![r1, m, ROLE_READ],
                     |r| r.get(0),
                 )
                 .unwrap();

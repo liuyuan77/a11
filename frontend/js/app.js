@@ -7,26 +7,26 @@
 /* 权限分工（用户 2026-12-07 定调，当日澄清）：**以设备用于人的权限为蓝本，副本只有一份**。
  *
  * 两份清单各管一段生命周期，不在客户端合成：
- *   ① **装载**（拉增量包 / 落本地）= 按**设备**：`device.scopes`。本机副本以「这台机器
- *      给谁用」为准，不随登录人变化——副本就 1 份，不以人为中心。
- *   ② **展示 / 编辑入口**= 按**人**：`read_scopes`（人能看的只能比设备更少）。
+ *   ① **装载**（拉增量包 / 落本地）= 按**设备**：`device.resource_ids`（锚点 i64）。
+ *      本机副本以「这台机器给谁用」为准，不随登录人变化——副本就 1 份，不以人为中心。
+ *   ② **展示 / 编辑入口**= 按**人**：`read_resources`（锚点 i64，人能看的只能比设备更少）。
  *
  * 于是交集自然成立（展示 ⊆ 本机副本 ⊆ 设备），客户端不必再算一遍。
  * 常态下拥有者 == 使用者，两份清单重合；只有公用机、代用机才看得出差别。
- * 服务器仍是判决者：入口按设备判（`can_read_scope` / `check_write_auth`），
+ * 服务器仍是判决者：入口按设备判（`can_read_resource` / `check_write_auth`），
  * 判无权限即拒；客户端收到拒绝只记一条日志，不存「被拒」状态。
  * 无设备身份（盘古 / 匿名通道）时服务器不设限，装载也不设限。
  */
-function deviceAllows(scope) {
+function deviceAllows(resourceId) {
   if (!S.device) return true;
-  return (S.device.scopes || []).indexOf(scope) >= 0;
+  return (S.device.resource_ids || []).indexOf(resourceId) >= 0;
 }
 
-/** 展示这一环：登录人自己的可读范围。离线看本地副本，清单不可得时按副本显示。 */
-function scopeAllowed(scope) {
-  const mine = S.readScopes || [];
+/** 展示这一环：登录人自己的可读范围（锚点 i64）。离线看本地副本，清单不可得时按副本显示。 */
+function scopeAllowed(resourceId) {
+  const mine = S.readResources || [];
   if (!mine.length) return !!S.offline;
-  return mine.indexOf(scope) >= 0;
+  return mine.indexOf(resourceId) >= 0;
 }
 
 /** 写这一环的本地粗筛：**你是不是这台机器的登记主人**（`device.role`）。
@@ -47,7 +47,8 @@ function handleEvent(e) {
       S.convs = e.conversations;
       S.device = e.device || null;
       // 可读清单就是比对依据（离线时比的是本地副本）：不记「被拒」，不另做缓存。
-      S.readScopes = e.read_scopes || [];
+      // 去 scope 后是锚点 i64 数组（resource_id），不再是可读大类字符串。
+      S.readResources = e.read_resources || [];
       hideBoot();
       $('auth').style.display = 'none';
       enterWorkbench();
@@ -127,8 +128,8 @@ function handleEvent(e) {
       if (S.active === key) renderMsgs();
       break;
     }
-    case 'blocks': {
-      for (const b of e.blocks) {
+    case 'deltas': {
+      for (const b of e.deltas) {
         // payload 是消息 JSON 数组文本：发方直塞 Vec<Message>，收方直接解
         let msgs = [];
         try { msgs = JSON.parse(b.payload) || []; } catch (_) { continue; }
@@ -177,7 +178,7 @@ function enterWorkbench() {
   }
   toast('登录成功，欢迎 ' + displayName(S.me), 'ok');
   // 通过领域变更汇总增量通道补齐可见消息（与离线推送按 id 去重）
-  invoke('pull_blocks', { cursors: S.blockCursors, limit: 200 }).catch(() => {});
+  invoke('pull_deltas', { cursors: S.blockCursors, limit: 200 }).catch(() => {});
 }
 
 let netLost = false;

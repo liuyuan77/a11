@@ -23,7 +23,7 @@ function firstAssetRow(block) {
 
 /** 采集增量包的资产摘要（人看的几列） */
 function flowSummary(flow) {
-  const f = firstAssetRow(flow.block);
+  const f = firstAssetRow(flow.delta);
   if (!Object.keys(f).length) return '(无采集字段)';
   const kind = f.terminal_kind ? '（' + (f.terminal_kind === 8 || f.terminal_kind === 9 ? '笔记本' : '台式机') + '）' : '';
   const parts = [
@@ -150,7 +150,7 @@ function showFlowPanel(flows) {
         await invoke('resolve_flow', {
           flowId: flow.id,
           deviceId: dev,
-          block: flow.block,
+          delta: flow.delta,
           owner: sel.value,
         });
         row.remove();

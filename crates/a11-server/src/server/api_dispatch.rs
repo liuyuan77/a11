@@ -27,7 +27,6 @@ use serde_json::json;
 
 use a11::model::{
     block_id_to_wire, DispatchView, RawChange, ServerMsg, SystemDelta, RESOURCE_ID_HR,
-    RESOURCE_ID_IT,
 };
 use a11::util::{to_raw, to_wire};
 
@@ -73,41 +72,39 @@ fn require_target(state: &AppState, target: i64) -> Result<()> {
 pub(crate) fn dispatch_content(
     state: &AppState,
     session: &Arc<Session>,
-    scope: &str,
+    resource_id: i64,
     target: &str,
     summary: &str,
-    block: &SystemDelta,
+    delta: &SystemDelta,
 ) -> Result<Vec<ServerMsg>> {
     let me = require_pangu_channel(state, session)?;
     let target_raw = to_raw(target)?;
     require_target(state, target_raw)?;
-    if !matches!(scope, "hr" | "it") {
-        return Err(anyhow!("分发 scope 只能是 hr / it，收到 {scope}"));
+    // 分发只支持人事 / IT 两个锚点（去 scope 后直接按 resource_id 判定）。
+    if resource_id != crate::api_resource::RES_HR && resource_id != crate::api_resource::RES_IT {
+        return Err(anyhow!("分发 resource_id 只能是 hr / it 锚点，收到 {resource_id}"));
     }
-    let changes: Vec<RawChange> = block.into_value()?;
+    let changes: Vec<RawChange> = delta.into_value()?;
     if changes.is_empty() {
         return Err(anyhow!("内容增量包为空：没有可下发的变化"));
     }
-    // 服务器按增量包上 resource_id 路由分发：必须与目标 scope 的固定资源 ID 一致。
-    // 这是「资源 id 是服务器分发的依据」——不符即拒，防「张三的货给了李四」。
-    let expected = if scope == "hr" { RESOURCE_ID_HR } else { RESOURCE_ID_IT };
-    let got_raw = block.resource_id.as_i64();
-    if got_raw != expected.as_i64() {
+    // 服务器按包上 resource_id 路由分发：必须与目标锚点一致，防「张三的货给了李四」。
+    let got_raw = delta.resource_id.as_i64();
+    if got_raw != resource_id {
         return Err(anyhow!(
-            "增量包 resource_id({got_raw}) 与分发 scope({scope}) 不符，期望 {}",
-            expected.as_i64()
+            "增量包 resource_id({got_raw}) 与目标锚点({resource_id}) 不符"
         ));
     }
 
-    // 四链已合并为单表 deltas，scope 列逻辑分区；建表入口统一。
-    crate::api_sync::ensure_chain_for(state, scope)?;
-    let is_full = block.id.time_bits() == 0;
+    // 单表 deltas 按 resource_id 分区；建表入口统一。
+    crate::api_sync::ensure_chain_for(state, resource_id)?;
+    let is_full = delta.id.time_bits() == 0;
     let count = changes.len();
     // Delta 自定义 serde 直接产出 Web 增量包 JSON，不再中转。
-    let payload = serde_json::to_string(block)?;
+    let payload = serde_json::to_string(delta)?;
     let now = a11::util::datetime_i64();
     let uploader = to_wire(me);
-    let rid_wire = block_id_to_wire(block.resource_id.as_i64());
+    let rid_wire = block_id_to_wire(delta.resource_id.as_i64());
 
     let seq: i64 = {
         let mut db = state.db.lock().unwrap();
@@ -115,22 +112,21 @@ pub(crate) fn dispatch_content(
         if is_full {
             tx.execute(
                 "INSERT INTO chain.deltas_history \
-                 (seq,scope,resource_id,id,next_id,payload,device_id,uploader,created_at,target_user,archived_at) \
-                 SELECT seq,scope,resource_id,id,next_id,payload,device_id,uploader,created_at,target_user,?1 \
-                 FROM chain.deltas WHERE scope=?2",
-                params![now, scope],
+                 (seq,resource_id,id,next_id,payload,device_id,uploader,created_at,target_user,archived_at) \
+                 SELECT seq,resource_id,id,next_id,payload,device_id,uploader,created_at,target_user,?1 \
+                 FROM chain.deltas WHERE resource_id=?2",
+                params![now, rid_wire],
             )?;
-            tx.execute("DELETE FROM chain.deltas WHERE scope=?1", params![scope])?;
+            tx.execute("DELETE FROM chain.deltas WHERE resource_id=?1", params![rid_wire])?;
         }
         tx.execute(
             "INSERT INTO chain.deltas \
-             (scope,resource_id,id,next_id,payload,device_id,uploader,created_at,target_user) \
-             VALUES (?1,?2,?3,?4,?5,'',?6,?7,?8)",
+             (resource_id,id,next_id,payload,device_id,uploader,created_at,target_user) \
+             VALUES (?1,?2,?3,?4,'',?5,?6,?7)",
             params![
-                scope,
                 rid_wire,
-                block_id_to_wire(block.id.time_bits()),
-                block_id_to_wire(block.next_id.time_bits()),
+                block_id_to_wire(delta.id.time_bits()),
+                block_id_to_wire(delta.next_id.time_bits()),
                 payload, uploader, now, target_raw
             ],
         )?;
@@ -140,7 +136,7 @@ pub(crate) fn dispatch_content(
     };
 
     let summary = if summary.trim().is_empty() {
-        format!("{scope} 内容 {count} 项")
+        format!("资源 {resource_id} 内容 {count} 项")
     } else {
         summary.trim().to_string()
     };
@@ -154,7 +150,7 @@ pub(crate) fn dispatch_content(
             resource_id: 0,
             correlation_id: 0,
             payload: json!({
-                "scope": scope,
+                "resource_id": resource_id,
                 "seq": seq.to_string(),
                 "summary": summary,
                 "count": count,
@@ -169,10 +165,10 @@ pub(crate) fn dispatch_content(
         "content_dispatch",
         &uploader,
         &format!(
-            "scope={scope} target={} block={}..{} count={} seq={seq} flow={}",
+            "resource_id={resource_id} target={} delta={}..{} count={} seq={seq} flow={}",
             to_wire(target_raw),
-            block_id_to_wire(block.id.time_bits()),
-            block_id_to_wire(block.next_id.time_bits()),
+            block_id_to_wire(delta.id.time_bits()),
+            block_id_to_wire(delta.next_id.time_bits()),
             count,
             to_wire(flow_id)
         ),
@@ -181,7 +177,7 @@ pub(crate) fn dispatch_content(
     Ok(vec![ServerMsg::DispatchState {
         items: vec![DispatchView {
             flow_id: to_wire(flow_id),
-            scope: scope.to_string(),
+            resource_id,
             summary,
             sender_id: to_wire(me),
             state: "active".to_string(),
@@ -215,7 +211,7 @@ pub(crate) fn list_dispatches(
                 serde_json::from_str(&payload).unwrap_or_else(|_| json!({}));
             DispatchView {
                 flow_id: to_wire(id),
-                scope: p.get("scope").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                resource_id: p.get("resource_id").and_then(|v| v.as_i64()).unwrap_or(0),
                 summary: p
                     .get("summary")
                     .and_then(|v| v.as_str())
@@ -282,6 +278,7 @@ mod tests {
 
     use a11::model::{ChangeOp, Delta, IdKind, SystemTimeId};
     use a11::util::to_raw;
+    use crate::api_resource::{RES_HR, RES_SCHEDULE};
 
     fn test_state(tag: &str) -> (AppState, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("a11_dispatch_{tag}_{}", std::process::id()));
@@ -344,7 +341,7 @@ mod tests {
         let pangu = session(&st, "0");
         let now = 1_700_000_000_000i64;
 
-        let r = dispatch_content(&st, &pangu, "hr", "100", "张三的人事档案", &sample_block(now))
+        let r = dispatch_content(&st, &pangu, RES_HR, "100", "张三的人事档案", &sample_block(now))
             .unwrap();
         let flow_id = match &r[0] {
             ServerMsg::DispatchState { items } => items[0].flow_id.clone(),
@@ -356,8 +353,8 @@ mod tests {
             let db = st.db.lock().unwrap();
             let (n, target): (i64, i64) = db
                 .query_row(
-                    "SELECT COUNT(*), MAX(target_user) FROM chain.deltas WHERE scope='hr'",
-                    [],
+                    "SELECT COUNT(*), MAX(target_user) FROM chain.deltas WHERE resource_id=?1",
+                    params![block_id_to_wire(RES_HR)],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .unwrap();
@@ -370,11 +367,11 @@ mod tests {
         }
 
         // 目标拉得到；非目标拉不到；发起人自己也拉不到
-        let (t_blocks, _) = pull_blocks(&st, "hr", 100);
+        let (t_blocks, _) = pull_blocks(&st, RES_HR, 100);
         assert_eq!(t_blocks.len(), 1, "目标应拉到 1 增量包");
-        let (other_blocks, _) = pull_blocks(&st, "hr", 200);
+        let (other_blocks, _) = pull_blocks(&st, RES_HR, 200);
         assert_eq!(other_blocks.len(), 0, "非目标不应拉到定向增量包");
-        let (pangu_blocks, _) = pull_blocks(&st, "hr", 0);
+        let (pangu_blocks, _) = pull_blocks(&st, RES_HR, 0);
         assert_eq!(pangu_blocks.len(), 0, "发起人也不应拉到（内容只给目标）");
 
         // 目标回执 → 流程办结，holder 回发起人
@@ -405,11 +402,11 @@ mod tests {
         let now = 1_700_000_000_000i64;
         let b = sample_block(now);
 
-        assert!(dispatch_content(&st, &session(&st, "100"), "hr", "100", "", &b).is_err());
-        assert!(dispatch_content(&st, &session(&st, "0"), "identity", "100", "", &b).is_err());
-        assert!(dispatch_content(&st, &session(&st, "0"), "hr", "0", "", &b).is_err());
-        assert!(dispatch_content(&st, &session(&st, "0"), "hr", "1", "", &b).is_err());
-        assert!(dispatch_content(&st, &session(&st, "0"), "hr", "999", "", &b).is_err());
+        assert!(dispatch_content(&st, &session(&st, "100"), RES_HR, "100", "", &b).is_err());
+        assert!(dispatch_content(&st, &session(&st, "0"), RES_SCHEDULE, "100", "", &b).is_err());
+        assert!(dispatch_content(&st, &session(&st, "0"), RES_HR, "0", "", &b).is_err());
+        assert!(dispatch_content(&st, &session(&st, "0"), RES_HR, "1", "", &b).is_err());
+        assert!(dispatch_content(&st, &session(&st, "0"), RES_HR, "999", "", &b).is_err());
 
         // 0 号带设备 = 在女娲里登录，不是盘古通道
         let s0 = session(&st, "0");
@@ -419,7 +416,7 @@ mod tests {
             owner: 0,
             role: crate::state::DeviceRole::Owner,
         });
-        assert!(dispatch_content(&st, &s0, "hr", "100", "", &b).is_err());
+        assert!(dispatch_content(&st, &s0, RES_HR, "100", "", &b).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -433,13 +430,13 @@ mod tests {
         let now = 1_700_000_000_000i64;
 
         // 先往链上放一个公开增量包（模拟日常链），再定向一个增量包给 100。
-        crate::api_sync::ensure_chain_for(&st, "hr").unwrap();
+        crate::api_sync::ensure_chain_for(&st, RES_HR).unwrap();
         {
             let db = st.db.lock().unwrap();
             let json = serde_json::to_string(&sample_block(now)).unwrap();
             db.execute(
-                "INSERT INTO chain.deltas (scope,resource_id,id,next_id,payload,device_id,uploader,created_at,target_user) \
-                 VALUES ('hr',?1,?2,?3,?4,'','1',0,0)",
+                "INSERT INTO chain.deltas (resource_id,id,next_id,payload,device_id,uploader,created_at,target_user) \
+                 VALUES (?1,?2,?3,?4,'','1',0,0)",
                 params![
                     block_id_to_wire(RESOURCE_ID_HR.as_i64()),
                     now.to_string(),
@@ -449,19 +446,19 @@ mod tests {
             )
             .unwrap();
         }
-        dispatch_content(&st, &pangu, "hr", "100", "定向", &sample_block(now + 10)).unwrap();
+        dispatch_content(&st, &pangu, RES_HR, "100", "定向", &sample_block(now + 10)).unwrap();
 
-        let (b100, _) = pull_blocks(&st, "hr", 100);
-        let (b200, _) = pull_blocks(&st, "hr", 200);
+        let (b100, _) = pull_blocks(&st, RES_HR, 100);
+        let (b200, _) = pull_blocks(&st, RES_HR, 200);
         assert_eq!(b100.len(), 2, "目标：公开 + 定向");
         assert_eq!(b200.len(), 1, "非目标：只有公开增量包");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn pull_blocks(state: &AppState, scope: &str, me: i64) -> (Vec<SystemDelta>, String) {
-        let msgs = crate::api_resource::pull_scope_blocks(state, scope, me, "", 200).unwrap();
+    fn pull_blocks(state: &AppState, resource_id: i64, me: i64) -> (Vec<SystemDelta>, String) {
+        let msgs = crate::api_resource::pull_scope_blocks(state, resource_id, me, "", 200).unwrap();
         match &msgs[0] {
-            ServerMsg::HrBlocks { blocks, cursor, .. } => (blocks.clone(), cursor.clone()),
+            ServerMsg::HrDeltas { deltas, cursor, .. } => (deltas.clone(), cursor.clone()),
             _ => panic!("期望 HrBlocks"),
         }
     }

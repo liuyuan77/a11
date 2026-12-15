@@ -82,7 +82,7 @@ pub(crate) fn handle_msg(
             before,
             limit,
         } => api_chat::list_messages(state, session, &conv_id, &before, limit),
-        ClientMsg::PullBlocks { cursors, limit } => {
+        ClientMsg::PullDeltas { cursors, limit } => {
             api_chat::pull_blocks(state, session, &cursors, limit)
         }
         // 撤回 = 第二轮流程（发起人 → 服务器持棒 → 判定 → 回起点）
@@ -123,8 +123,8 @@ pub(crate) fn handle_msg(
         ClientMsg::SealMigration {
             migration_id,
             device_id,
-            block,
-        } => api_migration::seal_migration(state, session, &migration_id, &device_id, &block),
+            delta,
+        } => api_migration::seal_migration(state, session, &migration_id, &device_id, &delta),
         ClientMsg::ConfirmMigration {
             migration_id,
             device_id,
@@ -145,28 +145,28 @@ pub(crate) fn handle_msg(
         ClientMsg::ListMigrations {} => api_migration::list_migrations(state, session),
 
         // 人事增量链（拥有者上传 / 读者拉取；服务器只暂存、不合并）
-        ClientMsg::PushHrBlock { device_id, block } => {
-            api_sync::push_hr_block(state, session, &device_id, &block)
+        ClientMsg::PushHrDelta { device_id, delta } => {
+            api_sync::push_hr_block(state, session, &device_id, &delta)
         }
-        ClientMsg::PullHrBlocks { since, limit } => {
+        ClientMsg::PullHrDeltas { since, limit } => {
             api_sync::pull_hr_blocks(state, session, &since, limit)
         }
 
         // IT 资源增量包 + 身份库副本增量包（服务器读者投影底座）
-        ClientMsg::PushItBlock { device_id, block } => {
-            api_resource::push_it_block(state, session, &device_id, &block)
+        ClientMsg::PushItDelta { device_id, delta } => {
+            api_resource::push_it_block(state, session, &device_id, &delta)
         }
-        ClientMsg::PullItBlocks { since, limit } => {
+        ClientMsg::PullItDeltas { since, limit } => {
             api_resource::pull_it_blocks(state, session, &since, limit)
         }
-        ClientMsg::PullIdentityBlock {} => api_resource::pull_identity_block_for(state, session),
+        ClientMsg::PullIdentityDelta {} => api_resource::pull_identity_block_for(state, session),
 
         // 资源类型清单（女娲按 resource_types.id 装载插件；只读，无需写闸门）
         ClientMsg::ListResourceTypes {} => api_resource::list_resource_types(state),
 
         // 终端确认流程（1 号发 / IT 拥有者拉 / 拥有者设备合并回写）；服务器只缓存转发
-        ClientMsg::SubmitFlow { device_id, block } => {
-            api_flow::submit_flow(state, session, &device_id, &block)
+        ClientMsg::SubmitFlow { device_id, delta } => {
+            api_flow::submit_flow(state, session, &device_id, &delta)
         }
         ClientMsg::PullFlows { since, limit } => {
             api_flow::pull_flows(state, session, &since, limit)
@@ -174,9 +174,9 @@ pub(crate) fn handle_msg(
         ClientMsg::ResolveFlow {
             flow_id,
             device_id,
-            block,
+            delta,
             owner,
-        } => api_flow::resolve_flow(state, session, &flow_id, &device_id, &block, &owner),
+        } => api_flow::resolve_flow(state, session, &flow_id, &device_id, &delta, &owner),
 
         // 资源绑定（拥有人登录后勾选「哪些资源用这台设备改」）
         ClientMsg::ListUnboundResources {} => {
@@ -198,11 +198,11 @@ pub(crate) fn handle_msg(
 
         // 盘古定向分发（0 号通道）：内容定向给某人，等其设备出现再下传。
         ClientMsg::DispatchContent {
-            scope,
+            resource_id,
             target,
             summary,
-            block,
-        } => api_dispatch::dispatch_content(state, session, &scope, &target, &summary, &block),
+            delta,
+        } => api_dispatch::dispatch_content(state, session, resource_id, &target, &summary, &delta),
         ClientMsg::ListDispatches {} => api_dispatch::list_dispatches(state, session),
         ClientMsg::AckDispatch { flow_id } => {
             api_dispatch::ack_dispatch(state, session, &flow_id)
@@ -247,8 +247,8 @@ fn needs_write(msg: &ClientMsg) -> bool {
             | ClientMsg::CommitMigration { .. }
             | ClientMsg::CancelMigration { .. }
             | ClientMsg::ReviveMigration { .. }
-            | ClientMsg::PushHrBlock { .. }
-            | ClientMsg::PushItBlock { .. }
+            | ClientMsg::PushHrDelta { .. }
+            | ClientMsg::PushItDelta { .. }
             | ClientMsg::SubmitFlow { .. }
             | ClientMsg::ResolveFlow { .. }
             | ClientMsg::BindResource { .. }
@@ -277,9 +277,9 @@ fn resume(state: &AppState, session: &Arc<Session>) -> Result<Vec<ServerMsg>> {
     let conversations = conversations_snapshot(state, &uid)?;
     let departments = departments_snapshot(state)?;
 
-    // 与人登录时同一口径：只下发本人可读范围，客户端照单执行，不取交集。
-    let read_scopes = a11::util::to_raw(&uid)
-        .map(|raw| api_device::readable_scopes(state, raw).unwrap_or_default())
+    // 与人登录时同一口径：只下发本人可读锚点，客户端照单执行，不取交集。
+    let read_resources = a11::util::to_raw(&uid)
+        .map(|raw| api_device::readable_resources(state, raw).unwrap_or_default())
         .unwrap_or_default();
 
     Ok(vec![ServerMsg::Ready {
@@ -291,6 +291,6 @@ fn resume(state: &AppState, session: &Arc<Session>) -> Result<Vec<ServerMsg>> {
             .current_device()
             .as_ref()
             .map(|d| api_device::device_info(state, d)),
-        read_scopes,
+        read_resources,
     }])
 }

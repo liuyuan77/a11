@@ -41,7 +41,7 @@ struct ConfirmPayload {
     device_id: String,
     /// 基线游标（增量包的起点 id），供拥有者设备做三方合并的 merge-base。
     base: String,
-    block: SystemDelta,
+    delta: SystemDelta,
     /// 提交人（登录 uid，raw；0 = 1 号匿名资产工具）
     #[serde(default)]
     submitter: i64,
@@ -72,7 +72,7 @@ fn receiver_of(state: &AppState) -> Result<i64> {
     if let Some(id) = admin {
         return Ok(id);
     }
-    crate::api_resource::resource_owner(state, crate::api_resource::SCOPE_IT)?
+    crate::api_resource::resource_owner(state, crate::api_resource::RES_IT)?
         .ok_or_else(|| anyhow!("身份库没有 IT管理员账号且 IT 资源尚无 owner，无法接收流程"))
 }
 
@@ -226,14 +226,14 @@ pub(crate) fn submit_flow(
     let (tid, in_ledger) = device_state(state, guid)?;
 
     let receiver = receiver_of(state)?;
-    let it_res = crate::api_resource::scope_resource_id(state, crate::api_resource::SCOPE_IT)?;
+    let it_res = crate::api_resource::RES_IT;
     // 1 号是资产工具匿名号：不猜归属，必须由 IT 确认时指定。
     let owner_candidate = if me_raw == a11::db::ASSET_ANON_ID { 0 } else { me_raw };
 
     let payload = serde_json::to_string(&ConfirmPayload {
         device_id: guid.to_string(),
         base: block_id_to_wire(block.id.time_bits()),
-        block: block.clone(),
+        delta: block.clone(),
         submitter: me_raw,
         owner_candidate,
         terminal_id: tid,
@@ -360,7 +360,7 @@ pub(crate) fn pull_flows(
             id: to_wire(id),
             sender_id: to_wire(sender),
             device_id: p.device_id,
-            block: p.block,
+            delta: p.delta,
             base: p.base,
             created_at: created_at.to_string(),
         });
@@ -549,12 +549,12 @@ pub(crate) fn resolve_flow(
         // 归属只在 11 列 terminals 上维护：it_terminals 副本已废除（2026-12-14），
         // 不再有「副本改 owner 被 project_sources 覆盖回 0」的问题。
         // ③ 合并结果按增量包追加进 it 链（与 push_it_block 同存储语义，不解读）。
-        // 四链已合并为单表 deltas，scope='it' 逻辑分区。
+        // 单表 deltas 按 resource_id（IT 锚点 wire 串）分区。
         let rid_wire = block_id_to_wire(block.resource_id.as_i64());
         tx.execute(
             "INSERT INTO chain.deltas \
-             (scope,resource_id,id,next_id,payload,device_id,uploader,created_at) \
-             VALUES ('it',?1,?2,?3,?4,?5,?6,?7)",
+             (resource_id,id,next_id,payload,device_id,uploader,created_at) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![
                 rid_wire,
                 block_id_to_wire(block.id.time_bits()),
@@ -746,7 +746,7 @@ mod tests {
         add_user(&st, 200, "IT管理员");
         add_user(&st, 300, "李四");
         let it_res =
-            crate::api_resource::scope_resource_id(&st, crate::api_resource::SCOPE_IT).unwrap();
+            crate::api_resource::RES_IT;
         {
             let db = st.db.lock().unwrap();
             db.execute(
@@ -900,7 +900,7 @@ mod tests {
         let raw = serde_json::to_string(&ConfirmPayload {
             device_id: "guid-1".to_string(),
             base: "100".to_string(),
-            block: sample_block(),
+            delta: sample_block(),
             submitter: 42,
             owner_candidate: 42,
             terminal_id: 7,
@@ -909,8 +909,8 @@ mod tests {
         let p = ConfirmPayload::parse(&raw).unwrap();
         assert_eq!(p.device_id, "guid-1");
         assert_eq!(p.base, "100");
-        assert_eq!(p.block.id.time_bits(), 100);
-        let changes: Vec<RawChange> = p.block.into_value().unwrap();
+        assert_eq!(p.delta.id.time_bits(), 100);
+        let changes: Vec<RawChange> = p.delta.into_value().unwrap();
         assert_eq!(changes.len(), 1);
         assert_eq!(p.submitter, 42);
         assert_eq!(p.owner_candidate, 42);
@@ -921,7 +921,7 @@ mod tests {
         // 旧版 asset 发的载荷没有新增字段：默认 0，不能因此解析失败。
         let raw = serde_json::json!({
             "device_id": "g", "base": "1",
-            "block": {"resource_id": "1", "id": "1", "next_id": "2", "payload": "[]"}
+            "delta": {"resource_id": "1", "id": "1", "next_id": "2", "payload": "[]"}
         })
         .to_string();
         let p = ConfirmPayload::parse(&raw).unwrap();
@@ -937,7 +937,7 @@ mod tests {
         let payload = ConfirmPayload {
             device_id: "g".to_string(),
             base: "1".to_string(),
-            block: sample_block(),
+            delta: sample_block(),
             submitter: a11::db::ASSET_ANON_ID,
             owner_candidate: 0,
             terminal_id: 1,

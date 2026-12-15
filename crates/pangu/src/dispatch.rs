@@ -292,7 +292,7 @@ pub fn upload_dispatch(
         "scope": scope,
         "target": target.to_string(),
         "summary": summary,
-        "block": block,
+        "delta": block,
     });
     let v: serde_json::Value = client
         .post(&url)

@@ -7,32 +7,36 @@
  *
  * 只在内部页（离线版）执行：外链网页版没有壳，写不了本地库；纯浏览器更不行。
  * 定向增量包与公开增量包混在一条链上，游标必须用服务端回传的 cursor（序号会跳号）。
+ *
+ * 去 scope 后两类内容按广义资源锚点 i64 区分（IdKind::Resource<<48 | time）：
+ * HR = (0x0002<<48)|3，IT = (0x0002<<48)|4。与服务端 chain.deltas.resource_id 同维度。
  */
+const CONTENT_ANCHORS = [
+  { id: 562949953421315, cmd: 'pull_hr_deltas', name: '人事' }, // HR
+  { id: 562949953421316, cmd: 'pull_it_deltas', name: 'IT' },   // IT
+];
 async function syncContent() {
   if (typeof INTERNAL === 'undefined' || !INTERNAL || !window.__TAURI__) return;
   const tauri = window.__TAURI__.core;
 
-  for (const scope of ['hr', 'it']) {
+  for (const src of CONTENT_ANCHORS) {
     // 装载按设备蓝本：本机副本只有一份，以「这台机器给谁用」为准，不随登录人变。
     // 登录人的可读范围只影响展示（scopeAllowed），不影响这里拉什么。
-    if (typeof deviceAllows === 'function' && !deviceAllows(scope)) continue;
+    if (typeof deviceAllows === 'function' && !deviceAllows(src.id)) continue;
     try {
-      const cur = await tauri.invoke('content_cursor', { scope });
-      const resp = await invokeEvents(
-        scope === 'hr' ? 'pull_hr_blocks' : 'pull_it_blocks',
-        { since: cur || '', limit: 200 }
-      );
-      const blocks = (resp && resp.blocks) || [];
-      if (!blocks.length) continue;
+      const cur = await tauri.invoke('content_cursor', { resourceId: src.id });
+      const resp = await invokeEvents(src.cmd, { since: cur || '', limit: 200 });
+      const deltas = (resp && resp.deltas) || [];
+      if (!deltas.length) continue;
       const n = await tauri.invoke('save_content_blocks', {
-        scope,
-        blocks,
+        resourceId: src.id,
+        blocks: deltas,
         cursor: (resp && resp.cursor) || ''
       });
-      console.log('[content]', scope, '落本地', n, '增量包');
+      console.log('[content]', src.name, '落本地', n, '增量包');
     } catch (e) {
-      // 服务器判无权限 → 本机拿不到这个 scope，按现状收手即可（清单本身已说明）。
-      console.warn('[content]', scope, '未取到（服务器拒绝或无发布）', e);
+      // 服务器判无权限 → 本机拿不到这个资源，按现状收手即可（清单本身已说明）。
+      console.warn('[content]', src.name, '未取到（服务器拒绝或无发布）', e);
     }
   }
 
@@ -44,7 +48,7 @@ async function syncContent() {
       if (it.state !== 'active') continue;
       try {
         await invokeEvents('ack_dispatch', { flowId: it.flow_id });
-        toast('已收到「' + (it.summary || it.scope) + '」并保存到本机', 'ok');
+        toast('已收到「' + (it.summary || it.resource_id) + '」并保存到本机', 'ok');
       } catch (e) {
         console.warn('[content] 回执失败', it.flow_id, e);
       }
@@ -55,12 +59,12 @@ async function syncContent() {
 }
 
 /* 本地内容查看：返回投影后的可读列表（离线也能看）。
- * 展示这一环按登录人：本机副本可能含设备能读、但这个人不能看的 scope。 */
-async function loadLocalContent(scope) {
+ * 展示这一环按登录人：本机副本可能含设备能读、但这个人不能看的资源。 */
+async function loadLocalContent(resourceId) {
   if (typeof INTERNAL === 'undefined' || !INTERNAL || !window.__TAURI__) return [];
-  if (typeof scopeAllowed === 'function' && !scopeAllowed(scope)) return [];
+  if (typeof scopeAllowed === 'function' && !scopeAllowed(resourceId)) return [];
   try {
-    return await window.__TAURI__.core.invoke('load_content', { scope });
+    return await window.__TAURI__.core.invoke('load_content', { resourceId });
   } catch (e) {
     return [];
   }

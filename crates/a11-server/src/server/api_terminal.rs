@@ -50,12 +50,13 @@ fn push_audit(existing: &str, event: &str) -> String {
 /// 找到对应变更行，取 os_install_time。链未建 / 无该终端 / 无字段均返回 0 ——
 /// 视为"尚未登记"，不做软件ID变化误报。取最新一个增量包（seq 倒序）即最新登记值。
 fn stored_install_time(db: &rusqlite::Connection, tid: i64) -> i64 {
-    use a11::model::{RawChange, SystemDelta};
+    use a11::model::{block_id_to_wire, RawChange, SystemDelta, RESOURCE_ID_IT};
+    let rid_wire = block_id_to_wire(RESOURCE_ID_IT.as_i64());
     let blocks: Vec<String> = {
         let Ok(mut stmt) = db.prepare(
-            "SELECT payload FROM chain.deltas WHERE scope='it' ORDER BY seq DESC",
+            "SELECT payload FROM chain.deltas WHERE resource_id=?1 ORDER BY seq DESC",
         ) else { return 0 };
-        let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else { return 0 };
+        let Ok(rows) = stmt.query_map([&rid_wire], |r| r.get::<_, String>(0)) else { return 0 };
         rows.filter_map(|r| r.ok()).collect()
     };
     for raw in blocks {

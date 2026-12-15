@@ -246,20 +246,41 @@ fn require_receiver(state: &AppState, to_owner: i64, want_terminal: i64) -> Resu
     Ok(())
 }
 
-/// 资源所属的增量包链 scope（`res_hr` → `hr`），无对应资源类型时返回 None。
-fn scope_of_resource(state: &AppState, resource_id: i64) -> Option<String> {
+/// 资源所属广义资源的锚点 i64（去 scope 后统一用它分区读者名单）。
+///
+/// 按资源类型 code 映射：`res_hr`→HR、`res_it`→IT、`res_identity`→调度、`res_info`→信息。
+/// 无对应锚点时返回 None（普通业务资源不挂读者名单）。
+fn anchor_of_resource(state: &AppState, resource_id: i64) -> Option<i64> {
+    use crate::api_resource::{RES_HR, RES_INFO, RES_IT, RES_SCHEDULE};
     let db = state.db.lock().unwrap();
     let code: Option<String> = db
         .query_row(
             "SELECT t.code FROM main.resources r JOIN main.resource_types t ON t.id=r.kind_id \
              WHERE r.id=?1",
             params![resource_id],
-            |r| r.get(0),
+            |r| r.get::<_, String>(0),
         )
-        .optional()
-        .ok()
-        .flatten();
-    code.and_then(|c| c.strip_prefix("res_").map(|s| s.to_string()))
+        .ok();
+    let code = code?;
+    match code.as_str() {
+        "res_hr" => Some(RES_HR),
+        "res_it" => Some(RES_IT),
+        "res_identity" => Some(RES_SCHEDULE),
+        "res_info" => Some(RES_INFO),
+        _ => None,
+    }
+}
+
+/// 锚点的展示名（移交回执与审计用）。
+fn anchor_label(anchor: i64) -> &'static str {
+    use crate::api_resource::{RES_HR, RES_INFO, RES_IT, RES_SCHEDULE};
+    match anchor {
+        RES_HR => "人事资源",
+        RES_IT => "IT资源",
+        RES_SCHEDULE => "身份库",
+        RES_INFO => "信息中心",
+        _ => "资源",
+    }
 }
 
 fn reply(state: &AppState, mig: &MigrationRow, detail: &str) -> Vec<ServerMsg> {
@@ -315,31 +336,27 @@ fn push_step(
     Ok(seq)
 }
 
-/// 读者名单：own 行跟着归属走，老拥有者转封存只读（不销毁）。
+/// 读者名单：own 由 `resources.owner_id` 表达（调用方已更新，不再写读者表）；
+/// 老拥有者转封存只读（不销毁）。`anchor` 为广义资源锚点 i64，作分区键。
 fn sync_readers(
     tx: &rusqlite::Transaction<'_>,
-    scope: &str,
+    anchor: i64,
     old_owner: i64,
     new_owner: i64,
 ) -> Result<()> {
     if old_owner == new_owner {
         return Ok(());
     }
-    // 老 own 行下掉；新 owner 的 own 行落定（若其原本是 read 行，主键冲突即升级）
+    // 新 owner 若原本是封存只读行，升级为拥有者时先清掉 read 行（避免双身份）。
     tx.execute(
-        "DELETE FROM main.block_readers WHERE scope=?1 AND principal_id=?2 AND role=?3",
-        params![scope, old_owner, crate::api_resource::ROLE_OWN],
+        "DELETE FROM main.block_readers WHERE resource_id=?1 AND principal_id=?2 AND role=?3",
+        params![anchor, new_owner, crate::api_resource::ROLE_READ],
     )?;
+    // 老拥有者封存只读：资料还在，能读不能改。
     tx.execute(
-        "INSERT OR REPLACE INTO main.block_readers (scope,resource_id,principal_id,role) \
-         VALUES (?1,0,?2,?3)",
-        params![scope, new_owner, crate::api_resource::ROLE_OWN],
-    )?;
-    // 老拥有者封存只读：资料还在，能读不能改
-    tx.execute(
-        "INSERT OR REPLACE INTO main.block_readers (scope,resource_id,principal_id,role) \
-         VALUES (?1,0,?2,?3)",
-        params![scope, old_owner, crate::api_resource::ROLE_READ],
+        "INSERT OR REPLACE INTO main.block_readers (resource_id,principal_id,role) \
+         VALUES (?1,?2,?3)",
+        params![anchor, old_owner, crate::api_resource::ROLE_READ],
     )?;
     Ok(())
 }
@@ -355,21 +372,20 @@ fn propose_to_server(
     state: &AppState,
     session: &Arc<Session>,
     res_raw: i64,
-    scope: Option<&str>,
+    anchor: Option<i64>,
     note: &str,
 ) -> Result<Vec<ServerMsg>> {
+    use crate::api_resource::{RES_INFO, RES_SCHEDULE};
     let me = session.current_uid()?;
     let me_raw = to_raw(&me)?;
-    let scope = scope.ok_or_else(|| anyhow!("资源未登记类型，无法移交"))?;
-    let label = match scope {
-        crate::api_resource::SCOPE_IDENTITY => "身份库",
-        crate::api_resource::SCOPE_INFO => "信息中心",
-        _ => {
-            return Err(anyhow!(
-                "只有身份库与信息中心交给服务器；人事与 IT 源库必须选具体接收人（双边确认）"
-            ))
-        }
-    };
+    let anchor = anchor.ok_or_else(|| anyhow!("资源未登记类型，无法移交"))?;
+    // 只有自持库（身份库 / 信息中心）能交给服务器；HR / IT 源库必须选具体接收人。
+    if anchor != RES_SCHEDULE && anchor != RES_INFO {
+        return Err(anyhow!(
+            "只有身份库与信息中心交给服务器；人事与 IT 源库必须选具体接收人（双边确认）"
+        ));
+    }
+    let label = anchor_label(anchor);
     let (from_owner, from_term) = {
         let db = state.db.lock().unwrap();
         db.query_row(
@@ -460,12 +476,12 @@ fn propose_to_server(
         )?;
         // 老拥有者转只读封存；身份库「读权限全体」——其余账号一律补 read 行。
         // 信息中心按包级授权收敛，不继承身份库的全体可读。
-        sync_readers(&tx, scope, from_owner, server)?;
-        if scope == crate::api_resource::SCOPE_IDENTITY {
+        sync_readers(&tx, anchor, from_owner, server)?;
+        if anchor == crate::api_resource::RES_SCHEDULE {
             tx.execute(
-                "INSERT OR IGNORE INTO main.block_readers (scope,resource_id,principal_id,role) \
-                 SELECT ?1,0,id,?2 FROM main.users WHERE id<>?3",
-                params![scope, crate::api_resource::ROLE_READ, server],
+                "INSERT OR IGNORE INTO main.block_readers (resource_id,principal_id,role) \
+                 SELECT ?1,id,?2 FROM main.users WHERE id<>?3",
+                params![anchor, crate::api_resource::ROLE_READ, server],
             )?;
         }
         tx.execute(
@@ -539,8 +555,8 @@ pub(crate) fn propose_migration(
     // 目标为空 = 交给「保存这份库的服务器」（`Server:id`）。服务器不是人、不能
     // 点确认，按「自己申请自己批」优化成一次办完（见 propose_to_server）。
     if to_owner.trim().is_empty() {
-        let scope = scope_of_resource(state, res_raw);
-        return propose_to_server(state, session, res_raw, scope.as_deref(), note);
+        let anchor = anchor_of_resource(state, res_raw);
+        return propose_to_server(state, session, res_raw, anchor, note);
     }
     let target = raw_id(to_owner, "接收人工号")?;
     let want_term = if to_terminal.trim().is_empty() {
@@ -988,7 +1004,7 @@ pub(crate) fn commit_migration(
     }
     require_device(state, device_id, mig.to_terminal)?;
 
-    let scope = scope_of_resource(state, mig.resource_id)
+    let anchor = anchor_of_resource(state, mig.resource_id)
         .ok_or_else(|| anyhow!("资源未登记类型，无法同步读者名单"))?;
     crate::api_resource::ensure_tables(state)?;
     let now = a11::util::datetime_i64();
@@ -1015,7 +1031,7 @@ pub(crate) fn commit_migration(
                 mig_id
             ],
         )?;
-        sync_readers(&tx, &scope, mig.from_owner, mig.to_owner)?;
+        sync_readers(&tx, anchor, mig.from_owner, mig.to_owner)?;
         tx.execute(
             "UPDATE main.flows SET state=?1, outcome=?2, closed_at=?3 WHERE id=?4",
             params![
@@ -1187,7 +1203,7 @@ pub(crate) fn revive_migration(
         ));
     }
 
-    let scope = scope_of_resource(state, res_raw)
+    let anchor = anchor_of_resource(state, res_raw)
         .ok_or_else(|| anyhow!("资源未登记类型，无法同步读者名单"))?;
     crate::api_resource::ensure_tables(state)?;
     let server = flow_engine::server_id(state)?;
@@ -1204,7 +1220,7 @@ pub(crate) fn revive_migration(
             params![old_owner, old_term, res_raw],
         )?;
         // 复活也是一次归属变更：读者名单同样跟着走（原拥有者转封存只读）。
-        sync_readers(&tx, &scope, cur_owner, old_owner)?;
+        sync_readers(&tx, anchor, cur_owner, old_owner)?;
         tx.execute(
             "UPDATE main.resource_migrations \
              SET stage=?1, revived_at=?2, revive_count=revive_count+1, note=?3 WHERE id=?4",
@@ -1513,25 +1529,24 @@ mod tests {
             );
             assert_eq!(term, 0, "服务器无终端");
 
-            // 0 号转只读、其余账号可读（身份库读权限全体），own 只有一个。
-            let own: Vec<i64> = db
-                .prepare(
-                    "SELECT principal_id FROM main.block_readers \
-                     WHERE scope='identity' AND role=1",
+            // own 由 resources.owner_id 表达（不再写读者表）；身份库读权限全体。
+            let anchor = crate::api_resource::RES_SCHEDULE;
+            let own_in_readers: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM main.block_readers \
+                     WHERE resource_id=?1 AND role=?2",
+                    params![anchor, crate::api_resource::ROLE_OWN],
+                    |r| r.get(0),
                 )
-                .unwrap()
-                .query_map([], |r| r.get(0))
-                .unwrap()
-                .collect::<std::result::Result<Vec<_>, _>>()
                 .unwrap();
-            assert_eq!(own, vec![server]);
+            assert_eq!(own_in_readers, 0, "own 由 owner_id 表达，不写读者表");
             let read: Vec<i64> = db
                 .prepare(
                     "SELECT principal_id FROM main.block_readers \
-                     WHERE scope='identity' AND role=2 ORDER BY principal_id",
+                     WHERE resource_id=?1 AND role=?2 ORDER BY principal_id",
                 )
                 .unwrap()
-                .query_map([], |r| r.get(0))
+                .query_map(params![anchor, crate::api_resource::ROLE_READ], |r| r.get(0))
                 .unwrap()
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .unwrap();
@@ -1634,20 +1649,22 @@ mod tests {
                 .unwrap();
             assert_eq!(o, 500);
             assert_eq!(t, 1002);
-            // 读者名单：own 跟到新拥有者，老拥有者转只读（封存不销毁）
-            let own: i64 = db
+            // 读者名单：own 由 owner_id 表达（上面已验 500），老拥有者转只读（封存不销毁）
+            let anchor = crate::api_resource::RES_IT;
+            let own_in_readers: i64 = db
                 .query_row(
-                    "SELECT principal_id FROM main.block_readers WHERE scope='it' AND role=1",
-                    [],
+                    "SELECT COUNT(*) FROM main.block_readers \
+                     WHERE resource_id=?1 AND role=?2",
+                    params![anchor, crate::api_resource::ROLE_OWN],
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(own, 500);
+            assert_eq!(own_in_readers, 0, "own 由 owner_id 表达，不写读者表");
             let read: i64 = db
                 .query_row(
                     "SELECT COUNT(*) FROM main.block_readers \
-                     WHERE scope='it' AND principal_id=0 AND role=2",
-                    [],
+                     WHERE resource_id=?1 AND principal_id=0 AND role=?2",
+                    params![anchor, crate::api_resource::ROLE_READ],
                     |r| r.get(0),
                 )
                 .unwrap();
