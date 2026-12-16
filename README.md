@@ -18,7 +18,7 @@
 
 判权与数据血缘：
 
-- **拥有者可写、读者只读**。服务器对源只读；源在拥有者本地保存，保存触发增量包上传；服务器手里的增量链即备份，不另做备份实现。读者按资源—用户表授权，只读服务器增量链、不直连源库。
+- **拥有者可写、读者只读**。服务器对源只读；源在拥有者本地保存，保存触发增量上传；服务器手里的增量链即备份，不另做备份实现。读者按资源—用户表授权，只读服务器增量链、不直连源库。
 - **0 号（PANGU）只是 id 与归属锚点，不是特权账号**：不恢复 `username == 'PANGU'` 特殊公民判定与未登录救世通道，1 号仍是占位账号（无客户端登录权、不能作设备拥有者）。
 - **服务器不落 IT 资源关系副本**：`it_assets` / `it_terminals` / `monitors` 已废除，资产信息随流程 0 包（全量）进 `it_chain`；仅保留 `terminal_macs` / `terminal_disks` 作为设备重装 / 克隆识别的实时锚点。设备准入：IT 未确认的新设备只进 `terminal_requests`（pending、只读），`resolve_flow` 确认后才进 `terminals` 并显式指定 owner。
 - **服务器地址固定**：业务口 `https://10.17.0.55:42024`，管理口 `http://127.0.0.1:42025` 只绑回环。单一真源 `a11_core::DEFAULT_SERVER_URL`，客户端默认 / 示例统一取此值。
@@ -54,7 +54,7 @@
 
 **消息**
 - 全量消息持久化到 SQLite；送达的唯一真相是 `msg_cursors`（每个用户的会话游标），离线者登录时按**游标差集**补发未拉到的消息（旧 `offline_queue` 已删除，不记名单、不推完即删）
-- 在线消息实时推送；历史分页与增量包同步（`pull_blocks`）
+- 在线消息实时推送；历史分页与增量同步（`pull_blocks`）
 
 **安全**
 - HTTPS（进程内或 Caddy 终结）、HSTS / CSP 安全响应头、CORS 白名单（默认只允许同源）
@@ -79,7 +79,7 @@ a11/
 │   │   │                     # api / api_auth / api_chat / api_resource / api_sync / api_flow
 │   │   │                     # api_device / api_terminal / api_migration / api_dispatch / util
 │   │   └── tests/            # e2e.py、e2e_enroll.py、e2e_hr_sync.py、e2e_md.py、e2e_identity_view.py 等
-│   ├── asset/                # 固定资产工具（egui GUI + CLI，原 pc_ledger）：采集样本 / IT 台账本地源维护 / 导出资产表 + 上传增量包
+│   ├── asset/                # 固定资产工具（egui GUI + CLI，原 pc_ledger）：采集样本 / IT 台账本地源维护 / 导出资产表 + 上传增量
 │   ├── infodev/              # 信息中心本地写入工具（bin + GUI）
 │   ├── pangu/                # 盘古：本地建库工具（GUI 预览「开天」+ --init / --init-slim CLI；唯一建库/移交/写花名册入口）
 │   │                         #  exe 内嵌 a11 图标（蓝圆+大写 A）、GUI 子系统不弹 cmd；
@@ -109,7 +109,7 @@ pangu.exe --init-slim a11_center.db          # 瘦身版：中心 terminals 11 �
 # 开天一次建齐五库：中心 a11_center.db + 人事 a11_hr.db + 信息中心 a11_info.db
 #                  + 增量链 a11_chain.db + 会话 a11_message.db；并播种创世账号 PANGU(0) 与资源类型
 
-# IT 台账维护：asset.exe（采集 / 本地源库维护 / 上传增量包，走流程发 0 包）
+# IT 台账维护：asset.exe（采集 / 本地源库维护 / 上传增量，走流程发 0 包）
 # 命令行：asset.exe --json | --hello | --out <文件> | --xlsx <文件> | --push
 
 # 第二步：启动服务端（只打开既有库，库不存在会报错退出）
@@ -191,7 +191,7 @@ powershell -ExecutionPolicy Bypass -File scripts\sync-release.ps1
 
 ## 端到端测试
 
-服务端运行后另开终端（登录、录入、私聊复用、建群、消息收发、离线补发、分页、增量包同步、身份证查阅等）。临时库必须先由盘古 CLI 建好：
+服务端运行后另开终端（登录、录入、私聊复用、建群、消息收发、离线补发、分页、增量同步、身份证查阅等）。临时库必须先由盘古 CLI 建好：
 
 ```bash
 pangu.exe --init-slim <临时目录>/a11_center.db
@@ -200,7 +200,7 @@ server.exe 127.0.0.1:42024
 python3 crates/a11-server/tests/e2e.py
 ```
 
-其他黑盒测试各自建临时库：`e2e_enroll.py`（单人录入，脚本内部调盘古）、`e2e_hr_sync.py`（人事增量包上传/拉取/归档）、`e2e_md.py`（Markdown 文档）、`e2e_identity_view.py` / `e2e_manage.py` / `e2e_restart.py`（回环管理口只读视图 / 配置 / 重启）。全部在临时库上跑，避免污染生产数据；`A11_DB` 指向的中心库必须已由盘古建好。
+其他黑盒测试各自建临时库：`e2e_enroll.py`（单人录入，脚本内部调盘古）、`e2e_hr_sync.py`（人事增量上传/拉取/归档）、`e2e_md.py`（Markdown 文档）、`e2e_identity_view.py` / `e2e_manage.py` / `e2e_restart.py`（回环管理口只读视图 / 配置 / 重启）。全部在临时库上跑，避免污染生产数据；`A11_DB` 指向的中心库必须已由盘古建好。
 
 ## 数据存储
 
@@ -249,7 +249,7 @@ HTTP 层基于 **Axum 0.8**（`axum-server 0.7` 提供进程内 rustls，`tower-
 中间件分两层：API 路由挂 CORS（同源放行、白名单回显、OPTIONS 预检 204），全局挂安全响应头（nosniff / DENY / no-referrer / CSP / no-cache，HTTPS 下追加 HSTS）；请求体上限 32 MB。
 会话 Cookie `a11_sid` 首次访问签发，HttpOnly + SameSite=Lax，对外 HTTPS 时追加 Secure。连接默认 keep-alive，150ms 轮询不再每请求重建 TCP 连接。
 
-命令与事件的 JSON 形状沿用协议：请求带 `cmd`，事件带 `evt`，`ClientMsg` / `ServerMsg` 定义于 `crates/a11-core/src/model/messages.rs`，增量 `SystemDelta` 定义于 `crates/a11-core/src/model/sync/delta.rs`。
+命令与事件的 JSON 形状沿用协议：请求带 `cmd`，事件带 `evt`，`ClientMsg` / `ServerMsg` 定义于 `crates/a11-core/src/model/messages.rs`，增量 `DefaultDelta` 定义于 `crates/a11-core/src/model/sync/delta.rs`。
 主要命令：`login` / `logout` / `resume` / `change_password` / `list_users` / `list_conversations` / `create_conversation` / `send_message` / `list_messages` / `pull_blocks` / `id_card_query` / `create_user`；
 主要事件：`ready` / `ok` / `error` / `users` / `conversations` / `conversation_created` / `message` / `messages` / `blocks` / `offline_delivered`。
 
@@ -257,7 +257,7 @@ HTTP 层基于 **Axum 0.8**（`axum-server 0.7` 提供进程内 rustls，`tower-
 
 **历史分页**：`list_messages { conv_id, before, limit }` 按消息 id 倒序取一页，`before` 为空表示从最新开始；响应 `messages` 携带按 id 升序的 `messages` 与 `has_more`，前端「加载更早」按钮用首条 id 作下一页游标。
 
-**增量包同步**：领域 `Block[id,end)` 已接入在线协议。`pull_blocks { cursors, limit }` 的 `cursors` 是 `HashMap<会话资源id, 下一个增量包起点>`（wire 串，空 map = 所有可见会话从头拉），**一个群一份会话资源、游标按资源分开记**；返回 `blocks: Vec<SystemDelta>`（`SystemDelta` 定义于 `crates/a11-core/src/model/sync/delta.rs`，id 用十进制串、payload 用文本编码，避开 JS 精度问题），前端按增量包 `end` 推进各自游标。旧 `message` 实时推送通道保留，二者按 id 去重。人事 / IT 另有 `pull_hr_blocks` / `pull_it_blocks` 从 `a11_chain.db` 对应链拉取。
+**增量同步**：领域 `Block[id,end)` 已接入在线协议。`pull_blocks { cursors, limit }` 的 `cursors` 是 `HashMap<会话资源id, 下一条增量起点>`（wire 串，空 map = 所有可见会话从头拉），**一个群一份会话资源、游标按资源分开记**；返回 `blocks: Vec<DefaultDelta>`（`DefaultDelta` 定义于 `crates/a11-core/src/model/sync/delta.rs`，id 用十进制串、payload 用文本编码，避开 JS 精度问题），前端按增量 `end` 推进各自游标。旧 `message` 实时推送通道保留，二者按 id 去重。人事 / IT 另有 `pull_hr_blocks` / `pull_it_blocks` 从 `a11_chain.db` 对应链拉取。
 
 ## 领域内核
 
@@ -268,7 +268,7 @@ HTTP 层基于 **Axum 0.8**（`axum-server 0.7` 提供进程内 rustls，`tower-
 - **时间库独立成 `const-time`**：纯时间类型（`DateTime` / `Duration` / `Period` / `TimeRange` / `Timezone` 及浮点、字符串扩展）已提取为零第三方依赖、全 `const` 的独立 crate，发布在 crates.io（<https://crates.io/crates/const-time>），源码在 `E:\source\const-time`；本仓库通过 `const-time = "1.2.1"`（`features = ["win32", "tz-beijing"]`）引用，不再含本地 path 依赖。`a11::time` / `a11::model::*` 一律重导出，内核引用零改动；默认时区别名 `DefaultDateTime` / `DefaultDateTimeRange` 直接重导出 `const_time::Default*`，随 `tz-*` feature 切换。`TimeId` 因依赖 serde 与 Id/IdKind 仍留在 `id` 模块。
 - **主体与关系**：`User` / `Group` / `Terminal`，`Relation` + `RelationSet` 支持多父 DAG（祖先、后代、到根路径、防环）。
 - **资源数据化**：`ResourceKind` 是数据记录而非 Rust enum，`Resource` 的 payload 为 `Vec<u8>`。
-- **区间增量包同步**：`Block[id,end)` + `Changes(RawChange)`，无显式 ChangeOp，操作由资源 id 符号与增量包起点比较推断。
+- **区间增量同步**：`Block[id,end)` + `Changes(RawChange)`，无显式 ChangeOp，操作由资源 id 符号与增量起点比较推断。
 
 内核内部沿用 `crate::id` / `crate::time` / `crate::principal` / `crate::sync` 引用，`lib.rs` 将其再导出为根级别名，因此移植代码零改动即可编译。
 
@@ -285,17 +285,17 @@ Excel 导入只在**盘古工具**执行；导入对象是**部门 + 用户**，
 
 **通讯录全员可读、无需权限控制**，是「断网可查看」的第一批数据：`nvwa` 内部页面在线时，`bridge_cmd` 转发 `login`/`resume` 响应，嗅探其中的 `ready` 事件，把 me/users/departments 整份写入 exe 同目录的独立副本库 `a11_contacts.db`（不碰服务端中心库）；断网时 `resume` 失败，前端回退调 `offline_ready` 读副本还原 ready，进入只读离线工作台照常查看通讯录。换服务器地址副本自动作废，需在线重新登录一次。副本逻辑在 `crates/nvwa/src/contacts_db.rs`（7 项单测），前端分流在 `core.js:takeOfflineReady` / `app.js:resumeSession`。消息历史不在本轮下发范围。
 
-**人事增量同步（写侧，§0A/§0B 落地）**：女娲内部页面「人事」工具是编辑入口——每个编辑动作（增/改/删/标记）经 `hr_stage_action` 记一条增量记录（`op` + 资源 id + 整行快照 JSON，身份证原文出站裁剪、字段集与列序按建表固定）暂存在本机 `a11_hr_actions.db`；**只有点「保存并上传」**才触发 `hr_save`，把这段时间内的动作按资源 id 压缩成一个增量包（`Changes` 同 id 后者覆盖，最后一次动作定净操作）经桥上传。服务端 `api_sync` 以链表把整增量包原样存进增量链库 `a11_chain.db` 的 `hr_chain`（不解读、不合并），`start=0` 的全量包把当前链转入历史表作新起点；读者用 `pull_hr_blocks` 逐项拉取、客户端拼接。领域压缩逻辑在 `crates/a11-core/src/hr_sync.rs`（9 项单测），本地队列在 `crates/nvwa/src/hr_actions.rs`，端到端见 `crates/a11-server/tests/e2e_hr_sync.py`（上传/拉取/全量归档/未登录拒绝）。当前落地的是「已登录 + 审计记录 device_id」写权；严格的「device_id → owner 且设备 confirmed」校验接口已在 `api_sync::check_write_auth` 标出，待设备映射链补齐后接入。完整 8 表专用编辑表单是下一步（当前为通用动作录入入口）。
+**人事增量同步（写侧，§0A/§0B 落地）**：女娲内部页面「人事」工具是编辑入口——每个编辑动作（增/改/删/标记）经 `hr_stage_action` 记一条增量记录（`op` + 资源 id + 整行快照 JSON，身份证原文出站裁剪、字段集与列序按建表固定）暂存在本机 `a11_hr_actions.db`；**只有点「保存并上传」**才触发 `hr_save`，把这段时间内的动作按资源 id 压缩成一条增量（`Changes` 同 id 后者覆盖，最后一次动作定净操作）经桥上传。服务端 `api_sync` 以链表把整增量原样存进增量链库 `a11_chain.db` 的 `hr_chain`（不解读、不合并），`start=0` 的全量包把当前链转入历史表作新起点；读者用 `pull_hr_blocks` 逐项拉取、客户端拼接。领域压缩逻辑在 `crates/a11-core/src/hr_sync.rs`（9 项单测），本地队列在 `crates/nvwa/src/hr_actions.rs`，端到端见 `crates/a11-server/tests/e2e_hr_sync.py`（上传/拉取/全量归档/未登录拒绝）。当前落地的是「已登录 + 审计记录 device_id」写权；严格的「device_id → owner 且设备 confirmed」校验接口已在 `api_sync::check_write_auth` 标出，待设备映射链补齐后接入。完整 8 表专用编辑表单是下一步（当前为通用动作录入入口）。
 
 **Markdown 文档（2026-12-03）**：渲染统一在 `a11-core/src/md.rs`（pulldown-cmark + ammonia 白名单清洗，前端不引 JS markdown 库，聊天 Markdown 化直接复用）。两条入口共用一套协议与渲染：① 女娲托盘「Markdown 编辑器…」开本地独立窗（`dist/md/`），打开/编辑/另存本机 .md，三视图（编辑/预览/分栏）；② 网页版/女娲内部页「文档」工具只操作服务端 `server_md/`（exe 同目录）下的 md，偏手机浏览——列表/打开/新建/保存/删除，编辑时经 `md_render` 服务端即时预览。协议变体 `md_list/md_read/md_render/md_write/md_delete`，服务端 `api_md` 要求登录、文件名白名单防路径穿越、写临时文件原子改名，端到端见 `crates/a11-server/tests/e2e_md.py`。
 
 ## 已知限制
 
-- PANGU 生命周期（见《盘古开天.md》《源库归属重构方案-2026-12-14.md》）：创世建库 + 注入创世种子已落地；调度库与信息中心已移交服务器；人事 / IT 仍由盘古代持（`owner=0`，未移交）。应急期「拥有者本地写 → 增量包 → 上传链 → 合并 → 人工确认覆盖」只落地设备准入一环，完整闭环待做。**特殊公民 / 未登录救世通道已作废，不得复活。**
+- PANGU 生命周期（见《盘古开天.md》《源库归属重构方案-2026-12-14.md》）：创世建库 + 注入创世种子已落地；调度库与信息中心已移交服务器；人事 / IT 仍由盘古代持（`owner=0`，未移交）。应急期「拥有者本地写 → 增量 → 上传链 → 合并 → 人工确认覆盖」只落地设备准入一环，完整闭环待做。**特殊公民 / 未登录救世通道已作废，不得复活。**
 - 实时性仍靠 150ms HTTP(S) 轮询（同一会话事件由服务端积压、前端定时取走）；Axum 已具备 `WebSocketUpgrade`，但协议尚未切换，当前仍是轮询。
 - 会话 token 只存内存，服务端重启后浏览器需重新登录；匿名会话无过期回收。
 - 消息发送为纯文本；群聊创建、单人录入、身份证查阅入口全员可用。
-- 增量包目前只承载消息资源（删除标记 `RawChange::deleted` 已在领域层支持，在线协议暂未下发删除增量包）。
+- 增量目前只承载消息资源（删除标记 `RawChange::deleted` 已在领域层支持，在线协议暂未下发删除增量）。
 - PANGU 初始密码写在源码中（存哈希）；无强制改密流程，登录后请从工具列「改密」主动修改。
 - 审计目前仍是落盘日志文件（真源在 `info.app_log`），中心 `main.app_log` 为运行副本；身份证原文归人事库，a11 侧只留压缩 `id_card_i64` 用于展示与校验。
 - 离线能力依赖 Tauri 壳；纯网页版必须在线。

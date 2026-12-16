@@ -272,7 +272,7 @@
 }
 .msg-time { font-size: 10px; color: #b2b9c6; margin-top: 4px; }
 
-/* 已撤回：增量包不可变，撤回只追加作废事实——气泡保留但内容置灰 */
+/* 已撤回：增量不可变，撤回只追加作废事实——气泡保留但内容置灰 */
 .bubble.recalled {
   background: transparent;
   border: 1px dashed #c9cfda;

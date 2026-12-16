@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 pub use a11_plugin::ResourceTypeView;
 
 use super::entities::{Message, ServerConversation};
-use super::sync::SystemDelta;
+use super::sync::DefaultDelta;
 
 /// 线上用户视图：登录只用工号 id，界面一律用 `name` 展示。
 ///
@@ -124,8 +124,8 @@ pub enum ClientMsg {
         before: String,
         limit: usize,
     },
-    /// 拉取聊天增量包：**一个群一份会话资源**，故游标按资源分开记。
-    /// `cursors` 的 key = 会话资源 id（wire 串），value = 该资源的下一个增量包起点；
+    /// 拉取聊天增量：**一个群一份会话资源**，故游标按资源分开记。
+    /// `cursors` 的 key = 会话资源 id（wire 串），value = 该资源的下一条增量起点；
     /// 空 map = 拉取当前用户所有可见会话资源从头开始。
     PullDeltas {
         #[serde(default)]
@@ -143,50 +143,50 @@ pub enum ClientMsg {
         #[serde(default)]
         id_card: String,
     },
-    /// 人事增量上传（拥有者 HR 用女娲，内部页面）：上传一个压缩后的增量包。
+    /// 人事增量上传（拥有者 HR 用女娲，内部页面）：上传一个压缩后的增量。
     /// `start=0` 是全量包（服务端清当前链转历史、以此为新起点）；
     /// 日常增量只传变化行，服务端以链表逐包保存、不合并（§0A）。
     /// `device_id` 为写权凭据（写权绑唯一设备 id），服务端校验其为拥有者设备。
     PushHrDelta {
         device_id: String,
-        delta: SystemDelta,
+        delta: DefaultDelta,
     },
     /// 拉取人事增量链（读者逐项拉取 + 客户端拼接）。`since` 为空从链头开始。
     PullHrDeltas {
         since: String,
         limit: usize,
     },
-    /// IT 资源增量上传（IT管理员设备）：上传一个压缩后的增量包；`start=0` 为全量包。
+    /// IT 资源增量上传（IT管理员设备）：上传一个压缩后的增量；`start=0` 为全量包。
     /// `device_id` 为写权凭据，与人事共用同一写权校验函数（拥有人设备）。
     PushItDelta {
         device_id: String,
-        delta: SystemDelta,
+        delta: DefaultDelta,
     },
     /// 拉取 IT 资源增量链（读者逐项拉取）。`since` 为空从链头开始。
     PullItDeltas {
         since: String,
         limit: usize,
     },
-    /// 拉取身份库全量副本增量包（服务器投影产物，全体可读）。
+    /// 拉取身份库全量副本增量（服务器投影产物，全体可读）。
     PullIdentityDelta {},
     /// ===== 流程（Git 式 PR）：1 号资产工具匿名账号发"终端确认流程" =====
     /// asset / nvwa 共用本接口，只是 GUI 不同。1 号不是资源 owner——只发流程，
     /// 服务器只缓存转发、不解读不合并；IT 拥有者拉取后在其设备做三方合并。
-    /// `device_id` 为设备线凭据（hello 登记）；`block` 为采集变更增量包（原文）。
+    /// `device_id` 为设备线凭据（hello 登记）；`block` 为采集变更增量（原文）。
     SubmitFlow {
         device_id: String,
-        delta: SystemDelta,
+        delta: DefaultDelta,
     },
     /// IT 拥有者拉取发给自己的待确认流程（只缓存、不做合并）。
     PullFlows { since: String, limit: usize },
-    /// 拥有者在其设备完成三方合并后回写结果：服务器把合并增量包写回 it 链、设备入库并关单。
+    /// 拥有者在其设备完成三方合并后回写结果：服务器把合并增量写回 it 链、设备入库并关单。
     /// `device_id` 须为拥有者设备（与 push_it_block 同一写权）。
     /// `owner` 为确认时定下的设备拥有者（线上 id）；留空 = 沿用提交人（流程发起者）。
     /// 这是「IT 确认时可改拥有者」的入口——不填即默认归提交人。
     ResolveFlow {
         flow_id: String,
         device_id: String,
-        delta: SystemDelta,
+        delta: DefaultDelta,
         #[serde(default)]
         owner: String,
     },
@@ -243,12 +243,12 @@ pub enum ClientMsg {
         #[serde(default)]
         reason: String,
     },
-    /// 第三步「封存」：老终端交最后增量包。服务器先校验「已排空」（该资源无
+    /// 第三步「封存」：老终端交最后增量。服务器先校验「已排空」（该资源无
     /// active 流程），收下后立刻第四步「快照」——把全量包交给新终端。
     SealMigration {
         migration_id: String,
         device_id: String,
-        delta: SystemDelta,
+        delta: DefaultDelta,
     },
     /// 第五步「确认」：新终端报告已收到的链尾（必须达到快照终点才算收全），
     /// 收全之后才允许提交、才开通上传能力。
@@ -289,8 +289,8 @@ pub enum ClientMsg {
     /// 列出本机的拥有人与被授权人（本机任意登录用户可读）。
     ListDeviceUsers {},
     /// ===== 盘古定向分发（0 号通道）=====
-    /// 盘古在本地选好一批人事/IT 内容，**指定给某个人**，打成增量包上传。
-    /// 服务器把增量包存进对应链（只投给该人）并建一条 `content_dispatch` 流程，
+    /// 盘古在本地选好一批人事/IT 内容，**指定给某个人**，打成增量上传。
+    /// 服务器把增量存进对应链（只投给该人）并建一条 `content_dispatch` 流程，
     /// `holder` = 目标人——目标设备一直不出现，流程就一直挂着；出现后才下发。
     /// 仅 `0 号 + 无设备会话`（盘古通道）可调用，不参与设备写权校验。
     DispatchContent {
@@ -301,8 +301,8 @@ pub enum ClientMsg {
         /// 人话摘要（流程标题 / 客户端提示用）
         #[serde(default)]
         summary: String,
-        /// 增量包（内容本体，客户端拿到后落本地）
-        delta: SystemDelta,
+        /// 增量（内容本体，客户端拿到后落本地）
+        delta: DefaultDelta,
     },
     /// 目标设备上线后查自己的待接收分发（holder=我）。
     ListDispatches {},
@@ -401,21 +401,21 @@ pub enum ServerMsg {
         messages: Vec<Message>,
         has_more: bool,
     },
-    /// 变更增量包批次（按区间单调递增）
+    /// 变更增量批次（按区间单调递增）
     Deltas {
-        deltas: Vec<SystemDelta>,
+        deltas: Vec<DefaultDelta>,
         has_more: bool,
     },
     /// 人事增量链批次（读者逐项拉取）
     HrDeltas {
-        deltas: Vec<SystemDelta>,
+        deltas: Vec<DefaultDelta>,
         has_more: bool,
-        /// 本次最后一个增量包的链序号（客户端落库后用它当游标）。
-        /// 定向分发会跳过别人的增量包，序号不连续——必须由服务端回传，不能自己数。
+        /// 本次最后一条增量的链序号（客户端落库后用它当游标）。
+        /// 定向分发会跳过别人的增量，序号不连续——必须由服务端回传，不能自己数。
         #[serde(default)]
         cursor: String,
     },
-    /// 人事增量包上传回执：服务端已追加到链、未合并。
+    /// 人事增量上传回执：服务端已追加到链、未合并。
     HrDeltaPushed {
         start: String,
         next_id: String,
@@ -488,7 +488,7 @@ pub enum ServerMsg {
         flow_id: String,
         state: String,
     },
-    /// 待确认流程列表（IT 拥有者拉取；每条含采集增量包原文）。
+    /// 待确认流程列表（IT 拥有者拉取；每条含采集增量原文）。
     Flows {
         flows: Vec<FlowView>,
         has_more: bool,
@@ -600,8 +600,8 @@ pub struct FlowView {
     pub sender_id: String,
     /// 设备 machine_guid（设备线凭据）
     pub device_id: String,
-    /// 采集变更增量包（SystemDelta 原文，客户端自己做三方合并）
-    pub delta: SystemDelta,
+    /// 采集变更增量（DefaultDelta 原文，客户端自己做三方合并）
+    pub delta: DefaultDelta,
     /// 基线游标：发起时的 it 链终点（拥有者据此取 ours）
     pub base: String,
     /// 创建时间（十进制串）

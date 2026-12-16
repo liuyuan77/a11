@@ -104,7 +104,7 @@ async function probeServer(base) {
  */
 /** 把 /api/cmd 的响应统一分发：命令内事件（ready/messages/blocks/ok）不在
  *  /api/events 轮询队列里，必须在这里交给 handleEvent，否则登录态、历史消息、
- *  增量包都到不了界面。广播类事件由服务端 send_to 单独投递，不在 responses 里。 */
+ *  增量都到不了界面。广播类事件由服务端 send_to 单独投递，不在 responses 里。 */
 function dispatchResponses(data) {
   if (!data.ok) throw data.error || '请求失败';
   const list = Array.isArray(data.responses) ? data.responses : [];
@@ -165,7 +165,7 @@ async function takeOfflineReady() {
 
 /* ---------- 人事增量：编辑动作暂存 / 点保存压缩上传（仅内部页面） ----------
    每个编辑动作经 hrStageAction 落本地待上传队列；点保存时 hrSave 把这段时间
-   的动作压缩成一个增量包上传服务器，成功后清空队列。外链网页壳无写权，调用会被拒。 */
+   的动作压缩成一条增量上传服务器，成功后清空队列。外链网页壳无写权，调用会被拒。 */
 async function hrStageAction(op, resource, fields) {
   if (!INTERNAL || !window.__TAURI__) throw '人事编辑仅在女娲内部页面可用';
   return window.__TAURI__.core.invoke('hr_stage_action', {

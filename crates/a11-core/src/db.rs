@@ -6,7 +6,7 @@
 //!   避免任何"服务端自动生成身份"的逻辑形成后门（2026-11-29 定调）。
 //! - 单连接 ATTACH 三库：`main` = 身份库副本（人/部门/设备锚点 + 运行日志 app_log + 资源模型），
 //!   `msg` = 会话库（groups/relations/messages/msg_cursors），`res` = IT 源库/资源库
-//!   （完整 terminals 与资产附表 + 增量包链）。盘古建库时写第一条审计，服务端日志是它的延续，
+//!   （完整 terminals 与资产附表 + 增量链）。盘古建库时写第一条审计，服务端日志是它的延续，
 //!   两者共用 main.app_log。所有 app_log SQL 显式写 `main.` 限定，避免 SQLite 按
 //!   temp→main→attached 顺序误路由到资源库。
 //! - 所有建表 SQL 的唯一真源在 [`crate::schema`]；本模块只负责建库/开库/校验/查询逻辑。
@@ -29,9 +29,9 @@ use crate::util::{hash_password, to_wire};
 /// 常量名 DB_PATH 保留兼容（全代码库唯一引用入口），文件名改为 a11_center.db。
 pub const DB_PATH: &str = "a11_center.db";
 /// 人事源库（拥有者=人事，本地保存）：花名册人员/组织 + hr_* 档案表 + 派生视图。
-/// 服务端 `hr` 别名只读投影；写权在人事本地，改保存产出增量包上传服务器。
+/// 服务端 `hr` 别名只读投影；写权在人事本地，改保存产出增量上传服务器。
 pub const HR_DB_FILE: &str = "a11_hr.db";
-/// IT 源库（拥有者=IT，本地保存）：完整 terminals + 资产附表 + 增量包链/读者表。
+/// IT 源库（拥有者=IT，本地保存）：完整 terminals + 资产附表 + 增量链/读者表。
 /// 服务端 `res` 别名指向本文件，资源侧既有 SQL（`res.*`）无需改写。
 pub const IT_DB_FILE: &str = "a11_it.db";
 /// 兼容旧常量名（源码内多处引用）；文件名已改为 IT 库。
@@ -45,7 +45,7 @@ pub const INFO_DB_FILE: &str = "a11_info.db";
 /// 兼容旧名（源码内引用），值已改为信息中心库。
 pub const LOG_DB_FILE: &str = INFO_DB_FILE;
 /// 增量链库（服务器拥有，别名 `chain`）：单表 deltas（resource_id 锚点分区），
-/// 从 0 id 到现在的全部增量包；既是同步通道也是服务器备份数据（不另做备份）。
+/// 从 0 id 到现在的全部增量；既是同步通道也是服务器备份数据（不另做备份）。
 pub const CHAIN_DB_FILE: &str = "a11_chain.db";
 /// 运行日志表名（第一批仍在中心 main 有运行副本；真源为 info 库，下一批迁 SQL）。
 pub const APP_LOG_TABLE: &str = "app_log";
@@ -725,7 +725,7 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
     .context("ATTACH 信息中心源库失败")?;
     conn.execute_batch("PRAGMA info.journal_mode=WAL;")?;
 
-    // 增量链库（服务器拥有）：三条链保存全部增量包，也是备份数据。
+    // 增量链库（服务器拥有）：三条链保存全部增量，也是备份数据。
     let chain_path = chain_db_path(db_path);
     if !chain_path.exists() {
         bail!(

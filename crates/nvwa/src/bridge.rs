@@ -136,7 +136,7 @@ impl Bridge {
 
     /// 拉取服务端资源类型清单（女娲据此按 resource_types.id 装载插件）。
     ///
-    /// 走登录态会话（cookie jar）；返回响应里的 `resource_types` 事件载荷。
+    /// 走登录态会话（cookie jar）；返回响应里的 `resource_types` 事件负载。
     pub fn list_resource_types(&self) -> Result<Vec<a11::model::ResourceTypeView>, String> {
         let body = r#"{"cmd":"list_resource_types"}"#;
         let resp = self.cmd(body)?;

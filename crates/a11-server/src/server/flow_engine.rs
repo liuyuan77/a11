@@ -11,7 +11,7 @@
 //! | 层 | 表 | 职责 | 有权限概念吗 |
 //! |---|---|---|---|
 //! | 资源本体 | [`resources`] | 源头拥有者 `owner_id`，唯一真源 | 是 |
-//! | 搬运 | 增量包链（`chain.deltas` / 消息增量包） | 只搬字节，上层说发谁就发谁 | **没有** |
+//! | 搬运 | 增量链（`chain.deltas` / 消息增量） | 只搬字节，上层说发谁就发谁 | **没有** |
 //! | 投递 | [`readers`]（block_readers） | 这份链发给哪些 principal | 只是名单 |
 //!
 //! 所以 `resources.owner_id` 是资源归属的唯一真源，`block_readers` 的
@@ -61,7 +61,7 @@ pub(crate) const TYPE_CHAT_MESSAGE: &str = "chat_message";
 pub(crate) const TYPE_CHAT_RECALL: &str = "chat_recall";
 pub(crate) const TYPE_IT_ASSET_CONFIRM: &str = "it_asset_confirm";
 
-/// 撤回时间窗口（秒）：超过即「全盘否定」（增量包可能已被拉走，无法物理回收）。
+/// 撤回时间窗口（秒）：超过即「全盘否定」（增量可能已被拉走，无法物理回收）。
 pub(crate) const RECALL_WINDOW_SECS: i64 = 300;
 
 /// 校验资源模型表已由盘古建好（**服务端不再建表**）。
@@ -211,7 +211,7 @@ pub(crate) fn ensure_resource(
 
 /// 会话资源：一个群（含 2 人私聊）一份，由服务器拥有（源在该会话）。
 ///
-/// 下行不再是「对每个目标各建一条流程」，而是**写这份会话资源的增量包**、
+/// 下行不再是「对每个目标各建一条流程」，而是**写这份会话资源的增量**、
 /// 成员按读权限拉取——服务器是 owner，写权免设备比对。
 pub(crate) fn ensure_conv_resource(state: &AppState, group_id: i64, name: &str) -> Result<i64> {
     let kind = type_id(state, TYPE_CHAT_CONV, "会话资源", STORAGE_INCREMENTAL)?;

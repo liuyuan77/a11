@@ -13,7 +13,7 @@
 //! | 0 | 提出 | 盘古 / 拥有者 | 棒交给接收人，资源不动、不冻结 |
 //! | 1 | 受理→冻结 | 接收人 | 转移条件成立，停止答复该资源新流程与写 |
 //! | 2 | 排空 | 服务器校验 | 该资源无 active 流程 |
-//! | 3 | 封存 | 老终端 | 交最后一个增量包（流程体量小，本身就是全量） |
+//! | 3 | 封存 | 老终端 | 交最后一条增量（流程体量小，本身就是全量） |
 //! | 4 | 快照 | 服务器 | 收下封存包作为快照，转交新终端 |
 //! | 5 | 确认 | 新终端 | 报告已收到的链尾，必须达到快照终点才算收全 |
 //! | 6 | 提交 | 服务器 | 改 `owner_id` / `terminal_id`，关单放行 |
@@ -35,7 +35,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use rusqlite::{params, OptionalExtension};
 
-use a11::model::{block_id_from_wire, ServerMsg, SystemDelta};
+use a11::model::{block_id_from_wire, ServerMsg, DefaultDelta};
 use a11::util::{datetime_text, to_raw, to_wire};
 
 use crate::flow_engine::{self, FlowSpec};
@@ -819,7 +819,7 @@ pub(crate) fn seal_migration(
     session: &Arc<Session>,
     migration_id: &str,
     device_id: &str,
-    block: &SystemDelta,
+    block: &DefaultDelta,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
     let mig_id = raw_id(migration_id, "移交单 id")?;
@@ -1477,7 +1477,7 @@ mod tests {
         s
     }
 
-    fn block(end: &str) -> SystemDelta {
+    fn block(end: &str) -> DefaultDelta {
         let end_raw = end.parse::<i64>().unwrap_or(0);
         Delta::from_value(
             a11::model::ResourceId::new(a11::model::Id::from_raw(1)),

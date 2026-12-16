@@ -2,12 +2,12 @@
 //!
 //! # 定位（docs/人事库结构模板.md §0A）
 //!
-//! 服务器只是**数据中转站**，不合并拥有者的增量包：以链表形式逐包追加，
+//! 服务器只是**数据中转站**，不合并拥有者的增量：以链表形式逐包追加，
 //! 保留完整变化历史。服务器不解读、不改写人事内容，也不扫描人事库全库。
 //!
-//! - 架构定调（2026-12-14）：增量包的唯一真源是 `chain` 库（a11_chain.db）三条链；
+//! - 架构定调（2026-12-14）：增量的唯一真源是 `chain` 库（a11_chain.db）三条链；
 //!   当前仍暂存 `res` schema（服务器中转），下一批迁到 `chain` 库；幂等建表、不碰中心结构。
-//! - `push_hr_block`：已登录即可上传；增量包整条 JSON 存链，`start=0` 的全量包
+//! - `push_hr_block`：已登录即可上传；增量整条 JSON 存链，`start=0` 的全量包
 //!   先把当前链搬进历史表再写入，称为"清缓存转历史"。
 //! - `pull_hr_blocks`：读者按 seq 游标逐包拉取 + 客户端拼接。
 //!
@@ -30,13 +30,13 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use rusqlite::params;
 
-use a11::model::{block_id_to_wire, IdKind, RawChange, ServerMsg, SystemDelta};
+use a11::model::{block_id_to_wire, IdKind, RawChange, ServerMsg, DefaultDelta};
 use a11::terminal::STATE_ABNORMAL;
 use a11::util::{guid_text_to_blob, to_raw, to_wire};
 
 use crate::state::{AppState, Session};
 
-/// 幂等建增量包链单表（四链已合并为 `chain.deltas`，按 resource_id 锚点分区）。
+/// 幂等建增量链单表（四链已合并为 `chain.deltas`，按 resource_id 锚点分区）。
 /// 结构唯一真源在 [`a11::schema::chain_schema`]，与建库共用同一份 DDL。
 fn ensure_tables(state: &AppState) -> Result<()> {
     let db = state.db.lock().unwrap();
@@ -44,7 +44,7 @@ fn ensure_tables(state: &AppState) -> Result<()> {
     Ok(())
 }
 
-/// 按锚点准备增量包链。四链合并后所有资源共用单表，入口统一。
+/// 按锚点准备增量链。四链合并后所有资源共用单表，入口统一。
 /// 保留锚点白名单校验，防止拼错的资源写进链。
 pub(crate) fn ensure_chain_for(state: &AppState, resource_id: i64) -> Result<()> {
     match resource_id {
@@ -182,18 +182,18 @@ pub(crate) fn check_write_auth(
     Ok(me)
 }
 
-/// 上传一个压缩后的增量包。start="0" 是全量包：当前链整表转历史，以此为新链起点。
+/// 上传一个压缩后的增量。start="0" 是全量包：当前链整表转历史，以此为新链起点。
 pub(crate) fn push_hr_block(
     state: &AppState,
     session: &Arc<Session>,
     device_id: &str,
-    block: &SystemDelta,
+    block: &DefaultDelta,
 ) -> Result<Vec<ServerMsg>> {
     let uploader = check_write_auth(state, session, device_id, crate::api_resource::RES_HR)?;
     ensure_tables(state)?;
 
     let is_full = block.id.time_bits() == 0;
-    // Delta 自定义 serde 直接产出 Web 增量包 JSON，不再中转。
+    // Delta 自定义 serde 直接产出 Web 增量 JSON，不再中转。
     let payload = serde_json::to_string(block)?;
     let now = a11::util::datetime_i64();
     let count: usize = block.into_value::<Vec<RawChange>>()?.len();
@@ -202,7 +202,7 @@ pub(crate) fn push_hr_block(
     let mut db = state.db.lock().unwrap();
     let tx = db.transaction()?;
     if is_full {
-        // 清缓存转历史：本资源的增量包搬迁，历史不丢。
+        // 清缓存转历史：本资源的增量搬迁，历史不丢。
         tx.execute(
             "INSERT INTO chain.deltas_history \
              (seq,resource_id,id,next_id,payload,device_id,uploader,created_at,archived_at) \
@@ -245,7 +245,7 @@ pub(crate) fn push_hr_block(
     }])
 }
 
-/// 逐包拉取。`since` 为空从链头开始；返回按 seq 升序的增量包。
+/// 逐包拉取。`since` 为空从链头开始；返回按 seq 升序的增量。
 pub(crate) fn pull_hr_blocks(
     state: &AppState,
     session: &Arc<Session>,
@@ -255,7 +255,7 @@ pub(crate) fn pull_hr_blocks(
     session.current_uid()?; // 读者需登录
     // 设备这一维（服务器判）：人事全员可读，但设备必须确认且其拥有人可读。
     if !crate::api_device::can_read_resource(state, session, crate::api_resource::RES_HR)? {
-        return Err(anyhow!("无权读取人事资源增量包"));
+        return Err(anyhow!("无权读取人事资源增量"));
     }
     ensure_tables(state)?;
     let me = to_raw(&session.current_uid()?)?;
@@ -276,7 +276,7 @@ pub(crate) fn pull_hr_blocks(
         .collect::<std::result::Result<Vec<_>, _>>()?
     };
     let has_more = rows.len() > limit.clamp(1, 200);
-    // 游标 = 本次最后一个增量包的链序号（定向增量包会让序号跳号，不能靠计数）。
+    // 游标 = 本次最后一条增量的链序号（定向增量会让序号跳号，不能靠计数）。
     let cursor = rows
         .iter()
         .take(limit.clamp(1, 200))
@@ -286,7 +286,7 @@ pub(crate) fn pull_hr_blocks(
     let deltas = rows
         .into_iter()
         .take(limit.clamp(1, 200))
-        .filter_map(|(_, json)| serde_json::from_str::<SystemDelta>(&json).ok())
+        .filter_map(|(_, json)| serde_json::from_str::<DefaultDelta>(&json).ok())
         .collect();
     Ok(vec![ServerMsg::HrDeltas { deltas, has_more, cursor }])
 }
@@ -296,7 +296,7 @@ mod tests {
     use super::*;
     use a11::model::{ChangeOp, Delta, ResourceId, SystemTimeId};
 
-    fn sample_block(id: &str) -> SystemDelta {
+    fn sample_block(id: &str) -> DefaultDelta {
         let raw = id.parse::<i64>().unwrap_or(0);
         Delta::from_value(
             ResourceId::new(a11::model::Id::from_raw(1)),

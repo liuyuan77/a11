@@ -231,7 +231,7 @@ fn enter_internal_mode(app: &AppHandle) -> Result<(), String> {
 ///
 /// 一轮循环做两件事：
 /// 1. `terminal_hello` —— 未确认时服务器只把本机放进待确认暂存并回 `pending`；
-/// 2. 未确认就把采集增量包**从页面里发出去**（`fetch` 由 webview 执行，自带登录
+/// 2. 未确认就把采集增量**从页面里发出去**（`fetch` 由 webview 执行，自带登录
 ///    cookie）——等价于「第一登录人在后台提交终端数据给 IT 拥有者」。
 ///    未登录时服务端拒绝，脚本静默，下一轮再试；登录后自然成功。
 ///
@@ -709,7 +709,7 @@ fn hr_pending_count() -> Result<usize, String> {
     hr_actions::pending_count()
 }
 
-/// 点保存：把这段时间的所有编辑动作压缩成一个增量包，经桥上传；成功后清空队列。
+/// 点保存：把这段时间的所有编辑动作压缩成一条增量，经桥上传；成功后清空队列。
 /// device_id 为空时回落本机 machine_guid（写权绑唯一设备 id）。
 #[tauri::command]
 fn hr_save(app: AppHandle, device_id: Option<String>) -> Result<usize, String> {

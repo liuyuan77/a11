@@ -6,7 +6,7 @@
 //! - 时间类型直接来自 const-time，由 crate 根重导出（`crate::DateTime` 等）
 //! - `principal`：User / Group / Terminal / Relation / RelationSet
 //! - `resource` ：ResourceId / Resource / ResourceKind（资源类型是数据）
-//! - `sync`     ：Delta / RawChange（区间增量包同步，变更项为 Vec<RawChange>）
+//! - `sync`     ：Delta / RawChange（区间增量同步，变更项为 Vec<RawChange>）
 //! - `messages`：通讯包 ClientMsg / ServerMsg 与线上视图 DTO
 //! - `identity` ：登录标识（IdCard 62 位压缩 / 手机号压缩 / 四类判别）
 //! - `entities` ：Message + 实体聚合别名
@@ -47,7 +47,7 @@ pub use resource::{
     RESOURCE_ID_INFO, RESOURCE_ID_IT, RESOURCE_ID_SCHEDULE,
 };
 
-pub use sync::{normalize_changes, SystemDelta, Delta, RawChange};
+pub use sync::{normalize_changes, DefaultDelta, Delta, RawChange};
 
 pub use messages::{
     ClientMsg, DepartmentView, DeviceInfo, DeviceUserView, DispatchView, FlowRow, FlowStepRow,

@@ -73,8 +73,8 @@ const HrPanel = {
     if (btn) btn.disabled = true;
     try {
       const n = await hrSave();
-      toast(`已压缩 ${n} 条动作成 1 个增量包并上传`, 'ok');
-      this.log(`保存成功：${n} 条动作 → 1 个增量包`);
+      toast(`已压缩 ${n} 条动作成 1 条增量并上传`, 'ok');
+      this.log(`保存成功：${n} 条动作 → 1 条增量`);
       this.refreshCount();
     } catch (e) {
       toast(typeof e === 'string' ? e : '保存上传失败', 'err');

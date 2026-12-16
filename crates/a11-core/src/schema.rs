@@ -264,7 +264,7 @@ pub const MESSAGE_SCHEMA: &str = "
              sender_name TEXT NOT NULL,
              content TEXT NOT NULL,
              created_at TEXT NOT NULL,
-             state INTEGER NOT NULL DEFAULT 0   -- 0 正常 / 1 已编辑 / 2 已撤回（增量包不可变，只记作废事实）
+             state INTEGER NOT NULL DEFAULT 0   -- 0 正常 / 1 已编辑 / 2 已撤回（增量不可变，只记作废事实）
          );
          CREATE TABLE IF NOT EXISTS msg.msg_cursors (
              user_id INTEGER NOT NULL,
@@ -302,7 +302,7 @@ pub const RESOURCE_SCHEMA_SLIM: &str = "";
 ///
 /// - `server_info`：服务器实例自身的键值（`server_id` 固化于此，重启不变）；
 /// - `resource_types`：资源/流程类型（模板）。是**数据**，新增类型插一行即可，不占 IdKind；
-/// - `resources`：资源本体，`owner_id` 是归属**唯一真源**（增量包只是搬运工，无权限概念）；
+/// - `resources`：资源本体，`owner_id` 是归属**唯一真源**（增量只是搬运工，无权限概念）；
 /// - `flows`：流程实例（独立 kind `0x0011`），`holder_id` 是当前唯一写权持有者；
 /// - `flow_steps`：流程时间轴（每一步谁交给谁、什么动作）。
 pub const RESOURCE_MODEL_SCHEMA: &str = "
@@ -334,7 +334,7 @@ pub const RESOURCE_MODEL_SCHEMA: &str = "
          CREATE UNIQUE INDEX IF NOT EXISTS idx_resources_ref
              ON resources(kind_id, ref_id) WHERE ref_id<>0;
          -- 资源移交单（六步协议的状态机）。id 与 flows.id 同值，一对一；
-         -- 流转由 flows.holder_id 承载（老终端 → 服务器 → 新终端），本表只记阶段与载荷。
+         -- 流转由 flows.holder_id 承载（老终端 → 服务器 → 新终端），本表只记阶段与负载。
          CREATE TABLE IF NOT EXISTS resource_migrations (
              id INTEGER PRIMARY KEY,             -- = flows.id（kind = Flow 0x0011）
              resource_id INTEGER NOT NULL,       -- 被移交的资源
@@ -376,7 +376,7 @@ pub const RESOURCE_MODEL_SCHEMA: &str = "
              correlation_id INTEGER NOT NULL DEFAULT 0, -- 聚合键（群消息 = message id）
              state INTEGER NOT NULL,             -- 1 流转中 / 2 办结 / 3 打回 / 4 抛弃 / 5 全盘否定
              seq INTEGER NOT NULL DEFAULT 1,
-             payload TEXT NOT NULL DEFAULT '',   -- 全量包与时序无关的载荷（流程体量小，全量传输）
+             payload TEXT NOT NULL DEFAULT '',   -- 全量包与时序无关的负载（流程体量小，全量传输）
              outcome TEXT NOT NULL DEFAULT '',   -- 结局说明
              created_at INTEGER NOT NULL,
              closed_at INTEGER
@@ -443,7 +443,7 @@ pub const RESOURCE_MODEL_SCHEMA: &str = "
 /// - `terminals` 25 列 → 11 列：保留 4 认定锚点（id/machine_guid/system_uuid/cpu）
 ///   + 归属（department/owner/owner_suffix）+ 状态审计（state/edit_mask/last_hello/audit）；
 /// - 14 个资产参数列外迁到资源库 `res.it_assets`（列集与现行一致，由服务端
-///   `api_resource` 幂等建表、IT 增量包投影写入；见定稿 4.3/7.2）；
+///   `api_resource` 幂等建表、IT 增量投影写入；见定稿 4.3/7.2）；
 /// - `monitors` 整表外迁到 `res.monitors`（见 [`RESOURCE_SCHEMA_SLIM`]）；
 /// - `terminal_macs` / `terminal_disks` 保留（认定锚点表，不外迁）。
 pub const IDENTITY_SCHEMA_SLIM: &str = "PRAGMA journal_mode=WAL;
@@ -591,7 +591,7 @@ pub fn it_source_schema() -> String {
 // - 一链：a11_chain.db，三条增量链从 0 id 至今全量保存，既是同步通道也是备份数据；
 // - 一会话：a11_message.db 独立。
 // 第一批先建库定稿结构，中心库内 app_log 运行副本继续服务、SQL 仍读写 main，
-// 行为零变化；下一批把 SQL 前缀迁到 info.、并把保存链路改为产增量包上传。
+// 行为零变化；下一批把 SQL 前缀迁到 info.、并把保存链路改为产增量上传。
 // ============================================================
 
 /// 信息中心源库表结构（独立 db：`a11_info.db`，别名 `info`）。
@@ -628,12 +628,12 @@ pub fn log_schema() -> String {
 /// 2026-12-15 定稿：原四张 `{scope}_chain` 合并为单表 `deltas`，彻底去 scope，
 /// 按 `resource_id`（包级锚点的 wire 串，见 [`crate::model::block_id_to_wire`]）做
 /// 逻辑分区——scope 只是锚点的显示别名，同一件事不留两套标识。Delta 的四个协议
-/// 字段 `resource_id / id / next_id / payload` 摊成列——读出一行即可拼回增量包；
+/// 字段 `resource_id / id / next_id / payload` 摊成列——读出一行即可拼回增量；
 /// 列名 `id`（区间起点，原 `start`）、`payload`（整包 JSON，原 `block`）。
 /// `seq` 递增即链序，`target_user` 支持盘古定向分发。
 /// - `deltas_history`：全量包（`id` 起点为 0）到达时当前链整表归档；
 /// - `cursors`：按 (resource_id, principal_id) 记录读者游标，供跳号场景续读。
-/// 结构与服务端的增量包读写（`api_resource` / `api_sync` / `api_dispatch`）共用同一份。
+/// 结构与服务端的增量读写（`api_resource` / `api_sync` / `api_dispatch`）共用同一份。
 pub const CHAIN_SCHEMA: &str = "
          CREATE TABLE IF NOT EXISTS deltas (
              seq INTEGER PRIMARY KEY AUTOINCREMENT,

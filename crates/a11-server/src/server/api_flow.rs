@@ -10,16 +10,16 @@
 //! - **第一棒 = IT 拥有者**（`receiver_of`）：只有他能拉、能确认。
 //! - **确认即入库**（`resolve_flow`）：IT 确认前设备只在 `terminal_requests`
 //!   暂存（握手不写台账，见 `api_terminal`）；确认时同一事务把行搬进 11 列
-//!   `main.terminals`，资产增量包随 0 包进 `chain.deltas`（IT 资产关系副本已废除），然后关单。
+//!   `main.terminals`，资产增量随 0 包进 `chain.deltas`（IT 资产关系副本已废除），然后关单。
 //! - **确认后可离线**：设备入库后握手返回 `confirmed`，女娲才签发离线凭据。
 //!
-//! 旧实现在 `res.flow_cache` 里存「增量包原文 + 基线游标」，状态机只有 1/2，
+//! 旧实现在 `res.flow_cache` 里存「增量原文 + 基线游标」，状态机只有 1/2，
 //! id 还借用 `IdKind::Resource`（0x0002）——同一个 kind 既是资源实例又是流程实例，
 //! 按 kind 查流程会漏、查资源会捞到流程。现在全部并入 `flow_engine`：
 //!
 //! - 流程 id 用 `IdKind::Flow`（0x0011），与资源 id 域彻底分开；
 //! - 状态用引擎的 1..5（流转中 / 办结 / 打回 / 抛弃 / 全盘否定）；
-//! - 时间轴落在 `flow_steps`，步骤可审计；增量包内容放 `payload`（全量、体量小）；
+//! - 时间轴落在 `flow_steps`，步骤可审计；增量内容放 `payload`（全量、体量小）；
 //! - **过你了你已放弃权利**：resolve 后棒回到发起人，流程办结。
 
 use std::sync::Arc;
@@ -27,7 +27,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use rusqlite::params;
 
-use a11::model::{block_id_from_wire, block_id_to_wire, FlowView, RawChange, ServerMsg, SystemDelta};
+use a11::model::{block_id_from_wire, block_id_to_wire, FlowView, RawChange, ServerMsg, DefaultDelta};
 use a11::util::{to_raw, to_wire};
 
 use crate::flow_engine::{self, FlowSpec};
@@ -39,9 +39,9 @@ use crate::util::guid_text_to_blob;
 struct ConfirmPayload {
     /// 被确认设备的 machine_guid（线上文本）
     device_id: String,
-    /// 基线游标（增量包的起点 id），供拥有者设备做三方合并的 merge-base。
+    /// 基线游标（增量的起点 id），供拥有者设备做三方合并的 merge-base。
     base: String,
-    delta: SystemDelta,
+    delta: DefaultDelta,
     /// 提交人（登录 uid，raw；0 = 1 号匿名资产工具）
     #[serde(default)]
     submitter: i64,
@@ -55,7 +55,7 @@ struct ConfirmPayload {
 
 impl ConfirmPayload {
     fn parse(raw: &str) -> Result<Self> {
-        serde_json::from_str(raw).map_err(|e| anyhow!("流程载荷无法解析：{e}"))
+        serde_json::from_str(raw).map_err(|e| anyhow!("流程负载无法解析：{e}"))
     }
 }
 
@@ -210,7 +210,7 @@ pub(crate) fn submit_flow(
     state: &AppState,
     session: &Arc<Session>,
     device_id: &str,
-    block: &SystemDelta,
+    block: &DefaultDelta,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
     let me_raw = to_raw(&me)?;
@@ -410,7 +410,7 @@ fn decide_owner(
     Ok(owner)
 }
 
-/// 确认并入库：增量包进 it 链 + 设备落台账 + 资产投影 + 关单。
+/// 确认并入库：增量进 it 链 + 设备落台账 + 资产投影 + 关单。
 ///
 /// # 判权
 ///
@@ -429,7 +429,7 @@ pub(crate) fn resolve_flow(
     session: &Arc<Session>,
     flow_id: &str,
     device_id: &str,
-    block: &SystemDelta,
+    block: &DefaultDelta,
     owner_wire: &str,
 ) -> Result<Vec<ServerMsg>> {
     let uploader = session.current_uid()?;
@@ -548,7 +548,7 @@ pub(crate) fn resolve_flow(
         )?;
         // 归属只在 11 列 terminals 上维护：it_terminals 副本已废除（2026-12-14），
         // 不再有「副本改 owner 被 project_sources 覆盖回 0」的问题。
-        // ③ 合并结果按增量包追加进 it 链（与 push_it_block 同存储语义，不解读）。
+        // ③ 合并结果按增量追加进 it 链（与 push_it_block 同存储语义，不解读）。
         // 单表 deltas 按 resource_id（IT 锚点 wire 串）分区。
         let rid_wire = block_id_to_wire(block.resource_id.as_i64());
         tx.execute(
@@ -639,7 +639,7 @@ mod tests {
     use a11::model::{ChangeOp, ClientMsg, Delta, IdKind, RawChange, SystemTimeId};
     use std::time::Duration;
 
-    fn sample_block() -> SystemDelta {
+    fn sample_block() -> DefaultDelta {
         Delta::from_value(
             a11::model::ResourceId::new(a11::model::Id::from_raw(1)),
             SystemTimeId::new(100).to_id(IdKind::Delta),
@@ -649,8 +649,8 @@ mod tests {
         .unwrap()
     }
 
-    /// 一台设备的采集增量包（resource = 设备 id，payload 含终端资产列）。
-    fn device_block(tid: i64, now: i64) -> SystemDelta {
+    /// 一台设备的采集增量（resource = 设备 id，payload 含终端资产列）。
+    fn device_block(tid: i64, now: i64) -> DefaultDelta {
         let payload = serde_json::json!({
             "__rid": tid,
             "terminal_id": tid,
@@ -918,7 +918,7 @@ mod tests {
 
     #[test]
     fn legacy_payload_without_submitter_still_parses() {
-        // 旧版 asset 发的载荷没有新增字段：默认 0，不能因此解析失败。
+        // 旧版 asset 发的负载没有新增字段：默认 0，不能因此解析失败。
         let raw = serde_json::json!({
             "device_id": "g", "base": "1",
             "delta": {"resource_id": "1", "id": "1", "next_id": "2", "payload": "[]"}

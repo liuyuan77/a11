@@ -1,16 +1,16 @@
-//! IT 资源增量包链与身份增量包（服务器作为读者，投影生成身份库副本）。
+//! IT 资源增量链与身份增量（服务器作为读者，投影生成身份库副本）。
 //!
 //! # 定位（知识库《IT资源库与服务器身份设计定稿说明》）
 //!
 //! - 三类资源（人事 / IT / 身份库）**初始拥有人都是 0 号（PANGU，万物起源）**；
 //!   移交模块实现后，own 从 0 号移交给真实拥有人（身份库→Server、IT→IT管理员）。
-//! - 服务器对 `hr` / `it` / `info` 是读者（read），读增量包后提取有用部分投影进资源调度中心；
-//!   中心由服务器拥有（own），生成全量身份增量包供全体拉取。
-//! - 架构定调（2026-12-14）：增量包的唯一真源是 `chain` 库（a11_chain.db）的三条链；
-//!   当前增量包链仍暂存 `res` schema（沿用 chain.deltas 幂等建表），下一批迁到 `chain` 库。
+//! - 服务器对 `hr` / `it` / `info` 是读者（read），读增量后提取有用部分投影进资源调度中心；
+//!   中心由服务器拥有（own），生成全量身份增量供全体拉取。
+//! - 架构定调（2026-12-14）：增量的唯一真源是 `chain` 库（a11_chain.db）的三条链；
+//!   当前增量链仍暂存 `res` schema（沿用 chain.deltas 幂等建表），下一批迁到 `chain` 库。
 //!   **不碰中心结构、不动建库权**。
-//! - 身份增量包：写 `chain.deltas`（scope=identity），每次全量包（`start=0`）触发旧增量包归档，
-//!   链上恒 1 增量包（与人事链同规律，非特例）。
+//! - 身份增量：写 `chain.deltas`（scope=identity），每次全量包（`start=0`）触发旧增量归档，
+//!   链上恒 1 增量（与人事链同规律，非特例）。
 //!
 //! # 读者表
 //!
@@ -23,7 +23,7 @@ use anyhow::{anyhow, Result};
 use rusqlite::params;
 
 use a11::model::{
-    block_id_to_wire, ResourceTypeView, ResourceView, ServerMsg, SystemDelta,
+    block_id_to_wire, ResourceTypeView, ResourceView, ServerMsg, DefaultDelta,
     RESOURCE_ID_HR, RESOURCE_ID_IDENTITY, RESOURCE_ID_INFO, RESOURCE_ID_IT,
     RESOURCE_ID_SCHEDULE,
 };
@@ -32,7 +32,7 @@ use a11::model::ChangeOp;
 
 use crate::state::{AppState, Session};
 
-/// 增量包读者角色：1=own（会话资源等仍写读者表），2=read（只读投递名单）。
+/// 增量读者角色：1=own（会话资源等仍写读者表），2=read（只读投递名单）。
 /// 广义资源的 own 由 `resources.owner_id` 表达，不再写读者表；chat 等仍用本表。
 pub(crate) const ROLE_OWN: i64 = 1;
 pub(crate) const ROLE_READ: i64 = 2;
@@ -47,14 +47,14 @@ pub(crate) const RES_INFO: i64 = RESOURCE_ID_INFO.as_i64();
 /// PANGU（万物起源 / 初始拥有人）。
 const PANGU_ID: i64 = 0;
 
-/// 增量包链单表名（2026-12-15 四链合并，原 `{scope}_chain` 已废除）。
+/// 增量链单表名（2026-12-15 四链合并，原 `{scope}_chain` 已废除）。
 /// 逻辑分区用 `deltas.scope` 列；结构唯一真源在 `a11::schema::chain_schema()`。
 pub(crate) const DELTAS_TABLE: &str = "deltas";
 pub(crate) const DELTAS_HISTORY_TABLE: &str = "deltas_history";
 
 /// 资源库建表 SQL（纯函数，供生产建表与单测共用，杜绝两份 SQL 漂移）。
 ///
-/// 增量包链表（`chain.deltas` / `chain.deltas_history` / `chain.cursors`）由
+/// 增量链表（`chain.deltas` / `chain.deltas_history` / `chain.cursors`）由
 /// [`a11::schema::chain_schema`] 统一建，这里只管中心库 main 的表。
 fn schema_statements() -> Vec<String> {
     // 认定锚点表 macs / disks 在中心 main（IT 资产副本 it_terminals/monitors/it_assets 已废除）。
@@ -70,7 +70,7 @@ fn schema_statements() -> Vec<String> {
     ).to_string()]
 }
 
-/// 幂等建资源库表：中心库读者名单 + 增量包链单表（`chain` 库）。
+/// 幂等建资源库表：中心库读者名单 + 增量链单表（`chain` 库）。
 ///
 /// **判权不在这里**：own 写成 `main.resources.owner_id`（唯一真源，见
 /// [`resource_owner`]）。链表结构与建库共用同一份 [`a11::schema::chain_schema`]。
@@ -79,7 +79,7 @@ pub(crate) fn ensure_tables(state: &AppState) -> Result<()> {
     for stmt in schema_statements() {
         db.execute_batch(&stmt)?;
     }
-    // 增量包链单表：与建库同源的幂等 DDL（老库合并后重复执行无副作用）。
+    // 增量链单表：与建库同源的幂等 DDL（老库合并后重复执行无副作用）。
     db.execute_batch(&a11::schema::chain_schema())?;
     Ok(())
 }
@@ -108,7 +108,7 @@ pub(crate) fn is_reader(state: &AppState, resource_id: i64, principal_id: i64) -
     Ok(n > 0)
 }
 
-/// 拉取某锚点资源的当前增量包链（按 seq 升序）。读者需通过 `is_reader` 校验，由调用方做。
+/// 拉取某锚点资源的当前增量链（按 seq 升序）。读者需通过 `is_reader` 校验，由调用方做。
 ///
 /// `resource_id` 为锚点 i64，单表 deltas 按它的 wire 串逻辑分区。`since` 为 seq 游标，
 /// 空表示从链头，`limit` 限 1..=200。
@@ -152,12 +152,12 @@ pub(crate) fn pull_scope_blocks(
     Ok(vec![ServerMsg::HrDeltas { deltas, has_more, cursor }])
 }
 
-/// 生成并写入一份身份库全量副本增量包（服务器投影产物，移交后 own=Server）。
+/// 生成并写入一份身份库全量副本增量（服务器投影产物，移交后 own=Server）。
 ///
 /// - 内容 = users + departments 视图 JSON（身份库默认协议，见定稿 6.7）；
 /// - 形态 = 全量包（`start=0`），写 chain.deltas 前先把当前链整表转入历史表，
-///   因此链上恒 1 增量包（与人事链全量包同规律，见定稿 4.5）；
-/// - 幂等：同一毫秒内重复生成只保留最新一个增量包。
+///   因此链上恒 1 增量（与人事链全量包同规律，见定稿 4.5）；
+/// - 幂等：同一毫秒内重复生成只保留最新一条增量。
 pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     ensure_tables(state)?;
     let users = crate::query::users_snapshot(state)?;
@@ -166,7 +166,7 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     let payload = serde_json::to_vec(&snapshot)?;
 
     // 包级 resource_id = 身份库固定资源锚点（这是谁的货）。
-    // 快照 JSON 作为一个 Insert 变更的载荷，wire 上即 changes[0].payload（前端直读）。
+    // 快照 JSON 作为一个 Insert 变更的负载，wire 上即 changes[0].payload（前端直读）。
     let now = a11::util::datetime_i64();
     let change = a11::model::RawChange {
         op: ChangeOp::Insert,
@@ -185,7 +185,7 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     let rid_wire = block_id_to_wire(RESOURCE_ID_IDENTITY.as_i64());
     let mut db = state.db.lock().unwrap();
     let tx = db.transaction()?;
-    // 全量包：本资源的旧链转历史，再写入新的增量包（清缓存语义）。
+    // 全量包：本资源的旧链转历史，再写入新的增量（清缓存语义）。
     tx.execute(
         "INSERT INTO chain.deltas_history \
          (seq,resource_id,id,next_id,payload,device_id,uploader,created_at,archived_at) \
@@ -204,13 +204,13 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     )?;
     tx.commit()?;
     drop(db);
-    state.audit("identity_snapshot", "server", &format!("全量身份增量包 next_id={next_id_wire}"));
+    state.audit("identity_snapshot", "server", &format!("全量身份增量 next_id={next_id_wire}"));
     Ok(())
 }
 
-/// 拉取当前身份库全量副本增量包（读者=全体；网页/女娲本地副本）。
+/// 拉取当前身份库全量副本增量（读者=全体；网页/女娲本地副本）。
 ///
-/// 身份链恒 1 增量包，无需 since 分页；返回 `Blocks` 变体，前端按 resource kind 解码。
+/// 身份链恒 1 增量，无需 since 分页；返回 `Blocks` 变体，前端按 resource kind 解码。
 pub(crate) fn pull_identity_block(state: &AppState) -> Result<Vec<ServerMsg>> {
     ensure_tables(state)?;
     let rid_wire = block_id_to_wire(RESOURCE_ID_IDENTITY.as_i64());
@@ -225,7 +225,7 @@ pub(crate) fn pull_identity_block(state: &AppState) -> Result<Vec<ServerMsg>> {
     drop(db);
     let deltas = rows
         .into_iter()
-        .filter_map(|json| serde_json::from_str::<SystemDelta>(&json).ok())
+        .filter_map(|json| serde_json::from_str::<DefaultDelta>(&json).ok())
         .collect();
     Ok(vec![ServerMsg::Deltas { deltas, has_more: false }])
 }
@@ -327,24 +327,24 @@ pub(crate) fn ensure_scope_resources(state: &AppState) -> Result<()> {
     Ok(())
 }
 
-/// IT 资源增量包上传入口（拥有者设备写权校验 → 存链 → 投影 → 触发身份快照）。
+/// IT 资源增量上传入口（拥有者设备写权校验 → 存链 → 投影 → 触发身份快照）。
 ///
-/// - 写权唯一路径：与人事增量包共用 `check_write_auth`——登录且设备 owner = 登录者；
-///   盘的初始 own=0 放行仅属建库阶段，**1 号不写资源增量包**（它只发流程，见 api_flow）。
+/// - 写权唯一路径：与人事增量共用 `check_write_auth`——登录且设备 owner = 登录者；
+///   盘的初始 own=0 放行仅属建库阶段，**1 号不写资源增量**（它只发流程，见 api_flow）。
 /// - 存储与投影：`start=0` 全量包先归档；资产明细随包进链，不再落 it_assets。
-/// - 触发：服务器作为读者，增量包落库后立即重投影身份库全量包（见定稿 7.2）。
+/// - 触发：服务器作为读者，增量落库后立即重投影身份库全量包（见定稿 7.2）。
 pub(crate) fn push_it_block(
     state: &AppState,
     session: &Arc<Session>,
     device_id: &str,
-    block: &SystemDelta,
+    block: &DefaultDelta,
 ) -> Result<Vec<ServerMsg>> {
     let uploader =
         crate::api_sync::check_write_auth(state, session, device_id, RES_IT)?;
     ensure_tables(state)?;
 
     let is_full = block.id.time_bits() == 0;
-    // Delta 自定义 serde 直接产出 Web 增量包 JSON，不再中转。
+    // Delta 自定义 serde 直接产出 Web 增量 JSON，不再中转。
     let payload = serde_json::to_string(block)?;
     let now = a11::util::datetime_i64();
     let rid_wire = block_id_to_wire(block.resource_id.as_i64());
@@ -380,7 +380,7 @@ pub(crate) fn push_it_block(
 
     // 服务器只存链、不落 IT 资产关系副本（2026-12-14 定调）：
     // it_terminals / it_assets / monitors 已废除，资产信息随 0 包进 chain.deltas。
-    // 增量包落链后只重投影人事副本（users/departments）；设备锚点由握手/确认直接维护。
+    // 增量落链后只重投影人事副本（users/departments）；设备锚点由握手/确认直接维护。
     {
         let db = state.db.lock().unwrap();
         a11::db::project_sources(&db)?;
@@ -394,12 +394,12 @@ pub(crate) fn push_it_block(
             device_id
         ),
     );
-    // 服务器读者：IT 增量包落库后重投影身份库全量包（幂等，链上恒 1 增量包）。
+    // 服务器读者：IT 增量落库后重投影身份库全量包（幂等，链上恒 1 增量）。
     emit_identity_snapshot(state)?;
     Ok(vec![])
 }
 
-/// IT 增量包拉取入口：读者校验后复用通用链拉取。
+/// IT 增量拉取入口：读者校验后复用通用链拉取。
 pub(crate) fn pull_it_blocks(
     state: &AppState,
     session: &Arc<Session>,
@@ -409,13 +409,13 @@ pub(crate) fn pull_it_blocks(
     session.current_uid()?;
     // 设备这一维（服务器判）：设备已确认且其拥有人可读；人的范围由客户端执行。
     if !crate::api_device::can_read_resource(state, session, RES_IT)? {
-        return Err(anyhow!("无权读取 IT 资源增量包"));
+        return Err(anyhow!("无权读取 IT 资源增量"));
     }
     let me = to_raw(&session.current_uid()?)?;
     pull_scope_blocks(state, RES_IT, me, since, limit)
 }
 
-/// 身份增量包拉取入口：全体可读，仅需登录；链空时首次生成一份（避免空副本）。
+/// 身份增量拉取入口：全体可读，仅需登录；链空时首次生成一份（避免空副本）。
 pub(crate) fn pull_identity_block_for(
     state: &AppState,
     session: &Arc<Session>,
@@ -423,7 +423,7 @@ pub(crate) fn pull_identity_block_for(
     session.current_uid()?;
     // 设备这一维（服务器判）：身份副本全员可读，但设备必须确认且其拥有人可读。
     if !crate::api_device::can_read_resource(state, session, RES_SCHEDULE)? {
-        return Err(anyhow!("无权读取身份副本增量包"));
+        return Err(anyhow!("无权读取身份副本增量"));
     }
     ensure_tables(state)?;
     let n: i64 = {
@@ -540,18 +540,8 @@ pub(crate) fn bind_resource(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use a11::model::{Delta, IdKind, RawChange, SystemTimeId, RESOURCE_ID_IT};
     use a11::rusqlite::Connection;
 
-    fn test_block(op: ChangeOp, payload: Vec<u8>) -> SystemDelta {
-        Delta::from_value(
-            RESOURCE_ID_IT,
-            SystemTimeId::new(0).to_id(IdKind::Delta),
-            SystemTimeId::new(200).to_id(IdKind::Delta),
-            &vec![RawChange { op, payload }],
-        )
-        .unwrap()
-    }
     /// 在临时库上实跑建表 SQL，确认 schema 限定的 CREATE INDEX 语法正确、
     /// 表/索引齐全（防止只在编译期通过、运行期建表失败）。
     #[test]
@@ -675,7 +665,7 @@ mod tests {
         (c, dir)
     }
 
-    /// 移交只改 `resources.owner_id` 一列：增量包链、读者名单都不动（唯一真源）。
+    /// 移交只改 `resources.owner_id` 一列：增量链、读者名单都不动（唯一真源）。
     #[test]
     fn resource_owner_is_single_source_of_truth() {
         let (c, dir) = temp_conn("own");

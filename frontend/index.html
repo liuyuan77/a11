@@ -358,7 +358,7 @@
             <button class="btn btn-ghost btn-sm" id="hr-stage" type="button">暂存动作</button>
             <button class="btn btn-primary btn-sm" id="hr-save" type="button">保存并上传</button>
           </div>
-          <p class="hr-hint">每次编辑暂存一条增量记录；点「保存并上传」才把这段时间的所有动作压缩成一个增量包上传。</p>
+          <p class="hr-hint">每次编辑暂存一条增量记录；点「保存并上传」才把这段时间的所有动作压缩成一条增量上传。</p>
         </div>
       </section>
 
@@ -421,7 +421,7 @@
           <div class="ce-ico"><svg viewBox="0 0 24 24"><use href="#ico-contacts"/></svg></div>
           <h2>人事增量同步</h2>
           <p>每个编辑动作形成一条增量记录，暂存于本机；点「保存并上传」时，
-             这段时间内的动作按资源 id 压缩成一个增量包上传服务器。服务器以链表保存、不合并。</p>
+             这段时间内的动作按资源 id 压缩成一条增量上传服务器。服务器以链表保存、不合并。</p>
           <div class="ce-tags"><span>动作级增量</span><span>点保存上传</span><span>上传前压缩</span><span>链表留存</span></div>
           <div class="hr-log" id="hr-log"></div>
         </div>

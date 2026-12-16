@@ -1,4 +1,4 @@
-//! 人事增量同步：编辑动作 → 增量记录 → 压缩后的增量包。
+//! 人事增量同步：编辑动作 → 增量记录 → 压缩后的增量。
 //!
 //! 严格对齐 `docs/人事库结构模板.md` §0A / §0B 的定稿口径：
 //!
@@ -6,18 +6,18 @@
 //!   `op`（显式 [`ChangeOp`]，不再靠 id 正负编码）+ `payload`（整行快照 JSON，
 //!   资源 id 以 `__rid` 内嵌行内，高 14 位 IdKind 表明归属表）。
 //! - **上传前压缩时间段内数据**：一段待上传动作里，同 `__rid`
-//!   只保留最后一次（`normalize_changes` 按内嵌 rid 后者覆盖），压成一个增量包。
-//!   HR 是多表多行增量包，包级 `resource_id` 仍用固定人事锚点，不指向单行。
+//!   只保留最后一次（`normalize_changes` 按内嵌 rid 后者覆盖），压成一条增量。
+//!   HR 是多表多行增量，包级 `resource_id` 仍用固定人事锚点，不指向单行。
 //! - **出站裁剪**：身份证原文（`id_card`）不进 payload；字段集与列顺序
 //!   按建表列顺序固定（§4 待定项 9）。
 //!
-//! 写权 / 会话 / 存储不在这里：本模块只做「动作怎么变成增量包」的纯领域逻辑，
+//! 写权 / 会话 / 存储不在这里：本模块只做「动作怎么变成增量」的纯领域逻辑，
 //! 便于单测，客户端与服务端共用。
 
 use serde_json::{Map, Value};
 
 use crate::model::{
-    normalize_changes, parse_id, Delta, IdKind, RawChange, SystemDelta, SystemTimeId,
+    normalize_changes, parse_id, Delta, IdKind, RawChange, DefaultDelta, SystemTimeId,
     RESOURCE_ID_HR,
 };
 use crate::model::ChangeOp;
@@ -149,14 +149,14 @@ pub fn compress_actions(actions: &[HrAction]) -> Result<Vec<RawChange>, String> 
     Ok(normalize_changes(changes))
 }
 
-/// 把压缩后的变更项集合封装成线上增量包。
+/// 把压缩后的变更项集合封装成线上增量。
 ///
 /// `start` / `next_id` 是区间坐标（十进制串，单调）：`start == "0"` 为全量包哨兵（§0A）。
 /// 函数把裸时间编成 `Id<Delta>`，再由 `Delta` 自定义 serde 输出 base64 句柄；
 /// 服务端按 `id.time_bits() == 0` 识别全量包，游标仍透传裸时间。
-/// 包级 `resource_id` 固定为人事资源锚点（这些增量包来自人事库）；
+/// 包级 `resource_id` 固定为人事资源锚点（这些增量来自人事库）；
 /// 行资源 id 内嵌在 `RawChange.payload` 的 `__rid`，wire 不单列字段。
-pub fn to_wire_changes(changes: Vec<RawChange>, start: &str, next_id: &str) -> SystemDelta {
+pub fn to_wire_changes(changes: Vec<RawChange>, start: &str, next_id: &str) -> DefaultDelta {
     let start_raw = start.parse::<i64>().unwrap_or(0);
     let next_raw = next_id.parse::<i64>().unwrap_or(0);
     Delta::from_value(
@@ -165,11 +165,11 @@ pub fn to_wire_changes(changes: Vec<RawChange>, start: &str, next_id: &str) -> S
         SystemTimeId::new(next_raw).to_id(IdKind::Delta),
         &changes,
     )
-    .expect("RawChange 集合编码为增量载荷不应失败")
+    .expect("RawChange 集合编码为增量负载不应失败")
 }
 
-/// 一步到位：动作列表 → 压缩 → 线上增量包。
-pub fn actions_to_changes(actions: &[HrAction], start: &str, next_id: &str) -> Result<SystemDelta, String> {
+/// 一步到位：动作列表 → 压缩 → 线上增量。
+pub fn actions_to_changes(actions: &[HrAction], start: &str, next_id: &str) -> Result<DefaultDelta, String> {
     let changes = compress_actions(actions)?;
     Ok(to_wire_changes(changes, start, next_id))
 }

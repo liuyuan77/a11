@@ -7,7 +7,7 @@
 /* 权限分工（用户 2026-12-07 定调，当日澄清）：**以设备用于人的权限为蓝本，副本只有一份**。
  *
  * 两份清单各管一段生命周期，不在客户端合成：
- *   ① **装载**（拉增量包 / 落本地）= 按**设备**：`device.resource_ids`（锚点 i64）。
+ *   ① **装载**（拉增量 / 落本地）= 按**设备**：`device.resource_ids`（锚点 i64）。
  *      本机副本以「这台机器给谁用」为准，不随登录人变化——副本就 1 份，不以人为中心。
  *   ② **展示 / 编辑入口**= 按**人**：`read_resources`（锚点 i64，人能看的只能比设备更少）。
  *
@@ -138,9 +138,9 @@ function handleEvent(e) {
           const cur = S.msgs[key] || (S.msgs[key] = []);
           const i = cur.findIndex(x => x.id === m.id);
           if (i < 0) cur.push(m);
-          else if (m.state) cur[i].state = m.state; // 撤回后的作废事实随增量包下发
+          else if (m.state) cur[i].state = m.state; // 撤回后的作废事实随增量下发
         }
-        // 按会话资源分别记游标：一个增量包只装一个群的消息，绝不跨资源混用
+        // 按会话资源分别记游标：一条增量只装一个群的消息，绝不跨资源混用
         if (b.resource_id) S.blockCursors[b.resource_id] = b.next_id;
       }
       if (S.active) renderMsgs();

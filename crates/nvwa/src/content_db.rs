@@ -8,9 +8,9 @@
 //!
 //! # 表与游标
 //!
-//! - `blocks`：原样存线上增量包（resource_id 锚点 + 增量包 id 主键），保留原文，投影可重建；
-//! - `cursors`：每个锚点资源的最后链序号。**定向增量包会让序号跳号**，游标只能由服务端
-//!   回传（`HrDeltas.cursor`），不能自己数增量包个数；
+//! - `blocks`：原样存线上增量（resource_id 锚点 + 增量 id 主键），保留原文，投影可重建；
+//! - `cursors`：每个锚点资源的最后链序号。**定向增量会让序号跳号**，游标只能由服务端
+//!   回传（`HrDeltas.cursor`），不能自己数增量个数；
 //! - `hr_person` / `it_device`：投影表，界面直接读这两张，不解析 JSON。
 //!
 //! 去 scope 后分区键统一为广义资源锚点 i64（HR/IT），与服务端 `chain.deltas.resource_id`
@@ -18,7 +18,7 @@
 //!
 //! # 落库节奏
 //!
-//! 登录成功（收到 `ready`）后由前端拉增量包 → 交 [`save_blocks`] 落本地 → 前端回执
+//! 登录成功（收到 `ready`）后由前端拉增量 → 交 [`save_blocks`] 落本地 → 前端回执
 //! `ack_dispatch` 办结流程。离线版（内部页）才有壳可写；外链网页版不落库。
 
 use a11::rusqlite::{params, Connection};
@@ -96,9 +96,9 @@ pub fn cursor(resource_id: i64) -> Result<String, String> {
     Ok(v.map(|n| n.to_string()).unwrap_or_default())
 }
 
-/// 落一批增量包：存原文 + 推进游标 + 重建投影（单事务，宁缺勿脏）。
+/// 落一批增量：存原文 + 推进游标 + 重建投影（单事务，宁缺勿脏）。
 ///
-/// `cursor` 是服务端回传的本次最后链序号；为空表示这批没有新的增量包，只更新投影。
+/// `cursor` 是服务端回传的本次最后链序号；为空表示这批没有新的增量，只更新投影。
 pub fn save_blocks(resource_id: i64, blocks: &[Value], cursor: &str) -> Result<usize, String> {
     let mut conn = open()?;
     save_blocks_conn(&mut conn, resource_id, blocks, cursor)
@@ -142,7 +142,7 @@ fn save_blocks_conn(
     Ok(n)
 }
 
-/// 一个增量包 → 投影：人事进 `hr_person`，设备进 `it_device`；不认识的内容只存原文。
+/// 一条增量 → 投影：人事进 `hr_person`，设备进 `it_device`；不认识的内容只存原文。
 fn project_block(
     tx: &Connection,
     resource_id: i64,
@@ -150,7 +150,7 @@ fn project_block(
     now: i64,
 ) -> Result<(), String> {
     // payload 是不透明文本：发方塞 Vec<RawChange> 的 JSON，字节为数字数组；
-    // 本层按该约定解出每条资产行。web 增量包本身不展开 changes。
+    // 本层按该约定解出每条资产行。web 增量本身不展开 changes。
     let Some(raw) = block.get("payload").and_then(|p| p.as_str()) else {
         return Ok(());
     };
@@ -315,7 +315,7 @@ mod tests {
     }
 
     fn block(id: i64, payload: Value) -> Value {
-        // payload 是 Vec<RawChange> 的 JSON 文本，字节为数字数组（web 增量包原样透传）
+        // payload 是 Vec<RawChange> 的 JSON 文本，字节为数字数组（web 增量原样透传）
         let raw = serde_json::json!([{
             "op": 2,
             "payload": payload.to_string().as_bytes().to_vec()
@@ -343,7 +343,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["name"], "张三");
         assert_eq!(rows[0]["dept"], "IT部");
-        // 游标按服务端回传的序号记，不靠增量包数
+        // 游标按服务端回传的序号记，不靠增量数
         let cur: i64 = c
             .query_row(
                 "SELECT last_seq FROM cursors WHERE resource_id=?1",
@@ -377,7 +377,7 @@ mod tests {
         let b = block(1_700_000_000_000, doc);
         save_blocks_conn(&mut c, RES_HR, std::slice::from_ref(&b), "7").unwrap();
         save_blocks_conn(&mut c, RES_HR, &[b], "7").unwrap();
-        assert_eq!(load_content_conn(&c, RES_HR).unwrap().len(), 1, "重复落同一个增量包不重复计数");
+        assert_eq!(load_content_conn(&c, RES_HR).unwrap().len(), 1, "重复落同一条增量不重复计数");
         // 未登记的锚点（信息库）应拒绝
         assert!(save_blocks_conn(&mut c, a11::model::RESOURCE_ID_INFO.as_i64(), &[], "1").is_err());
     }

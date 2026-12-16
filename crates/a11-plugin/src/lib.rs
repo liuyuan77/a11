@@ -6,7 +6,7 @@
 //!   storage_mode / schema_json）。新增一种资源类型 = 插一行，不改代码不重编译。
 //! - **内置 `IdKind`（0x0000~0x0012）不是插件**：User / Terminal / Resource /
 //!   Department / Server / Flow / Group 等完全集成在代码里，没有插件、不进注册表。
-//! - **网页版**走 `SystemDelta` 定制解码，用不了插件；**女娲桌面**按
+//! - **网页版**走 `DefaultDelta` 定制解码，用不了插件；**女娲桌面**按
 //!   `resource_types.id` 装载插件。
 //! - **Delta 是统一通信底座**，`Delta.id == 0` 即全量包，无需其它标记。
 //!
@@ -56,7 +56,7 @@ pub enum Capability {
     Align,
     /// 生成待 IT 确认的提示项（确认权在人）。
     Review,
-    /// 上传资源增量包（受服务端写权校验，插件自身不写库）。
+    /// 上传资源增量（受服务端写权校验，插件自身不写库）。
     Upload,
 }
 

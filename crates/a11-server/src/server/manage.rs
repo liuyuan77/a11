@@ -424,7 +424,7 @@ struct IdentityTable {
 /// - 审计：`app_log`（真源在信息中心 a11_info.db，中心库内为运行副本）。
 ///
 /// **不在此清单**：IT 资产台账关系副本（it_terminals / 显示器 / it_assets）已废除，
-/// 资产信息只在 `chain` 库的增量包链；显示器已不在终端身份确认名单、中心不收录。
+/// 资产信息只在 `chain` 库的增量链；显示器已不在终端身份确认名单、中心不收录。
 /// macs / disks 是认定锚点（非资产副本），列在「主体」分组。会话表在 `a11_message.db`。
 const READABLE_TABLE_NAMES: &[&str] = &[
     "users",
@@ -588,9 +588,9 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             guid_cols: &[],
         },
         // 资源本体：owner_id 是归属唯一真源，terminal_id 是当前修改终端（0=取 owner 名下首个）。
-        // 增量包只是搬运工、没有权限概念，所以归属只能看这张表。
+        // 增量只是搬运工、没有权限概念，所以归属只能看这张表。
         "resources" => IdentityTable {
-            label: "资源本体：owner_id 是归属唯一真源（增量包只是搬运工、无权限概念）；terminal_id 是当前修改终端",
+            label: "资源本体：owner_id 是归属唯一真源（增量只是搬运工、无权限概念）；terminal_id 是当前修改终端",
             headers: &[
                 "资源 id", "名称", "类型", "拥有者 id", "拥有者", "拥有者种类", "修改终端",
                 "上级", "ref", "状态", "创建时间",
@@ -617,7 +617,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
         },
         // ── 过程（权利怎么转移）──────────────────────────────────────────────
         // 移交单：六步协议的状态机。id 与 flows.id 同值，棒由 flows.holder_id 承载
-        // （老终端 → 服务器 → 新终端），本表只记阶段与载荷。
+        // （老终端 → 服务器 → 新终端），本表只记阶段与负载。
         "resource_migrations" => IdentityTable {
             label: "资源移交单：六步协议状态机（提出→受理冻结→排空→封存→快照→收全确认→提交改归属）",
             headers: &[

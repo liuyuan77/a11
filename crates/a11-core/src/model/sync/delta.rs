@@ -1,18 +1,18 @@
-//! 增量包（Delta）
+//! 增量（Delta）
 //!
-//! 同步的最小原子单元：资源在 `[id, next_id)` 的净变化（中间过程已归并：画了又删只剩删，删了又画只剩画）。
+//! 同步的最小原子单元：资源在 `[id, next_id)` 的净变化。
 //!
 //! `Delta` 是纯载体：`payload` 为不透明字节，不解释内容。结构化视图走
-//! [`Delta::from_value`] / [`Delta::into_value`]，编解码由载荷类型 `T` 的 serde 负责。
+//! [`Delta::from_value`] / [`Delta::into_value`]，编解码由负载类型 `T` 的 serde 负责。
 //!
 //! # 线上序列化（自定义 serde）
 //!
 //! `Delta` 手写 [`serde::Serialize`] / [`serde::Deserialize`]，直接产出 Web 端
-//! 增量包的 JSON 形状：`id/next_id/resource_id` 走 base64 不透明串、
+//! 增量的 JSON 形状：`id/next_id/resource_id` 走 base64 不透明串、
 //! `payload` 为原样 UTF-8 文本（不展开、不 base64）。**领域 Id 的 i64 不直接上线**，
 //! 绕开 JS `Number` 精度问题。payload 内容由发方与收方约定；反序列化只体检区间与 id。
 //!
-//! 线上形状载体为文件内的私有 `DeltaWire`，与 serde impl 同处一室；无需独立 DTO。
+//! 线上 JSON 由 `Delta` 的 serde impl 直出 4 字段（`resource_id/id/next_id/payload`），无需独立 DTO。
 //!
 //! # 端点 id
 //!
@@ -24,8 +24,10 @@
 //!
 //! - `next_id > id`（按裸时间比较，区间非空）
 
-use serde::de::DeserializeOwned;
+use serde::de::{self, DeserializeOwned, MapAccess, Visitor};
+use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::fmt;
 
 use crate::id::{Id, IdKind, TimeId};
 use crate::model::{block_id_from_wire, block_id_to_wire};
@@ -36,7 +38,7 @@ use crate::DefaultId;
 // Delta
 // ============================================================
 
-/// 增量包：资源在 `[id, next_id)` 的净变化载体。
+/// 增量：资源在 `[id, next_id)` 的净变化载体。
 ///
 /// `OFFSET_MS` 与时区 `Id` 保持一致；`resource_id` 复用 [`ResourceId`]
 /// 承载包级归属（行级资源 id 已内嵌在各 `RawChange.payload` 的 `__rid`）。
@@ -49,18 +51,18 @@ pub struct Delta<const OFFSET_MS: i64> {
     pub id: Id<OFFSET_MS>,
     /// 区间终点（开），也是下一汇总起点，`kind = Delta`
     pub next_id: Id<OFFSET_MS>,
-    /// 不透明载荷；格式由使用方定义
+    /// 不透明负载；格式由使用方定义
     pub payload: Vec<u8>,
 }
 
-/// 默认时区下的增量包（增量包链、流程全量变更）。
+/// 默认时区下的增量（增量链、流程全量变更）。
 ///
 /// 时区真源：[`crate::DEFAULT_TZ_OFFSET_MS`]（即 `const_time::DEFAULT_OFFSET_MS`，当前 UTC+8）。
-/// 业务统一用此名，不另设 `Default*` 别名。
-pub type SystemDelta = Delta<{ crate::DEFAULT_TZ_OFFSET_MS }>;
+/// 与 `crate::DefaultId` / `crate::DefaultTimeId` 同属 `Default*` 家族，不设 `System*` 兼容名。
+pub type DefaultDelta = Delta<{ crate::DEFAULT_TZ_OFFSET_MS }>;
 
 impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
-    /// 新建增量包，字节载荷原样存放。
+    /// 新建增量，字节负载原样存放。
     ///
     /// # Panics
     /// `next_id <= id`（区间为空）时 panic。
@@ -74,7 +76,7 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
         Self { resource_id, id, next_id, payload }
     }
 
-    /// 由字节切片构造，切片拷贝进载荷。
+    /// 由字节切片构造，切片拷贝进负载。
     ///
     /// # Panics
     /// 同 [`Self::new`]。
@@ -87,7 +89,7 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
         Self::new(resource_id, id, next_id, bytes.to_vec())
     }
 
-    /// 借用载荷字节，不拷贝。
+    /// 借用负载字节，不拷贝。
     pub fn as_bytes(&self) -> &[u8] {
         &self.payload
     }
@@ -102,77 +104,98 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
         Ok(Self::new(resource_id, id, next_id, serde_json::to_vec(value)?))
     }
 
-    /// 按调用方指定的 `T` 反序列化载荷。
+    /// 按调用方指定的 `T` 反序列化负载。
     pub fn into_value<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
         serde_json::from_slice(self.as_bytes())
     }
 }
 
 // ============================================================
-// 线上形状载体（私有 DTO，仅服务于 Delta 的 serde）
+// 线上 serde：直接产出/消费 4 字段 JSON，无中间 DTO
 // ============================================================
 
-/// 增量包的线上 JSON 形状：三个 id 走 base64 句柄，payload 为原样 UTF-8 文本。
-///
-/// 本类型不再对外导出；字段名与顺序即线上协议，改动会破坏前后端握手。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct DeltaWire {
-    resource_id: String,
-    id: String,
-    next_id: String,
-    payload: String,
-}
-
-impl DeltaWire {
-    /// 领域 → 线上：三个 id 走 base64，payload 按 UTF-8 文本原样透传。
-    fn from_domain<const OFFSET_MS: i64>(cs: &Delta<OFFSET_MS>) -> Result<Self, String> {
-        let payload = std::str::from_utf8(&cs.payload)
-            .map_err(|e| format!("增量包载荷非 UTF-8 文本：{e}"))?
-            .to_owned();
-        Ok(Self {
-            resource_id: block_id_to_wire(cs.resource_id.as_i64()),
-            id: block_id_to_wire(cs.id.time_bits()),
-            next_id: block_id_to_wire(cs.next_id.time_bits()),
-            payload,
-        })
-    }
-
-    /// 线上 → 领域：解析三个 id 并校验区间，payload 文本原样转回字节。
-    fn into_domain<const OFFSET_MS: i64>(self) -> Result<Delta<OFFSET_MS>, String> {
-        if self.resource_id.is_empty() {
-            return Err("增量包缺少 resource_id（上层归属必填）".to_string());
-        }
-        let resource_id_raw = block_id_from_wire(&self.resource_id)
-            .ok_or_else(|| format!("增量包 resource_id 非法：{}", self.resource_id))?;
-        let id_raw = block_id_from_wire(&self.id)
-            .ok_or_else(|| format!("增量包 id 非法：{}", self.id))?;
-        let next_id_raw = block_id_from_wire(&self.next_id)
-            .ok_or_else(|| format!("增量包 next_id 非法：{}", self.next_id))?;
-        if next_id_raw <= id_raw {
-            return Err(format!("增量包区间非法：next_id({next_id_raw}) <= id({id_raw})"));
-        }
-        Ok(Delta::from_bytes(
-            ResourceId::new(DefaultId::from_raw(resource_id_raw)),
-            TimeId::new(id_raw).to_id(IdKind::Delta),
-            TimeId::new(next_id_raw).to_id(IdKind::Delta),
-            self.payload.as_bytes(),
-        ))
-    }
-}
-
-/// 线上序列化：产出 Web 增量包 JSON（base64 句柄 + 原样 payload 文本）。
+/// 线上序列化：4 字段 JSON（三个 id 走 base64 句柄，payload 原样 UTF-8 文本）。
 impl<const OFFSET_MS: i64> Serialize for Delta<OFFSET_MS> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let wire = DeltaWire::from_domain(self).map_err(serde::ser::Error::custom)?;
-        wire.serialize(serializer)
+        let payload = std::str::from_utf8(&self.payload)
+            .map_err(serde::ser::Error::custom)?;
+        let mut state = serializer.serialize_struct("Delta", 4)?;
+        state.serialize_field("resource_id", &block_id_to_wire(self.resource_id.as_i64()))?;
+        state.serialize_field("id", &block_id_to_wire(self.id.time_bits()))?;
+        state.serialize_field("next_id", &block_id_to_wire(self.next_id.time_bits()))?;
+        state.serialize_field("payload", &payload)?;
+        state.end()
     }
 }
 
-/// 线上反序列化：经 `DeltaWire` 还原，做 id/区间体检，payload 原样转字节。
+/// 线上反序列化：读 4 字段，做 id/区间体检，payload 原样转字节。
 impl<'de, const OFFSET_MS: i64> Deserialize<'de> for Delta<OFFSET_MS> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let wire = DeltaWire::deserialize(deserializer)?;
-        wire.into_domain().map_err(serde::de::Error::custom)
+        struct DeltaVisitor<const OFFSET_MS: i64>;
+
+        impl<'de, const OFFSET_MS: i64> Visitor<'de> for DeltaVisitor<OFFSET_MS> {
+            type Value = Delta<OFFSET_MS>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("包含 resource_id/id/next_id/payload 的增量 JSON")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut resource_id: Option<String> = None;
+                let mut id: Option<String> = None;
+                let mut next_id: Option<String> = None;
+                let mut payload: Option<String> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "resource_id" => resource_id = Some(map.next_value()?),
+                        "id" => id = Some(map.next_value()?),
+                        "next_id" => next_id = Some(map.next_value()?),
+                        "payload" => payload = Some(map.next_value()?),
+                        _ => {
+                            let _: de::IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+
+                let resource_id =
+                    resource_id.ok_or_else(|| de::Error::missing_field("resource_id"))?;
+                if resource_id.is_empty() {
+                    return Err(de::Error::custom("增量缺少 resource_id（上层归属必填）"));
+                }
+                let resource_id_raw = block_id_from_wire(&resource_id)
+                    .ok_or_else(|| de::Error::custom(format!("增量 resource_id 非法：{resource_id}")))?;
+
+                let id = id.ok_or_else(|| de::Error::missing_field("id"))?;
+                let id_raw = block_id_from_wire(&id)
+                    .ok_or_else(|| de::Error::custom(format!("增量 id 非法：{id}")))?;
+
+                let next_id = next_id.ok_or_else(|| de::Error::missing_field("next_id"))?;
+                let next_id_raw = block_id_from_wire(&next_id)
+                    .ok_or_else(|| de::Error::custom(format!("增量 next_id 非法：{next_id}")))?;
+
+                if next_id_raw <= id_raw {
+                    return Err(de::Error::custom(format!(
+                        "增量区间非法：next_id({next_id_raw}) <= id({id_raw})"
+                    )));
+                }
+
+                let payload = payload.ok_or_else(|| de::Error::missing_field("payload"))?;
+
+                Ok(Delta::from_bytes(
+                    ResourceId::new(DefaultId::from_raw(resource_id_raw)),
+                    TimeId::new(id_raw).to_id(IdKind::Delta),
+                    TimeId::new(next_id_raw).to_id(IdKind::Delta),
+                    payload.as_bytes(),
+                ))
+            }
+        }
+
+        deserializer.deserialize_struct(
+            "Delta",
+            &["resource_id", "id", "next_id", "payload"],
+            DeltaVisitor::<OFFSET_MS>,
+        )
     }
 }
 
@@ -240,7 +263,7 @@ mod tests {
         let bytes = [1u8, 2, 3, 4];
         let c = Delta::from_bytes(rid(OWNER), tid(10), tid(20), &bytes);
         assert_eq!(c.as_bytes(), &bytes);
-        // 入参已拷贝，改动不影响载荷
+        // 入参已拷贝，改动不影响负载
         let mut src = bytes;
         src[0] = 9;
         assert_eq!(src[0], 9);
@@ -259,7 +282,7 @@ mod tests {
 
     #[test]
     fn test_value_decode_error_surfaces() {
-        // 空载荷无法解码为 Point，错误原样上抛
+        // 空负载无法解码为 Point，错误原样上抛
         let c = empty_cs(10, 20);
         assert!(c.into_value::<Point>().is_err());
     }
@@ -283,17 +306,15 @@ mod tests {
         assert_eq!(back[0].resource_id(), Some(100));
     }
 
-    // ---------- 自定义 serde（线上 JSON = DeltaWire 形状）----------
+    // ---------- 自定义 serde（线上 JSON 直出 4 字段）----------
 
     #[test]
     fn test_serde_wire_json_shape() {
         let changes = normalize_changes(vec![RawChange::alive(150, br#"{"msg":"hi"}"#.to_vec())]);
         let cs = Delta::from_value(rid(OWNER), tid(10), tid(20), &changes).unwrap();
 
-        // 领域 Delta 直接序列化的 JSON，与显式转 DeltaWire 的形状一致
+        // 领域 Delta 直接序列化即为线上 JSON
         let direct = serde_json::to_string(&cs).unwrap();
-        let via_wire = serde_json::to_string(&DeltaWire::from_domain(&cs).unwrap()).unwrap();
-        assert_eq!(direct, via_wire, "Delta 的线上 JSON 与 DeltaWire 完全同形");
 
         // 字段断言：base64 句柄 + 原样 payload 文本，不含裸 i64、不展开 changes
         let value: serde_json::Value = serde_json::from_str(&direct).unwrap();
@@ -319,13 +340,14 @@ mod tests {
         let payload = br#"[{"msg":"hi","__rid":150}]"#;
         let cs = Delta::from_bytes(rid(OWNER), tid(100), tid(200), payload);
 
-        let wire = DeltaWire::from_domain(&cs).unwrap();
-        assert_eq!(wire.resource_id, block_id_to_wire(OWNER));
-        assert_eq!(wire.id, block_id_to_wire(100));
-        assert_eq!(wire.next_id, block_id_to_wire(200));
-        assert_eq!(wire.payload, std::str::from_utf8(payload).unwrap());
+        let json = serde_json::to_string(&cs).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["resource_id"], a11_wire_id(OWNER));
+        assert_eq!(value["id"], a11_wire_id(100));
+        assert_eq!(value["next_id"], a11_wire_id(200));
+        assert_eq!(value["payload"].as_str().unwrap(), std::str::from_utf8(payload).unwrap());
 
-        let back = wire.into_domain::<U>().unwrap();
+        let back: Delta<U> = serde_json::from_str(&json).unwrap();
         assert_eq!(back.resource_id, rid(OWNER));
         assert_eq!(back.id.time_bits(), 100);
         assert_eq!(back.next_id.time_bits(), 200);

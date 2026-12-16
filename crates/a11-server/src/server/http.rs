@@ -29,7 +29,7 @@ use crate::api;
 use crate::state::AppState;
 
 pub(crate) const COOKIE_NAME: &str = "a11_sid";
-/// 请求体上限（聊天消息等 JSON 载荷足够）
+/// 请求体上限（聊天消息等 JSON 负载足够）
 const MAX_BODY: usize = 32 * 1024 * 1024;
 const FRONTEND_DIR: &str = "frontend";
 

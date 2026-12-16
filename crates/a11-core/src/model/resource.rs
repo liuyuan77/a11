@@ -36,12 +36,12 @@ impl From<DefaultId> for ResourceId {
 }
 
 // ============================================================
-// 固定资源锚点 ID（包级 resource_id，2026-12-15 增量包库合并定稿）
+// 固定资源锚点 ID（包级 resource_id，2026-12-15 增量库合并定稿）
 // ============================================================
 //
 // 信息中心 / 资源调度中心（原身份库）/ 人事 / IT 各分配一个固定 ID，
 // kind = Resource(0x0002)、time = 1/2/3/4。它们是这几份「广义资源」在上层
-// 归属 / 分发 / 接收比对中的真源：增量包自带 resource_id = 「这是谁的货」，
+// 归属 / 分发 / 接收比对中的真源：增量自带 resource_id = 「这是谁的货」，
 // 与 resources.owner_id（拥有者，随移交变）是两个维度。
 // int 编码 = (0x0002 << 48) | time。
 //
@@ -106,7 +106,7 @@ pub struct Resource {
     pub kind_id: DefaultId,
     /// 归属（组或用户），缺省表示顶层
     pub parent_id: Option<DefaultId>,
-    /// 数据载荷（格式由 ResourceKind.decoder 决定）
+    /// 数据负载（格式由 ResourceKind.decoder 决定）
     pub payload: Vec<u8>,
 }
 

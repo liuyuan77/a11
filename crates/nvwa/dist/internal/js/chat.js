@@ -79,7 +79,7 @@ function renderMsgs() {
     // 服务端 sender_name 存的是登录名（手机号），优先按 id 查通讯录真实姓名
     const u = userById(m.sender_id);
     const sender = u ? displayName(u) : (m.sender_name || '?');
-    // state=2 表示已撤回：增量包不可变，正文不再展示，只留作废痕迹
+    // state=2 表示已撤回：增量不可变，正文不再展示，只留作废痕迹
     const recalled = m.state === 2;
     const bubble = recalled
       ? '<div class="bubble recalled">已撤回</div>'

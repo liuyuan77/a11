@@ -1,12 +1,12 @@
 /* 内容同步：把盘古定向下发的人事 / IT 内容拉到本地并落库（仅女娲壳内）。
  *
  * 链路（用户 2026-12-07 定调）：
- *   盘古勾选内容 + 指定人 → 服务器存增量包（只投给该人）+ 开流程（holder=目标人）
- *   → 目标设备登录（收到 ready）→ 这里拉增量包 → 交给壳落本地
+ *   盘古勾选内容 + 指定人 → 服务器存增量（只投给该人）+ 开流程（holder=目标人）
+ *   → 目标设备登录（收到 ready）→ 这里拉增量 → 交给壳落本地
  *   → 回执 ack_dispatch → 流程办结。
  *
  * 只在内部页（离线版）执行：外链网页版没有壳，写不了本地库；纯浏览器更不行。
- * 定向增量包与公开增量包混在一条链上，游标必须用服务端回传的 cursor（序号会跳号）。
+ * 定向增量与公开增量混在一条链上，游标必须用服务端回传的 cursor（序号会跳号）。
  *
  * 去 scope 后两类内容按广义资源锚点 i64 区分（IdKind::Resource<<48 | time）：
  * HR = (0x0002<<48)|3，IT = (0x0002<<48)|4。与服务端 chain.deltas.resource_id 同维度。
@@ -33,7 +33,7 @@ async function syncContent() {
         blocks: deltas,
         cursor: (resp && resp.cursor) || ''
       });
-      console.log('[content]', src.name, '落本地', n, '增量包');
+      console.log('[content]', src.name, '落本地', n, '增量');
     } catch (e) {
       // 服务器判无权限 → 本机拿不到这个资源，按现状收手即可（清单本身已说明）。
       console.warn('[content]', src.name, '未取到（服务器拒绝或无发布）', e);

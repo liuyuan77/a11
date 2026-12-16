@@ -4,8 +4,8 @@
 //!
 //! 分发不是广播：盘古在本地选好内容、指定一个接收人，内容要一直等到**那个人的
 //! 设备上线**才算送到。这与流程的语义完全对上——
-//! `initiator = 0 号（盘古）`、`holder = 目标人`、内容增量包挂在流程时间轴上，
-//! 目标设备出现（登录）→ 拉流程 + 取增量包 → 落本地 → 回执 `AckDispatch` 办结。
+//! `initiator = 0 号（盘古）`、`holder = 目标人`、内容增量挂在流程时间轴上，
+//! 目标设备出现（登录）→ 拉流程 + 取增量 → 落本地 → 回执 `AckDispatch` 办结。
 //! 用户 2026-12-07 定调：「内容大一点的流程」。
 //!
 //! # 谁能发起
@@ -15,9 +15,9 @@
 //!
 //! # 投递边界
 //!
-//! 增量包进链时写 `target_user = 目标人`；拉取侧（`pull_hr_blocks` / `pull_it_blocks`）
-//! 只放行 `target_user=0（公开）` 与 `target_user=我` 的增量包。因此目标出现前，
-//! 这几个增量包对任何人（包括发起人自己）都不可拉——「等设备出现」是真的等。
+//! 增量进链时写 `target_user = 目标人`；拉取侧（`pull_hr_blocks` / `pull_it_blocks`）
+//! 只放行 `target_user=0（公开）` 与 `target_user=我` 的增量。因此目标出现前，
+//! 这几条增量对任何人（包括发起人自己）都不可拉——「等设备出现」是真的等。
 
 use std::sync::Arc;
 
@@ -26,7 +26,7 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::json;
 
 use a11::model::{
-    block_id_to_wire, DispatchView, RawChange, ServerMsg, SystemDelta, RESOURCE_ID_HR,
+    block_id_to_wire, DispatchView, RawChange, ServerMsg, DefaultDelta, RESOURCE_ID_HR,
 };
 use a11::util::{to_raw, to_wire};
 
@@ -68,14 +68,14 @@ fn require_target(state: &AppState, target: i64) -> Result<()> {
     Ok(())
 }
 
-/// 盘古发起一次定向分发：写增量包（只投给目标）+ 开一条流程（holder=目标人）。
+/// 盘古发起一次定向分发：写增量（只投给目标）+ 开一条流程（holder=目标人）。
 pub(crate) fn dispatch_content(
     state: &AppState,
     session: &Arc<Session>,
     resource_id: i64,
     target: &str,
     summary: &str,
-    delta: &SystemDelta,
+    delta: &DefaultDelta,
 ) -> Result<Vec<ServerMsg>> {
     let me = require_pangu_channel(state, session)?;
     let target_raw = to_raw(target)?;
@@ -86,13 +86,13 @@ pub(crate) fn dispatch_content(
     }
     let changes: Vec<RawChange> = delta.into_value()?;
     if changes.is_empty() {
-        return Err(anyhow!("内容增量包为空：没有可下发的变化"));
+        return Err(anyhow!("内容增量为空：没有可下发的变化"));
     }
     // 服务器按包上 resource_id 路由分发：必须与目标锚点一致，防「张三的货给了李四」。
     let got_raw = delta.resource_id.as_i64();
     if got_raw != resource_id {
         return Err(anyhow!(
-            "增量包 resource_id({got_raw}) 与目标锚点({resource_id}) 不符"
+            "增量 resource_id({got_raw}) 与目标锚点({resource_id}) 不符"
         ));
     }
 
@@ -100,7 +100,7 @@ pub(crate) fn dispatch_content(
     crate::api_sync::ensure_chain_for(state, resource_id)?;
     let is_full = delta.id.time_bits() == 0;
     let count = changes.len();
-    // Delta 自定义 serde 直接产出 Web 增量包 JSON，不再中转。
+    // Delta 自定义 serde 直接产出 Web 增量 JSON，不再中转。
     let payload = serde_json::to_string(delta)?;
     let now = a11::util::datetime_i64();
     let uploader = to_wire(me);
@@ -318,7 +318,7 @@ mod tests {
         s
     }
 
-    fn sample_block(now: i64) -> SystemDelta {
+    fn sample_block(now: i64) -> DefaultDelta {
         Delta::from_value(
             RESOURCE_ID_HR,
             SystemTimeId::new(now - 1).to_id(IdKind::Delta),
@@ -359,7 +359,7 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(n, 1);
-            assert_eq!(target, 100, "增量包必须只投给目标人");
+            assert_eq!(target, 100, "增量必须只投给目标人");
             let holder: i64 = db
                 .query_row("SELECT holder_id FROM main.flows WHERE id=?1", params![to_raw(&flow_id).unwrap()], |r| r.get(0))
                 .unwrap();
@@ -368,9 +368,9 @@ mod tests {
 
         // 目标拉得到；非目标拉不到；发起人自己也拉不到
         let (t_blocks, _) = pull_blocks(&st, RES_HR, 100);
-        assert_eq!(t_blocks.len(), 1, "目标应拉到 1 增量包");
+        assert_eq!(t_blocks.len(), 1, "目标应拉到 1 增量");
         let (other_blocks, _) = pull_blocks(&st, RES_HR, 200);
-        assert_eq!(other_blocks.len(), 0, "非目标不应拉到定向增量包");
+        assert_eq!(other_blocks.len(), 0, "非目标不应拉到定向增量");
         let (pangu_blocks, _) = pull_blocks(&st, RES_HR, 0);
         assert_eq!(pangu_blocks.len(), 0, "发起人也不应拉到（内容只给目标）");
 
@@ -420,7 +420,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 公开增量包与定向增量包并存：目标能看到全部，别人只看得到公开的。
+    /// 公开增量与定向增量并存：目标能看到全部，别人只看得到公开的。
     #[test]
     fn public_and_targeted_blocks_mix() {
         let (st, dir) = test_state("mix");
@@ -429,7 +429,7 @@ mod tests {
         let pangu = session(&st, "0");
         let now = 1_700_000_000_000i64;
 
-        // 先往链上放一个公开增量包（模拟日常链），再定向一个增量包给 100。
+        // 先往链上放一个公开增量（模拟日常链），再定向一条增量给 100。
         crate::api_sync::ensure_chain_for(&st, RES_HR).unwrap();
         {
             let db = st.db.lock().unwrap();
@@ -451,11 +451,11 @@ mod tests {
         let (b100, _) = pull_blocks(&st, RES_HR, 100);
         let (b200, _) = pull_blocks(&st, RES_HR, 200);
         assert_eq!(b100.len(), 2, "目标：公开 + 定向");
-        assert_eq!(b200.len(), 1, "非目标：只有公开增量包");
+        assert_eq!(b200.len(), 1, "非目标：只有公开增量");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn pull_blocks(state: &AppState, resource_id: i64, me: i64) -> (Vec<SystemDelta>, String) {
+    fn pull_blocks(state: &AppState, resource_id: i64, me: i64) -> (Vec<DefaultDelta>, String) {
         let msgs = crate::api_resource::pull_scope_blocks(state, resource_id, me, "", 200).unwrap();
         match &msgs[0] {
             ServerMsg::HrDeltas { deltas, cursor, .. } => (deltas.clone(), cursor.clone()),

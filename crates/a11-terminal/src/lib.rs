@@ -313,13 +313,13 @@ impl LocalTerminal {
         }
     }
 
-    /// 组装终端确认流程的采集增量包（asset / nvwa 共用，唯一一份）。
+    /// 组装终端确认流程的采集增量（asset / nvwa 共用，唯一一份）。
     ///
     /// - 资源 = 本机终端 id（hello 认定后的 `Terminal` 资源），op = 2（Update）；
     /// - payload = IT 协议固定列 JSON（与服务端 `IT_ASSET_COLUMNS` 对齐），
     ///   人工确认字段一律留空 / 0——机器采集的字段机器填，人工字段 IT 填；
     /// - `id` / `end` = 当前北京时间 time-id（非全量包 `"0"`，不触发归档）。
-    pub fn asset_block(&self, terminal_id: i64, now: i64) -> a11::model::SystemDelta {
+    pub fn asset_block(&self, terminal_id: i64, now: i64) -> a11::model::DefaultDelta {
         use a11::model::{ChangeOp, Delta, IdKind, RawChange, SystemTimeId};
         let payload = serde_json::json!({
             "__rid": terminal_id,
@@ -341,17 +341,17 @@ impl LocalTerminal {
             "purchase_date": 0,
         });
         // 包级归属：采集内容是 IT 资产台账，走 IT 资源固定 ID（以流程发给 IT）。
-        // 单条变更的最小区间：next_id 必须严格大于 id（Delta::new 校验增量包区间）。
+        // 单条变更的最小区间：next_id 必须严格大于 id（Delta::new 校验增量区间）。
         Delta::from_value(
             a11::model::RESOURCE_ID_IT,
             SystemTimeId::new(now - 1).to_id(IdKind::Delta),
             SystemTimeId::new(now).to_id(IdKind::Delta),
             &vec![RawChange {
-                op: ChangeOp::Update, // 设备已握手登记，本增量包覆盖资产字段
+                op: ChangeOp::Update, // 设备已握手登记，本增量覆盖资产字段
                 payload: payload.to_string().into_bytes(),
             }],
         )
-        .expect("采集增量包载荷编码不应失败")
+        .expect("采集增量负载编码不应失败")
     }
 }
 
