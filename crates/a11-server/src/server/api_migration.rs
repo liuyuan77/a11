@@ -35,7 +35,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use rusqlite::{params, OptionalExtension};
 
-use a11::model::{block_id_from_wire, ServerMsg, DefaultDelta};
+use a11::model::{block_id_from_wire, ServerMsg, Delta};
 use a11::util::{datetime_text, to_raw, to_wire};
 
 use crate::flow_engine::{self, FlowSpec};
@@ -819,7 +819,7 @@ pub(crate) fn seal_migration(
     session: &Arc<Session>,
     migration_id: &str,
     device_id: &str,
-    block: &DefaultDelta,
+    block: &Delta,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
     let mig_id = raw_id(migration_id, "移交单 id")?;
@@ -1477,7 +1477,7 @@ mod tests {
         s
     }
 
-    fn block(end: &str) -> DefaultDelta {
+    fn block(end: &str) -> Delta {
         let end_raw = end.parse::<i64>().unwrap_or(0);
         Delta::from_value(
             a11::model::ResourceId::new(a11::model::Id::from_raw(1)),

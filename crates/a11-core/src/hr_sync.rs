@@ -17,8 +17,7 @@
 use serde_json::{Map, Value};
 
 use crate::model::{
-    normalize_changes, parse_id, Delta, IdKind, RawChange, DefaultDelta, SystemTimeId,
-    RESOURCE_ID_HR,
+    normalize_changes, parse_id, Delta, IdKind, RawChange, SystemTimeId, RESOURCE_ID_HR,
 };
 use crate::model::ChangeOp;
 
@@ -156,7 +155,7 @@ pub fn compress_actions(actions: &[HrAction]) -> Result<Vec<RawChange>, String> 
 /// 服务端按 `id.time_bits() == 0` 识别全量包，游标仍透传裸时间。
 /// 包级 `resource_id` 固定为人事资源锚点（这些增量来自人事库）；
 /// 行资源 id 内嵌在 `RawChange.payload` 的 `__rid`，wire 不单列字段。
-pub fn to_wire_changes(changes: Vec<RawChange>, start: &str, next_id: &str) -> DefaultDelta {
+pub fn to_wire_changes(changes: Vec<RawChange>, start: &str, next_id: &str) -> Delta {
     let start_raw = start.parse::<i64>().unwrap_or(0);
     let next_raw = next_id.parse::<i64>().unwrap_or(0);
     Delta::from_value(
@@ -169,7 +168,7 @@ pub fn to_wire_changes(changes: Vec<RawChange>, start: &str, next_id: &str) -> D
 }
 
 /// 一步到位：动作列表 → 压缩 → 线上增量。
-pub fn actions_to_changes(actions: &[HrAction], start: &str, next_id: &str) -> Result<DefaultDelta, String> {
+pub fn actions_to_changes(actions: &[HrAction], start: &str, next_id: &str) -> Result<Delta, String> {
     let changes = compress_actions(actions)?;
     Ok(to_wire_changes(changes, start, next_id))
 }

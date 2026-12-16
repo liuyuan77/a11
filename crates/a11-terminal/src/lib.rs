@@ -319,7 +319,7 @@ impl LocalTerminal {
     /// - payload = IT 协议固定列 JSON（与服务端 `IT_ASSET_COLUMNS` 对齐），
     ///   人工确认字段一律留空 / 0——机器采集的字段机器填，人工字段 IT 填；
     /// - `id` / `end` = 当前北京时间 time-id（非全量包 `"0"`，不触发归档）。
-    pub fn asset_block(&self, terminal_id: i64, now: i64) -> a11::model::DefaultDelta {
+    pub fn asset_block(&self, terminal_id: i64, now: i64) -> a11::model::Delta {
         use a11::model::{ChangeOp, Delta, IdKind, RawChange, SystemTimeId};
         let payload = serde_json::json!({
             "__rid": terminal_id,

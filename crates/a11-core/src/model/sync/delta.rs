@@ -54,11 +54,6 @@ pub struct Delta {
     pub payload: Vec<u8>,
 }
 
-/// 默认时区下的增量。
-///
-/// `Default*` 家族成员；时区取引用 const-time 时指定的时区（默认 BEIJING）。
-pub type DefaultDelta = Delta;
-
 impl Delta {
     /// 新建增量，字节负载原样存放。
     ///

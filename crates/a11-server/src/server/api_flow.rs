@@ -27,7 +27,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use rusqlite::params;
 
-use a11::model::{block_id_from_wire, block_id_to_wire, FlowView, RawChange, ServerMsg, DefaultDelta};
+use a11::model::{block_id_from_wire, block_id_to_wire, FlowView, RawChange, ServerMsg, Delta};
 use a11::util::{to_raw, to_wire};
 
 use crate::flow_engine::{self, FlowSpec};
@@ -41,7 +41,7 @@ struct ConfirmPayload {
     device_id: String,
     /// 基线游标（增量的起点 id），供拥有者设备做三方合并的 merge-base。
     base: String,
-    delta: DefaultDelta,
+    delta: Delta,
     /// 提交人（登录 uid，raw；0 = 1 号匿名资产工具）
     #[serde(default)]
     submitter: i64,
@@ -210,7 +210,7 @@ pub(crate) fn submit_flow(
     state: &AppState,
     session: &Arc<Session>,
     device_id: &str,
-    block: &DefaultDelta,
+    block: &Delta,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
     let me_raw = to_raw(&me)?;
@@ -429,7 +429,7 @@ pub(crate) fn resolve_flow(
     session: &Arc<Session>,
     flow_id: &str,
     device_id: &str,
-    block: &DefaultDelta,
+    block: &Delta,
     owner_wire: &str,
 ) -> Result<Vec<ServerMsg>> {
     let uploader = session.current_uid()?;
@@ -639,7 +639,7 @@ mod tests {
     use a11::model::{ChangeOp, ClientMsg, Delta, IdKind, RawChange, SystemTimeId};
     use std::time::Duration;
 
-    fn sample_block() -> DefaultDelta {
+    fn sample_block() -> Delta {
         Delta::from_value(
             a11::model::ResourceId::new(a11::model::Id::from_raw(1)),
             SystemTimeId::new(100).to_id(IdKind::Delta),
@@ -650,7 +650,7 @@ mod tests {
     }
 
     /// 一台设备的采集增量（resource = 设备 id，payload 含终端资产列）。
-    fn device_block(tid: i64, now: i64) -> DefaultDelta {
+    fn device_block(tid: i64, now: i64) -> Delta {
         let payload = serde_json::json!({
             "__rid": tid,
             "terminal_id": tid,

@@ -47,7 +47,7 @@ pub use resource::{
     RESOURCE_ID_IDENTITY, RESOURCE_ID_INFO, RESOURCE_ID_IT, RESOURCE_ID_SCHEDULE,
 };
 
-pub use sync::{normalize_changes, DefaultDelta, Delta, RawChange};
+pub use sync::{normalize_changes, Delta, RawChange};
 
 pub use messages::{
     ClientMsg, DepartmentView, DeviceInfo, DeviceUserView, DispatchView, FlowRow, FlowStepRow,

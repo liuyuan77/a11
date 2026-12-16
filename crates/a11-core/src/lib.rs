@@ -69,7 +69,7 @@ pub use rusqlite;
 /// `tz-beijing`（默认）/ `tz-utc` feature 决定，当前构建默认 = 北京时间（UTC+8）。
 ///
 /// 这是全项目唯一的时区偏移真源。业务代码不要直接写 `Timezone::BEIJING`
-/// 或裸数字，一律走 [`DefaultTimeId`] / [`DefaultId`] / [`sync::DefaultDelta`] 等别名；
+/// 或裸数字，一律走 [`DefaultTimeId`] / [`DefaultId`] / [`sync::Delta`] 等默认时区类型；
 /// 兼容名 `SYSTEM_TZ_OFFSET_MS` 由 `system.rs` 重导出，两者值恒等。
 pub const DEFAULT_TZ_OFFSET_MS: i64 = const_time::DEFAULT_OFFSET_MS;
 
@@ -77,9 +77,6 @@ pub const DEFAULT_TZ_OFFSET_MS: i64 = const_time::DEFAULT_OFFSET_MS;
 /// 业务口 HTTPS 42024（管理口 42025 只绑 127.0.0.1，不对外）。
 /// 所有客户端（nvwa / asset / pangu）的预填与示例一律取此常量，不再散写 IP。
 pub const DEFAULT_SERVER_URL: &str = "https://10.17.0.55:42024";
-
-/// 默认时区下的增量（定义在 [`sync::Delta`]，根级别名与其他 `Default*` 类型并列）。
-pub use sync::DefaultDelta;
 
 /// 默认时区下的资源标识（定义在 [`model::ResourceId`]，`Default*` 家族成员）。
 pub use model::DefaultResourceId;

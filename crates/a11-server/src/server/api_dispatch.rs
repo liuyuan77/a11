@@ -26,7 +26,7 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::json;
 
 use a11::model::{
-    block_id_to_wire, DispatchView, RawChange, ServerMsg, DefaultDelta, RESOURCE_ID_HR,
+    block_id_to_wire, DispatchView, RawChange, ServerMsg, Delta,
 };
 use a11::util::{to_raw, to_wire};
 
@@ -75,7 +75,7 @@ pub(crate) fn dispatch_content(
     resource_id: i64,
     target: &str,
     summary: &str,
-    delta: &DefaultDelta,
+    delta: &Delta,
 ) -> Result<Vec<ServerMsg>> {
     let me = require_pangu_channel(state, session)?;
     let target_raw = to_raw(target)?;
@@ -276,7 +276,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    use a11::model::{ChangeOp, Delta, IdKind, SystemTimeId};
+    use a11::model::{ChangeOp, Delta, IdKind, SystemTimeId, RESOURCE_ID_HR};
     use a11::util::to_raw;
     use crate::api_resource::{RES_HR, RES_SCHEDULE};
 
@@ -318,7 +318,7 @@ mod tests {
         s
     }
 
-    fn sample_block(now: i64) -> DefaultDelta {
+    fn sample_block(now: i64) -> Delta {
         Delta::from_value(
             RESOURCE_ID_HR,
             SystemTimeId::new(now - 1).to_id(IdKind::Delta),
@@ -455,7 +455,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn pull_blocks(state: &AppState, resource_id: i64, me: i64) -> (Vec<DefaultDelta>, String) {
+    fn pull_blocks(state: &AppState, resource_id: i64, me: i64) -> (Vec<Delta>, String) {
         let msgs = crate::api_resource::pull_scope_blocks(state, resource_id, me, "", 200).unwrap();
         match &msgs[0] {
             ServerMsg::HrDeltas { deltas, cursor, .. } => (deltas.clone(), cursor.clone()),

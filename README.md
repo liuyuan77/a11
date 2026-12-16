@@ -249,7 +249,7 @@ HTTP 层基于 **Axum 0.8**（`axum-server 0.7` 提供进程内 rustls，`tower-
 中间件分两层：API 路由挂 CORS（同源放行、白名单回显、OPTIONS 预检 204），全局挂安全响应头（nosniff / DENY / no-referrer / CSP / no-cache，HTTPS 下追加 HSTS）；请求体上限 32 MB。
 会话 Cookie `a11_sid` 首次访问签发，HttpOnly + SameSite=Lax，对外 HTTPS 时追加 Secure。连接默认 keep-alive，150ms 轮询不再每请求重建 TCP 连接。
 
-命令与事件的 JSON 形状沿用协议：请求带 `cmd`，事件带 `evt`，`ClientMsg` / `ServerMsg` 定义于 `crates/a11-core/src/model/messages.rs`，增量 `DefaultDelta` 定义于 `crates/a11-core/src/model/sync/delta.rs`。
+命令与事件的 JSON 形状沿用协议：请求带 `cmd`，事件带 `evt`，`ClientMsg` / `ServerMsg` 定义于 `crates/a11-core/src/model/messages.rs`，增量 `Delta` 定义于 `crates/a11-core/src/model/sync/delta.rs`。
 主要命令：`login` / `logout` / `resume` / `change_password` / `list_users` / `list_conversations` / `create_conversation` / `send_message` / `list_messages` / `pull_blocks` / `id_card_query` / `create_user`；
 主要事件：`ready` / `ok` / `error` / `users` / `conversations` / `conversation_created` / `message` / `messages` / `blocks` / `offline_delivered`。
 
@@ -257,7 +257,7 @@ HTTP 层基于 **Axum 0.8**（`axum-server 0.7` 提供进程内 rustls，`tower-
 
 **历史分页**：`list_messages { conv_id, before, limit }` 按消息 id 倒序取一页，`before` 为空表示从最新开始；响应 `messages` 携带按 id 升序的 `messages` 与 `has_more`，前端「加载更早」按钮用首条 id 作下一页游标。
 
-**增量同步**：领域 `Block[id,end)` 已接入在线协议。`pull_blocks { cursors, limit }` 的 `cursors` 是 `HashMap<会话资源id, 下一条增量起点>`（wire 串，空 map = 所有可见会话从头拉），**一个群一份会话资源、游标按资源分开记**；返回 `blocks: Vec<DefaultDelta>`（`DefaultDelta` 定义于 `crates/a11-core/src/model/sync/delta.rs`，id 用十进制串、payload 用文本编码，避开 JS 精度问题），前端按增量 `end` 推进各自游标。旧 `message` 实时推送通道保留，二者按 id 去重。人事 / IT 另有 `pull_hr_blocks` / `pull_it_blocks` 从 `a11_chain.db` 对应链拉取。
+**增量同步**：领域 `Delta[id,next_id)` 已接入在线协议。`pull_blocks { cursors, limit }` 的 `cursors` 是 `HashMap<会话资源id, 下一条增量起点>`（wire 串，空 map = 所有可见会话从头拉），**一个群一份会话资源、游标按资源分开记**；返回 `blocks: Vec<Delta>`（`Delta` 定义于 `crates/a11-core/src/model/sync/delta.rs`，三个 id 走 base64 句柄避开 JS 精度问题、payload 为 UTF-8 文本），前端按增量 `next_id` 推进各自游标。旧 `message` 实时推送通道保留，二者按 id 去重。人事 / IT 另有 `pull_hr_blocks` / `pull_it_blocks` 从 `a11_chain.db` 对应链拉取。
 
 ## 领域内核
 
@@ -265,7 +265,7 @@ HTTP 层基于 **Axum 0.8**（`axum-server 0.7` 提供进程内 rustls，`tower-
 
 - **自有基元排它**：`Id<OFFSET_MS>` 为 i64 位编码（14 位 kind + 48 位时间），负数表示删除；`DateTime<OFFSET_MS>` 以 2000-03-01 本地零点为基准；`Rgba8` / `SignalStatus` / `Marked<T>` 提供颜色与信号状态。
 - **时区泛型**：`BeijingId` / `BeijingDateTime` / `BeijingTimeRange` 等别名走 `Timezone::BEIJING` 常量；`Duration` 为精确毫秒，`Period` 为粗略年月。
-- **时间库独立成 `const-time`**：纯时间类型（`DateTime` / `Duration` / `Period` / `TimeRange` / `Timezone` 及浮点、字符串扩展）已提取为零第三方依赖、全 `const` 的独立 crate，发布在 crates.io（<https://crates.io/crates/const-time>），源码在 `E:\source\const-time`；本仓库通过 `const-time = "1.2.1"`（`features = ["win32", "tz-beijing"]`）引用，不再含本地 path 依赖。`a11::time` / `a11::model::*` 一律重导出，内核引用零改动；默认时区别名 `DefaultDateTime` / `DefaultDateTimeRange` 直接重导出 `const_time::Default*`，随 `tz-*` feature 切换。`TimeId` 因依赖 serde 与 Id/IdKind 仍留在 `id` 模块。
+- **时间库独立成 `const-time`**：纯时间类型（`DateTime` / `Duration` / `Period` / `TimeRange` / `Timezone` 及浮点、字符串扩展）已提取为零第三方依赖、全 `const` 的独立 crate，发布在 crates.io（<https://crates.io/crates/const-time>），源码在 `E:\source\const-time`；本仓库通过 `const-time = "1.2.2"`（`features = ["win32", "tz-beijing"]`）引用，不再含本地 path 依赖。`a11::time` / `a11::model::*` 一律重导出，内核引用零改动；默认时区别名 `DefaultDateTime` / `DefaultDateTimeRange` 直接重导出 `const_time::Default*`，随 `tz-*` feature 切换。`TimeId` 因依赖 serde 与 Id/IdKind 仍留在 `id` 模块。
 - **主体与关系**：`User` / `Group` / `Terminal`，`Relation` + `RelationSet` 支持多父 DAG（祖先、后代、到根路径、防环）。
 - **资源数据化**：`ResourceKind` 是数据记录而非 Rust enum，`Resource` 的 payload 为 `Vec<u8>`。
 - **区间增量同步**：`Block[id,end)` + `Changes(RawChange)`，无显式 ChangeOp，操作由资源 id 符号与增量起点比较推断。

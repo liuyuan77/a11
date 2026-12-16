@@ -16,7 +16,7 @@
 //! ④ `logout`（发完即退，GUI 停在流程视图提示成功，人工点退出按钮）。
 
 use anyhow::{anyhow, Context, Result};
-use a11::model::DefaultDelta;
+use a11::model::Delta;
 use a11_terminal::LocalTerminal;
 
 /// 上传参数（GUI 表单 / CLI 参数）。
@@ -37,7 +37,7 @@ pub struct UploadParams {
 /// - payload = IT 协议固定列 JSON（与服务端 `IT_ASSET_COLUMNS` 对齐），
 ///   人工确认字段一律留空 / 0——**机器采集的字段机器填，人工确认的字段 IT 填**；
 /// - `id` / `end` = 当前北京时间 time-id（十进制串，非全量包 `"0"`，不触发归档）。
-pub fn build_it_block(terminal_id: i64, d: &LocalTerminal, now: i64) -> DefaultDelta {
+pub fn build_it_block(terminal_id: i64, d: &LocalTerminal, now: i64) -> Delta {
     // 采集增量构造已下沉到 `a11-terminal`（asset / nvwa 共用一份，避免两处漂移）。
     d.asset_block(terminal_id, now)
 }

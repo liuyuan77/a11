@@ -95,8 +95,8 @@ fn drain_rows(conn: &Connection) -> Result<Vec<(u8, String, String)>, String> {
 /// 把队列压缩成一个待上传增量（不发送、不清队列）。
 ///
 /// `start` / `next_id` 为增量区间坐标：start 用首动作时的游标（这里统一用 "0" 之外
-/// 的时间戳），next_id 用压缩后的增量最大资源 id，交给调用方决定。返回 (DefaultDelta, 压缩后条数)。
-pub fn compress_pending() -> Result<(a11::model::DefaultDelta, usize), String> {
+/// 的时间戳），next_id 用压缩后的增量最大资源 id，交给调用方决定。返回 (Delta, 压缩后条数)。
+pub fn compress_pending() -> Result<(a11::model::Delta, usize), String> {
     let conn = open()?;
     let rows = drain_rows(&conn)?;
     if rows.is_empty() {

@@ -24,7 +24,7 @@ use rusqlite::{params, OptionalExtension};
 
 use a11::model::{
     Delta, Id, IdKind, Message, ResourceId, ServerConversation as Conversation, ServerMsg,
-    SystemTimeId, DefaultDelta,
+    SystemTimeId,
 };
 
 use crate::flow_engine::{
@@ -553,7 +553,7 @@ pub(crate) fn pull_blocks(
             .collect::<std::result::Result<Vec<_>, _>>()?
     };
 
-    let mut blocks: Vec<DefaultDelta> = Vec::new();
+    let mut blocks: Vec<Delta> = Vec::new();
     let mut has_more = false;
     for conv_raw in conversations {
         // 会话资源尚未登记（该群还没发过消息）则跳过——没有内容可同步。

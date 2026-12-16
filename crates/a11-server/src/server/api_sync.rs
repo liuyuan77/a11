@@ -30,7 +30,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use rusqlite::params;
 
-use a11::model::{block_id_to_wire, IdKind, RawChange, ServerMsg, DefaultDelta};
+use a11::model::{block_id_to_wire, IdKind, RawChange, ServerMsg, Delta};
 use a11::terminal::STATE_ABNORMAL;
 use a11::util::{guid_text_to_blob, to_raw, to_wire};
 
@@ -187,7 +187,7 @@ pub(crate) fn push_hr_block(
     state: &AppState,
     session: &Arc<Session>,
     device_id: &str,
-    block: &DefaultDelta,
+    block: &Delta,
 ) -> Result<Vec<ServerMsg>> {
     let uploader = check_write_auth(state, session, device_id, crate::api_resource::RES_HR)?;
     ensure_tables(state)?;
@@ -286,7 +286,7 @@ pub(crate) fn pull_hr_blocks(
     let deltas = rows
         .into_iter()
         .take(limit.clamp(1, 200))
-        .filter_map(|(_, json)| serde_json::from_str::<DefaultDelta>(&json).ok())
+        .filter_map(|(_, json)| serde_json::from_str::<Delta>(&json).ok())
         .collect();
     Ok(vec![ServerMsg::HrDeltas { deltas, has_more, cursor }])
 }
@@ -296,7 +296,7 @@ mod tests {
     use super::*;
     use a11::model::{ChangeOp, Delta, ResourceId, SystemTimeId};
 
-    fn sample_block(id: &str) -> DefaultDelta {
+    fn sample_block(id: &str) -> Delta {
         let raw = id.parse::<i64>().unwrap_or(0);
         Delta::from_value(
             ResourceId::new(a11::model::Id::from_raw(1)),

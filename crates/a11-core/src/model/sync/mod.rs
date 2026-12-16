@@ -30,5 +30,5 @@
 mod delta;
 mod raw_change;
 
-pub use delta::{DefaultDelta, Delta};
+pub use delta::Delta;
 pub use raw_change::{normalize_changes, RawChange, ROW_ID_KEY};

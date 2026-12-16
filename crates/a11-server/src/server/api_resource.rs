@@ -23,7 +23,7 @@ use anyhow::{anyhow, Result};
 use rusqlite::params;
 
 use a11::model::{
-    block_id_to_wire, ResourceTypeView, ResourceView, ServerMsg, DefaultDelta,
+    block_id_to_wire, ResourceTypeView, ResourceView, ServerMsg, Delta,
     RESOURCE_ID_HR, RESOURCE_ID_IDENTITY, RESOURCE_ID_INFO, RESOURCE_ID_IT,
     RESOURCE_ID_SCHEDULE,
 };
@@ -225,7 +225,7 @@ pub(crate) fn pull_identity_block(state: &AppState) -> Result<Vec<ServerMsg>> {
     drop(db);
     let deltas = rows
         .into_iter()
-        .filter_map(|json| serde_json::from_str::<DefaultDelta>(&json).ok())
+        .filter_map(|json| serde_json::from_str::<Delta>(&json).ok())
         .collect();
     Ok(vec![ServerMsg::Deltas { deltas, has_more: false }])
 }
@@ -337,7 +337,7 @@ pub(crate) fn push_it_block(
     state: &AppState,
     session: &Arc<Session>,
     device_id: &str,
-    block: &DefaultDelta,
+    block: &Delta,
 ) -> Result<Vec<ServerMsg>> {
     let uploader =
         crate::api_sync::check_write_auth(state, session, device_id, RES_IT)?;
