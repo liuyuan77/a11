@@ -38,26 +38,26 @@ pub use crate::system::SystemRelation;
 
 /// 层级关系：`id` 的父节点是 `parent`
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Relation<const OFFSET_MS: i64> {
+pub struct Relation {
     /// 子节点（用户或组）
-    pub id: Id<OFFSET_MS>,
+    pub id: Id,
     /// 父节点（组）
-    pub parent: Id<OFFSET_MS>,
+    pub parent: Id,
 }
 
-impl<const OFFSET_MS: i64> Relation<OFFSET_MS> {
+impl Relation {
     /// 构造
-    pub const fn new(id: Id<OFFSET_MS>, parent: Id<OFFSET_MS>) -> Self {
+    pub const fn new(id: Id, parent: Id) -> Self {
         Self { id, parent }
     }
 
     /// 取子节点
-    pub const fn id(&self) -> Id<OFFSET_MS> {
+    pub const fn id(&self) -> Id {
         self.id
     }
 
     /// 取父节点
-    pub const fn parent(&self) -> Id<OFFSET_MS> {
+    pub const fn parent(&self) -> Id {
         self.parent
     }
 
@@ -107,77 +107,75 @@ mod tests {
     use super::*;
     use crate::id::TimeId;
 
-    const U: i64 = crate::system::SYSTEM_TZ_OFFSET_MS;
-
-    fn user(time: i64) -> Id<U> {
-        TimeId::<U>::new(time).to_id(IdKind::User)
+    fn user(time: i64) -> Id {
+        TimeId::new(time).to_id(IdKind::User)
     }
 
-    fn group(time: i64) -> Id<U> {
-        TimeId::<U>::new(time).to_id(IdKind::Group)
+    fn group(time: i64) -> Id {
+        TimeId::new(time).to_id(IdKind::Group)
     }
 
     #[test]
     fn test_new() {
-        let r = Relation::<U>::new(user(1000), group(2000));
+        let r = Relation::new(user(1000), group(2000));
         assert_eq!(r.id(), user(1000));
         assert_eq!(r.parent(), group(2000));
     }
 
     #[test]
     fn test_kind_membership() {
-        let r = Relation::<U>::new(user(1000), group(2000));
+        let r = Relation::new(user(1000), group(2000));
         assert_eq!(r.kind(), Some(RelationKind::Membership));
     }
 
     #[test]
     fn test_kind_hierarchy() {
-        let r = Relation::<U>::new(group(1000), group(2000));
+        let r = Relation::new(group(1000), group(2000));
         assert_eq!(r.kind(), Some(RelationKind::Hierarchy));
     }
 
     #[test]
     fn test_kind_invalid() {
         // id 是 Resource，不是 User/Group
-        let resource = TimeId::<U>::new(1000).to_id(IdKind::Resource);
-        let r = Relation::<U>::new(resource, group(2000));
+        let resource = TimeId::new(1000).to_id(IdKind::Resource);
+        let r = Relation::new(resource, group(2000));
         assert_eq!(r.kind(), None);
     }
 
     #[test]
     fn test_is_valid() {
         // User → Group：合法
-        assert!(Relation::<U>::new(user(1000), group(2000)).is_valid());
+        assert!(Relation::new(user(1000), group(2000)).is_valid());
 
         // Group → Group：合法
-        assert!(Relation::<U>::new(group(1000), group(2000)).is_valid());
+        assert!(Relation::new(group(1000), group(2000)).is_valid());
 
         // User → User：非法（parent 必须是 Group）
-        assert!(!Relation::<U>::new(user(1000), user(2000)).is_valid());
+        assert!(!Relation::new(user(1000), user(2000)).is_valid());
 
         // Resource → Group：非法（id 必须是 User/Group）
-        let resource = TimeId::<U>::new(1000).to_id(IdKind::Resource);
-        assert!(!Relation::<U>::new(resource, group(2000)).is_valid());
+        let resource = TimeId::new(1000).to_id(IdKind::Resource);
+        assert!(!Relation::new(resource, group(2000)).is_valid());
     }
 
     #[test]
     fn test_beijing_alias() {
         let a: SystemRelation = SystemRelation::new(user(1000), group(2000));
-        let b: Relation<U> = Relation::new(user(1000), group(2000));
+        let b: Relation = Relation::new(user(1000), group(2000));
         assert_eq!(a, b);
     }
 
     #[test]
     fn test_serialize() {
-        let r = Relation::<U>::new(user(1000), group(2000));
+        let r = Relation::new(user(1000), group(2000));
         let json = serde_json::to_string(&r).unwrap();
-        let back: Relation<U> = serde_json::from_str(&json).unwrap();
+        let back: Relation = serde_json::from_str(&json).unwrap();
         assert_eq!(back, r);
     }
 
     #[test]
     fn test_serialize_layout() {
-        let r = Relation::<U>::new(user(1000), group(2000));
+        let r = Relation::new(user(1000), group(2000));
         let json = serde_json::to_string(&r).unwrap();
         // id / parent 线上均为 base64 字符串
         let expected = format!(

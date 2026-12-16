@@ -6,36 +6,36 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::{Id, IdKind};
-use const_time::DateTime;
+use const_time::DefaultDateTime;
 
 /// 北京时间设备
 pub use crate::system::SystemTerminal;
 
 /// 设备（终端）实体
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Terminal<const OFFSET_MS: i64> {
+pub struct Terminal {
     /// 主键（kind = Terminal）
-    pub id: Id<OFFSET_MS>,
+    pub id: Id,
     /// 设备名
     pub name: String,
     /// 归属用户
-    pub owner_id: Id<OFFSET_MS>,
+    pub owner_id: Id,
     /// 注册时间（内部使用，不进线上协议）
     #[serde(skip)]
-    pub registered_at: DateTime<OFFSET_MS>,
+    pub registered_at: DefaultDateTime,
 }
 
-impl<const OFFSET_MS: i64> Terminal<OFFSET_MS> {
-    pub fn new(id: Id<OFFSET_MS>, name: String, owner_id: Id<OFFSET_MS>) -> Self {
+impl Terminal {
+    pub fn new(id: Id, name: String, owner_id: Id) -> Self {
         Self {
             id,
             name,
             owner_id,
-            registered_at: DateTime::now(),
+            registered_at: DefaultDateTime::now(),
         }
     }
 
-    pub const fn id(&self) -> Id<OFFSET_MS> {
+    pub const fn id(&self) -> Id {
         self.id
     }
 

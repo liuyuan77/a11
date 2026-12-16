@@ -2,7 +2,7 @@
 //!
 //! 组：部门 / 项目
 //!
-//! 组的 `id` 是 `Id<OFFSET_MS>`（kind = Group），时区由泛型 `OFFSET_MS` 保证。
+//! 组的 `id` 是 `Id`（kind = Group），时区固定为默认。
 
 use serde::{Deserialize, Serialize};
 
@@ -21,21 +21,21 @@ pub use crate::system::SystemGroup;
 
 /// 组（部门 / 项目）
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Group<const OFFSET_MS: i64> {
+pub struct Group {
     /// 主键（kind = Group，time 是创建时刻）
-    pub id: Id<OFFSET_MS>,
+    pub id: Id,
     /// 名称
     pub name: String,
 }
 
-impl<const OFFSET_MS: i64> Group<OFFSET_MS> {
+impl Group {
     /// 构造
-    pub const fn new(id: Id<OFFSET_MS>, name: String) -> Self {
+    pub const fn new(id: Id, name: String) -> Self {
         Self { id, name }
     }
 
     /// 取 id
-    pub const fn id(&self) -> Id<OFFSET_MS> {
+    pub const fn id(&self) -> Id {
         self.id
     }
 
@@ -54,10 +54,8 @@ mod tests {
     use super::*;
     use crate::id::{IdKind, TimeId};
 
-    const U: i64 = crate::system::SYSTEM_TZ_OFFSET_MS;
-
-    fn make_group(time: i64, name: &str) -> Group<U> {
-        let id = TimeId::<U>::new(time).to_id(IdKind::Group);
+    fn make_group(time: i64, name: &str) -> Group {
+        let id = TimeId::new(time).to_id(IdKind::Group);
         Group::new(id, name.to_string())
     }
 
@@ -71,9 +69,9 @@ mod tests {
 
     #[test]
     fn test_beijing_alias() {
-        let id = TimeId::<U>::new(1000).to_id(IdKind::Group);
+        let id = TimeId::new(1000).to_id(IdKind::Group);
         let a: SystemGroup = SystemGroup::new(id, "技术部".to_string());
-        let b: Group<U> = Group::new(id, "技术部".to_string());
+        let b: Group = Group::new(id, "技术部".to_string());
         assert_eq!(a, b);
     }
 
@@ -81,7 +79,7 @@ mod tests {
     fn test_serialize() {
         let g = make_group(1000, "技术部");
         let json = serde_json::to_string(&g).unwrap();
-        let back: Group<U> = serde_json::from_str(&json).unwrap();
+        let back: Group = serde_json::from_str(&json).unwrap();
         assert_eq!(back, g);
     }
 

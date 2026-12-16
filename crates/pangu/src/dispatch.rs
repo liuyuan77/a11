@@ -235,7 +235,7 @@ fn change_of(resource: i64, mut payload: serde_json::Value) -> RawChange {
 }
 
 fn block_of(
-    resource_id: a11::model::ResourceId,
+    resource_id: a11::DefaultResourceId,
     changes: Vec<RawChange>,
     now: i64,
 ) -> DefaultDelta {

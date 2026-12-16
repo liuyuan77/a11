@@ -43,8 +43,8 @@ pub use principal::{
 };
 
 pub use resource::{
-    fixed_resource_id, Resource, ResourceId, ResourceKind, RESOURCE_ID_HR, RESOURCE_ID_IDENTITY,
-    RESOURCE_ID_INFO, RESOURCE_ID_IT, RESOURCE_ID_SCHEDULE,
+    fixed_resource_id, DefaultResourceId, Resource, ResourceId, ResourceKind, RESOURCE_ID_HR,
+    RESOURCE_ID_IDENTITY, RESOURCE_ID_INFO, RESOURCE_ID_IT, RESOURCE_ID_SCHEDULE,
 };
 
 pub use sync::{normalize_changes, DefaultDelta, Delta, RawChange};

@@ -29,7 +29,7 @@
 //!
 //! # 领域模型约定
 //!
-//! - 所有主键都是领域 `Id<i64>`（kind + time 位编码），数据库以 INTEGER 存储。
+//! - 所有主键都是领域 `Id`（kind + time 位编码），数据库以 INTEGER 存储。
 //! - 线上 JSON 用十进制字符串承载 id，避免 JS Number 精度丢失。
 //! - 会话即 `Group`，成员关系即 `Relation { id, parent }`；2 人组为私聊，≥3 人为群聊。
 

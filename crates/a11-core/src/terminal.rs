@@ -406,7 +406,7 @@ mod tests {
         use crate::model::{Id, IdKind};
         use crate::util::to_wire;
         let raw = 1i64 << 48;
-        let id = Id::<0>::from_raw(raw);
+        let id = Id::from_raw(raw);
         assert_eq!(id.kind(), Some(IdKind::Terminal));
         assert_eq!(id.time_bits(), 0);
         assert_eq!(to_wire(raw), "281474976710656");

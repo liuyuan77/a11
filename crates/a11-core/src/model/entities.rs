@@ -10,7 +10,7 @@
 //!
 //! ## 两类 id 承载（12/05 定稿，12/13 升级，见知识库《IT资源库与服务器身份设计定稿说明》6.6）
 //!
-//! - **领域 `Id` 的线上 serde**（`Id<OFFSET_MS>` 自身）：统一 **base64**
+//! - **领域 `Id` 的线上 serde**（`Id` 自身）：统一 **base64**
 //!   （8 字节小端），Web 世界所有 i64 一律 base64，前端不做数值解读。
 //!   编解码原语在 `id::{wire_encode, wire_decode}`，`Id` 的 Serialize/Deserialize
 //!   与本文件的 `block_id_to_wire` / `block_id_from_wire` 共用该口径。
@@ -53,10 +53,12 @@ pub fn block_id_to_wire(raw: i64) -> String {
     wire_encode(raw)
 }
 
-/// 裸字节 → 线上 base64 串（标准字母表带 padding）。
+/// 裸字节 → base64 串（标准字母表带 padding）。
 ///
-/// 供女娲等二进制通道出站编码使用。web 增量的 `payload` 不走这里——
-/// 那条线传 UTF-8 文本、原样透传，见 `sync::Delta`。
+/// **当前全仓无调用点**：女娲走 HTTPS + `ClientMsg` JSON（与 web 端同一协议），
+/// payload 同样是 UTF-8 文本、不需要 base64，原样透传见 `sync::Delta`。
+/// 只有 `id`/`next_id`/`resource_id` 三个句柄走 base64（见 `block_id_to_wire`），
+/// 目的是绕开 JS `Number` 精度，与 payload 无关。
 pub fn payload_to_wire(bytes: &[u8]) -> String {
     b64().encode(bytes)
 }

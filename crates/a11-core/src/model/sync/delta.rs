@@ -9,8 +9,9 @@
 //!
 //! `Delta` 手写 [`serde::Serialize`] / [`serde::Deserialize`]，直接产出 Web 端
 //! 增量的 JSON 形状：`id/next_id/resource_id` 走 base64 不透明串、
-//! `payload` 为原样 UTF-8 文本（不展开、不 base64）。**领域 Id 的 i64 不直接上线**，
-//! 绕开 JS `Number` 精度问题。payload 内容由发方与收方约定；反序列化只体检区间与 id。
+//! **领域 Id 的 i64 不直接上线**，绕开 JS `Number` 精度问题。
+//! `payload` 内容由收发双方约定，`Delta` 不解释、不校验、不篡改；仅 web 方式需满足 UTF-8 文本的门槛要求。
+//! 反序列化只体检区间与 id。
 //!
 //! 线上 JSON 由 `Delta` 的 serde impl 直出 4 字段（`resource_id/id/next_id/payload`），无需独立 DTO。
 //!
@@ -32,7 +33,6 @@ use std::fmt;
 use crate::id::{Id, IdKind, TimeId};
 use crate::model::{block_id_from_wire, block_id_to_wire};
 use crate::resource::ResourceId;
-use crate::DefaultId;
 
 // ============================================================
 // Delta
@@ -40,36 +40,34 @@ use crate::DefaultId;
 
 /// 增量：资源在 `[id, next_id)` 的净变化载体。
 ///
-/// `OFFSET_MS` 与时区 `Id` 保持一致；`resource_id` 复用 [`ResourceId`]
-/// 承载包级归属（行级资源 id 已内嵌在各 `RawChange.payload` 的 `__rid`）。
+/// 时区固定为默认；`resource_id` 复用 [`ResourceId`] 承载包级归属。
 /// 三个 id 字段都是完整 [`Id`]，端点裸时间从 `time_bits()` 取。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Delta<const OFFSET_MS: i64> {
-    /// 上层归属：目标资源 ID（必填）
+pub struct Delta {
+    /// 上层归属：目标资源 ID
     pub resource_id: ResourceId,
     /// 区间起点（闭），`kind = Delta`
-    pub id: Id<OFFSET_MS>,
+    pub id: Id,
     /// 区间终点（开），也是下一汇总起点，`kind = Delta`
-    pub next_id: Id<OFFSET_MS>,
+    pub next_id: Id,
     /// 不透明负载；格式由使用方定义
     pub payload: Vec<u8>,
 }
 
-/// 默认时区下的增量（增量链、流程全量变更）。
+/// 默认时区下的增量。
 ///
-/// 时区真源：[`crate::DEFAULT_TZ_OFFSET_MS`]（即 `const_time::DEFAULT_OFFSET_MS`，当前 UTC+8）。
-/// 与 `crate::DefaultId` / `crate::DefaultTimeId` 同属 `Default*` 家族，不设 `System*` 兼容名。
-pub type DefaultDelta = Delta<{ crate::DEFAULT_TZ_OFFSET_MS }>;
+/// `Default*` 家族成员；时区取引用 const-time 时指定的时区（默认 BEIJING）。
+pub type DefaultDelta = Delta;
 
-impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
+impl Delta {
     /// 新建增量，字节负载原样存放。
     ///
     /// # Panics
     /// `next_id <= id`（区间为空）时 panic。
     pub fn new(
         resource_id: ResourceId,
-        id: Id<OFFSET_MS>,
-        next_id: Id<OFFSET_MS>,
+        id: Id,
+        next_id: Id,
         payload: Vec<u8>,
     ) -> Self {
         assert!(next_id.time_bits() > id.time_bits(), "next_id must be > id");
@@ -82,8 +80,8 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
     /// 同 [`Self::new`]。
     pub fn from_bytes(
         resource_id: ResourceId,
-        id: Id<OFFSET_MS>,
-        next_id: Id<OFFSET_MS>,
+        id: Id,
+        next_id: Id,
         bytes: &[u8],
     ) -> Self {
         Self::new(resource_id, id, next_id, bytes.to_vec())
@@ -97,8 +95,8 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
     /// 由可序列化值构造（serde_json 编成不透明字节）。
     pub fn from_value<T: Serialize + ?Sized>(
         resource_id: ResourceId,
-        id: Id<OFFSET_MS>,
-        next_id: Id<OFFSET_MS>,
+        id: Id,
+        next_id: Id,
         value: &T,
     ) -> Result<Self, serde_json::Error> {
         Ok(Self::new(resource_id, id, next_id, serde_json::to_vec(value)?))
@@ -114,9 +112,11 @@ impl<const OFFSET_MS: i64> Delta<OFFSET_MS> {
 // 线上 serde：直接产出/消费 4 字段 JSON，无中间 DTO
 // ============================================================
 
-/// 线上序列化：4 字段 JSON（三个 id 走 base64 句柄，payload 原样 UTF-8 文本）。
-impl<const OFFSET_MS: i64> Serialize for Delta<OFFSET_MS> {
+/// web 端通讯序列化：4 字段 JSON（三个 id 走 base64 句柄，payload 原样写入字符串字段）。
+impl Serialize for Delta {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // 仅 web 方式需满足的 UTF-8 门槛：JSON 字符串字段必须是文本，非 UTF-8 字节在此报错。
+        // 这是序列化边界的要求，Delta 领域层仍把 payload 当不透明字节、不解释内容。
         let payload = std::str::from_utf8(&self.payload)
             .map_err(serde::ser::Error::custom)?;
         let mut state = serializer.serialize_struct("Delta", 4)?;
@@ -129,12 +129,12 @@ impl<const OFFSET_MS: i64> Serialize for Delta<OFFSET_MS> {
 }
 
 /// 线上反序列化：读 4 字段，做 id/区间体检，payload 原样转字节。
-impl<'de, const OFFSET_MS: i64> Deserialize<'de> for Delta<OFFSET_MS> {
+impl<'de> Deserialize<'de> for Delta {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct DeltaVisitor<const OFFSET_MS: i64>;
+        struct DeltaVisitor;
 
-        impl<'de, const OFFSET_MS: i64> Visitor<'de> for DeltaVisitor<OFFSET_MS> {
-            type Value = Delta<OFFSET_MS>;
+        impl<'de> Visitor<'de> for DeltaVisitor {
+            type Value = Delta;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("包含 resource_id/id/next_id/payload 的增量 JSON")
@@ -161,7 +161,7 @@ impl<'de, const OFFSET_MS: i64> Deserialize<'de> for Delta<OFFSET_MS> {
                 let resource_id =
                     resource_id.ok_or_else(|| de::Error::missing_field("resource_id"))?;
                 if resource_id.is_empty() {
-                    return Err(de::Error::custom("增量缺少 resource_id（上层归属必填）"));
+                    return Err(de::Error::custom("增量缺少 resource_id（上层归属）"));
                 }
                 let resource_id_raw = block_id_from_wire(&resource_id)
                     .ok_or_else(|| de::Error::custom(format!("增量 resource_id 非法：{resource_id}")))?;
@@ -183,7 +183,7 @@ impl<'de, const OFFSET_MS: i64> Deserialize<'de> for Delta<OFFSET_MS> {
                 let payload = payload.ok_or_else(|| de::Error::missing_field("payload"))?;
 
                 Ok(Delta::from_bytes(
-                    ResourceId::new(DefaultId::from_raw(resource_id_raw)),
+                    ResourceId::new(Id::from_raw(resource_id_raw)),
                     TimeId::new(id_raw).to_id(IdKind::Delta),
                     TimeId::new(next_id_raw).to_id(IdKind::Delta),
                     payload.as_bytes(),
@@ -194,7 +194,7 @@ impl<'de, const OFFSET_MS: i64> Deserialize<'de> for Delta<OFFSET_MS> {
         deserializer.deserialize_struct(
             "Delta",
             &["resource_id", "id", "next_id", "payload"],
-            DeltaVisitor::<OFFSET_MS>,
+            DeltaVisitor,
         )
     }
 }
@@ -209,20 +209,17 @@ mod tests {
     use serde::Deserialize;
     use crate::id::{IdKind, TimeId};
     use crate::sync::{normalize_changes, RawChange};
-    use crate::system::SYSTEM_TZ_OFFSET_MS;
-
-    const U: i64 = SYSTEM_TZ_OFFSET_MS;
     const OWNER: i64 = 1000; // 归属资源 id
 
-    fn tid(v: i64) -> Id<U> {
-        TimeId::<U>::new(v).to_id(IdKind::Delta)
+    fn tid(v: i64) -> Id {
+        TimeId::new(v).to_id(IdKind::Delta)
     }
 
     fn rid(v: i64) -> ResourceId {
         ResourceId::new(Id::from_raw(v))
     }
 
-    fn empty_cs(id: i64, next_id: i64) -> Delta<U> {
+    fn empty_cs(id: i64, next_id: i64) -> Delta {
         Delta::new(rid(OWNER), tid(id), tid(next_id), Vec::new())
     }
 
@@ -331,7 +328,7 @@ mod tests {
         let changes = normalize_changes(vec![RawChange::alive(150, b"a".to_vec())]);
         let cs = Delta::from_value(rid(OWNER), tid(10), tid(20), &changes).unwrap();
         let json = serde_json::to_string(&cs).unwrap();
-        let back: Delta<U> = serde_json::from_str(&json).unwrap();
+        let back: Delta = serde_json::from_str(&json).unwrap();
         assert_eq!(back, cs, "serde 往返无损");
     }
 
@@ -347,7 +344,7 @@ mod tests {
         assert_eq!(value["next_id"], a11_wire_id(200));
         assert_eq!(value["payload"].as_str().unwrap(), std::str::from_utf8(payload).unwrap());
 
-        let back: Delta<U> = serde_json::from_str(&json).unwrap();
+        let back: Delta = serde_json::from_str(&json).unwrap();
         assert_eq!(back.resource_id, rid(OWNER));
         assert_eq!(back.id.time_bits(), 100);
         assert_eq!(back.next_id.time_bits(), 200);
@@ -374,10 +371,10 @@ mod tests {
         let rid_wire = block_id_to_wire(OWNER);
         let w100 = block_id_to_wire(100);
         let w200 = block_id_to_wire(200);
-        assert!(serde_json::from_str::<Delta<U>>(&json("", &w100, &w200)).is_err());
-        assert!(serde_json::from_str::<Delta<U>>(&json(&rid_wire, &w200, &w100)).is_err());
-        assert!(serde_json::from_str::<Delta<U>>(&json(&rid_wire, "!!!", &w200)).is_err());
-        assert!(serde_json::from_str::<Delta<U>>(&json(&rid_wire, "0", &w200)).is_ok());
+        assert!(serde_json::from_str::<Delta>(&json("", &w100, &w200)).is_err());
+        assert!(serde_json::from_str::<Delta>(&json(&rid_wire, &w200, &w100)).is_err());
+        assert!(serde_json::from_str::<Delta>(&json(&rid_wire, "!!!", &w200)).is_err());
+        assert!(serde_json::from_str::<Delta>(&json(&rid_wire, "0", &w200)).is_ok());
     }
 
     fn a11_wire_id(v: i64) -> serde_json::Value {

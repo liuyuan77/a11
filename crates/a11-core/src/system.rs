@@ -11,11 +11,10 @@
 //!
 //! # 为什么分两层
 //!
-//! - **默认别名在 crate 根**：`DefaultTimeId` 等就在 `a11::` 下，业务代码不再手写
-//!   `TimeId<{ 偏移量 }>`，也不必绕进 `system` 模块找类型。
+//! - **默认别名在 crate 根**：`DefaultTimeId` 等就在 `a11::` 下，业务代码直接用这些名字。
 //! - **旧名不删**：`SystemId` / `SystemTimeId` 等是 `Default*` 的重导出，兼容既有代码。
-//! - **编译期校验仍在**：`TimeId` / `Delta` / `Id` 的泛型 `OFFSET_MS` 仍是编译期常量，
-//!   由 `DEFAULT_TZ_OFFSET_MS` 提供；需要别的时区直接 `TimeId<{OTHER}>`，泛型保持开放。
+//! - **单时区定调**：2026-12-16 起 `Id` / `TimeId` / `Delta` 及其依赖类型已去掉时区泛型，
+//!   内部固定取 `const_time::DEFAULT_OFFSET_MS`；`DEFAULT_TZ_OFFSET_MS` 仍是唯一真源常量。
 //!
 //! # 存储约定
 //!
@@ -164,6 +163,6 @@ mod tests {
             crate::DefaultTimeId::new(2).to_id(crate::model::IdKind::Delta),
             Vec::new(),
         );
-        let _same2: crate::sync::Delta<{ SYSTEM_TZ_OFFSET_MS }> = cs;
+        let _same2: crate::sync::Delta = cs;
     }
 }

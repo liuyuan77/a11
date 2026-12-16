@@ -6,21 +6,22 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::IdKind;
+use crate::id::{Id, IdKind};
 use crate::{DefaultId, DefaultTimeId};
 
 /// 资源统一标识：包装完整 [`Id`]，供 sync::RawChange 使用。
 ///
 /// 恒为正、只作资源标识；增删语义由 [`ChangeOp`](crate::model::ChangeOp) 表达，
-/// 不再用负数编码删除标记。
+/// 不再用负数编码删除标记。时区固定为默认：一般资源的低位是建立时间；
+/// 固定锚点（见下）低位是序号，不占时间语义。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ResourceId {
-    pub id: DefaultId,
+    pub id: Id,
 }
 
 impl ResourceId {
-    pub const fn new(id: DefaultId) -> Self {
+    pub const fn new(id: Id) -> Self {
         Self { id }
     }
 
@@ -29,11 +30,14 @@ impl ResourceId {
     }
 }
 
-impl From<DefaultId> for ResourceId {
-    fn from(id: DefaultId) -> Self {
+impl From<Id> for ResourceId {
+    fn from(id: Id) -> Self {
         Self::new(id)
     }
 }
+
+/// 默认时区下的资源标识（`Default*` 家族成员）。
+pub type DefaultResourceId = ResourceId;
 
 // ============================================================
 // 固定资源锚点 ID（包级 resource_id，2026-12-15 增量库合并定稿）
@@ -49,23 +53,25 @@ impl From<DefaultId> for ResourceId {
 // info=1、schedule=2、hr=3、it=4。旧编号 1=identity、2=it 已废弃——旧链库
 // 归档保留、不迁移，新库空启动按本表写入。
 
-/// 固定资源锚点：高位 = Resource kind(0x0002)，低位 = time。
-pub const fn fixed_resource_id(time: i64) -> ResourceId {
-    ResourceId::new(DefaultId::from_raw(((IdKind::Resource as i64) << 48) | time))
+/// 固定资源锚点：高位 = Resource kind(0x0002)，低位 = 序号。
+///
+/// 这几份系统资源没有建立时间，低位是固定序号（1/2/3/4），不按时区解读。
+pub const fn fixed_resource_id(time: i64) -> DefaultResourceId {
+    DefaultResourceId::new(DefaultId::from_raw(((IdKind::Resource as i64) << 48) | time))
 }
 
-/// 信息中心固定资源 ID（time = 1，新增）。
-pub const RESOURCE_ID_INFO: ResourceId = fixed_resource_id(1);
-/// 资源调度中心固定资源 ID（time = 2，原身份库 identity）。
-pub const RESOURCE_ID_SCHEDULE: ResourceId = fixed_resource_id(2);
-/// 人事资源库固定资源 ID（time = 3）。
-pub const RESOURCE_ID_HR: ResourceId = fixed_resource_id(3);
-/// IT 资源库固定资源 ID（time = 4，旧值 2 已废弃）。
-pub const RESOURCE_ID_IT: ResourceId = fixed_resource_id(4);
+/// 信息中心固定资源 ID（序号 = 1，新增）。
+pub const RESOURCE_ID_INFO: DefaultResourceId = fixed_resource_id(1);
+/// 资源调度中心固定资源 ID（序号 = 2，原身份库 identity）。
+pub const RESOURCE_ID_SCHEDULE: DefaultResourceId = fixed_resource_id(2);
+/// 人事资源库固定资源 ID（序号 = 3）。
+pub const RESOURCE_ID_HR: DefaultResourceId = fixed_resource_id(3);
+/// IT 资源库固定资源 ID（序号 = 4，旧值 2 已废弃）。
+pub const RESOURCE_ID_IT: DefaultResourceId = fixed_resource_id(4);
 
 /// 兼容别名：原「身份库」锚点即现资源调度中心（见 [`RESOURCE_ID_SCHEDULE`]）。
 /// 保留此名只减小调用面改动；新代码一律用 `RESOURCE_ID_SCHEDULE`。
-pub const RESOURCE_ID_IDENTITY: ResourceId = RESOURCE_ID_SCHEDULE;
+pub const RESOURCE_ID_IDENTITY: DefaultResourceId = RESOURCE_ID_SCHEDULE;
 
 /// 资源类型定义（元数据记录，非枚举）。
 ///
@@ -137,7 +143,7 @@ mod tests {
     #[test]
     fn test_resource_id_wraps_full_id() {
         let raw = ((IdKind::Resource as i64) << 48) | 100;
-        let rid = ResourceId::new(DefaultId::from_raw(raw));
+        let rid = DefaultResourceId::new(DefaultId::from_raw(raw));
         assert_eq!(rid.as_i64(), raw);
         assert_eq!(rid.id.kind(), Some(IdKind::Resource));
     }

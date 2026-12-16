@@ -1,4 +1,4 @@
-//! 完整 ID（纯 i64 包装，带时区泛型）
+//! 完整 ID（纯 i64 包装，绑定默认时区）
 //!
 //! ```text
 //! bit 63      : 0（符号位）
@@ -7,14 +7,12 @@
 //! bit 47 ~ 0  : time（48 位毫秒）
 //! ```
 //!
-//! # 时区泛型
+//! # 时区
 //!
-//! `Id<OFFSET_MS>` 与 `TimeId<OFFSET_MS>` 时区一致。
-//!
-//! `Id` 本身是纯 i64 包装，时区只在 `time()` 返回的 `TimeId` 类型上体现。
+//! 系统始终一个时区，`Id` / `TimeId` 不带泛型，内部固定取 `const_time::DEFAULT_OFFSET_MS`。
+//! `time()` 返回同一默认时区下的 `TimeId`。
 //! 线上序列化统一为 base64（8 字节小端）字符串，Web 世界不暴露裸 i64，
-//! 绕开 JS `Number` 的 2^53 精度问题；不同时区的 `Id` 二进制层面一致，
-//! 反序列化时用具体类型区分。
+//! 绕开 JS `Number` 的 2^53 精度问题。
 //!
 //! # 反序列化现场切换
 //!
@@ -90,25 +88,25 @@ pub const fn is_department_root(raw: i64) -> bool {
 // Id
 // ============================================================
 
-/// 完整 ID（纯 i64 包装，带时区泛型）
+/// 完整 ID（纯 i64 包装，绑定默认时区）
 ///
 /// 线上形状为 base64 字符串（8 字节小端）；反序列化兼容十进制串与裸数字。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Id<const OFFSET_MS: i64> {
+pub struct Id {
     raw: i64,
 }
 
 /// 线上序列化：i64 → base64 字符串，Web 世界不暴露裸 i64。
-impl<const OFFSET_MS: i64> Serialize for Id<OFFSET_MS> {
+impl Serialize for Id {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&wire_encode(self.raw))
     }
 }
 
 /// 线上反序列化：base64 串 / 十进制串现场切换，另兼容历史裸 i64 数字。
-impl<'de, const OFFSET_MS: i64> Deserialize<'de> for Id<OFFSET_MS> {
+impl<'de> Deserialize<'de> for Id {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // visitor 只负责把三种输入归一成裸 i64，时区泛型在外层由具体 Id 类型承载。
+        // visitor 只负责把三种输入归一成裸 i64，时区固定为默认、不再由类型参数区分。
         struct RawIdVisitor;
 
         impl<'de> Visitor<'de> for RawIdVisitor {
@@ -140,7 +138,7 @@ impl<'de, const OFFSET_MS: i64> Deserialize<'de> for Id<OFFSET_MS> {
 // 权威定义在 `crate::system`，这里重导出保持旧路径可用。
 pub use crate::system::SystemId;
 
-impl<const OFFSET_MS: i64> Id<OFFSET_MS> {
+impl Id {
     /// PANGU（raw = 0，kind = User，time = 0）
     pub const PANGU: Self = Self::from_raw(0);
 
@@ -193,12 +191,12 @@ impl<const OFFSET_MS: i64> Id<OFFSET_MS> {
     }
 
     /// 提取 time（纯时间，带时区）
-    pub const fn time(self) -> TimeId<OFFSET_MS> {
-        TimeId::<OFFSET_MS>::new(self.raw & TIME_MASK)
+    pub const fn time(self) -> TimeId {
+        TimeId::new(self.raw & TIME_MASK)
     }
 
-    /// 分解为 `(IdKind, TimeId<OFFSET_MS>)`
-    pub fn decompose(self) -> Option<(IdKind, TimeId<OFFSET_MS>)> {
+    /// 分解为 `(IdKind, TimeId)`
+    pub fn decompose(self) -> Option<(IdKind, TimeId)> {
         if !self.is_valid() {
             return None;
         }
@@ -250,7 +248,7 @@ impl<const OFFSET_MS: i64> Id<OFFSET_MS> {
     }
 }
 
-impl<const OFFSET_MS: i64> std::fmt::Display for Id<OFFSET_MS> {
+impl std::fmt::Display for Id {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}:{}", self.kind_bits(), self.time().as_i64())
     }
@@ -264,24 +262,22 @@ impl<const OFFSET_MS: i64> std::fmt::Display for Id<OFFSET_MS> {
 mod tests {
     use super::*;
 
-    const U: i64 = crate::system::SYSTEM_TZ_OFFSET_MS;
-
-    type TestId = Id<U>;
+    type TestId = Id;
 
     fn user(t: i64) -> TestId {
-        TimeId::<U>::new(t).to_id(IdKind::User)
+        TimeId::new(t).to_id(IdKind::User)
     }
     fn terminal(t: i64) -> TestId {
-        TimeId::<U>::new(t).to_id(IdKind::Terminal)
+        TimeId::new(t).to_id(IdKind::Terminal)
     }
     fn resource(t: i64) -> TestId {
-        TimeId::<U>::new(t).to_id(IdKind::Resource)
+        TimeId::new(t).to_id(IdKind::Resource)
     }
     fn resource_kind(t: i64) -> TestId {
-        TimeId::<U>::new(t).to_id(IdKind::ResourceKind)
+        TimeId::new(t).to_id(IdKind::ResourceKind)
     }
     fn group(t: i64) -> TestId {
-        TimeId::<U>::new(t).to_id(IdKind::Group)
+        TimeId::new(t).to_id(IdKind::Group)
     }
 
     // ---------- 原测试保留 ----------
@@ -337,7 +333,7 @@ mod tests {
     fn test_beijing_alias() {
         let raw = ((IdKind::User as i64) << 48) | 1000;
         let a: SystemId = SystemId::from_raw(raw);
-        let b: Id<U> = Id::from_raw(raw);
+        let b: Id = Id::from_raw(raw);
         assert_eq!(a, b);
     }
 

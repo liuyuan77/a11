@@ -61,9 +61,9 @@ pub use rusqlite;
 // 默认时区常量与默认领域类型（crate 级，唯一权威）
 // ============================================================
 //
-// 用户 2026-12-08 定调：像 BeijingTimeId 一样定义「默认 TimeId」，
-// 时区常量放在 lib.rs，业务代码用默认别名，不再手写 `TimeId<{...}>` 泛型实参。
-// 泛型本身仍开放，需要别的时区时直接 `TimeId<{OTHER_OFFSET}>`，通用性不减。
+// 用户 2026-12-16 定调：系统始终一个时区，Id/TimeId/ResourceId/Delta 及 principal
+// 全部绑死 const-time 默认时区、不再带泛型实参；时区真源仍是下方常量。
+// `Default*` 别名保留为兼容名，值与主名完全等同。
 
 /// 系统默认时区偏移（毫秒）。真源在 const-time：`DEFAULT_OFFSET_MS` 由
 /// `tz-beijing`（默认）/ `tz-utc` feature 决定，当前构建默认 = 北京时间（UTC+8）。
@@ -81,10 +81,13 @@ pub const DEFAULT_SERVER_URL: &str = "https://10.17.0.55:42024";
 /// 默认时区下的增量（定义在 [`sync::Delta`]，根级别名与其他 `Default*` 类型并列）。
 pub use sync::DefaultDelta;
 
+/// 默认时区下的资源标识（定义在 [`model::ResourceId`]，`Default*` 家族成员）。
+pub use model::DefaultResourceId;
+
 /// 默认时区下的时间标识生成器（发号、增量起点、ID 时间解码都用它）。
-pub type DefaultTimeId = model::id::TimeId<{ DEFAULT_TZ_OFFSET_MS }>;
+pub type DefaultTimeId = model::id::TimeId;
 /// 默认时区下的 ID。
-pub type DefaultId = model::id::Id<{ DEFAULT_TZ_OFFSET_MS }>;
+pub type DefaultId = model::id::Id;
 /// 默认时区下的日期时间（显示还原、输入解析）。
 /// 直接重导出 const-time 的 `DefaultDateTime`，随 `tz-*` feature 切换。
 pub type DefaultDateTime = const_time::DefaultDateTime;
@@ -92,12 +95,12 @@ pub type DefaultDateTime = const_time::DefaultDateTime;
 /// 直接重导出 const-time 的 `DefaultTimeRange`，随 `tz-*` feature 切换。
 pub type DefaultTimeRange = const_time::DefaultTimeRange;
 /// 默认时区下的用户。
-pub type DefaultUser = model::principal::User<{ DEFAULT_TZ_OFFSET_MS }>;
+pub type DefaultUser = model::principal::User;
 /// 默认时区下的组（群 / 部门）。
-pub type DefaultGroup = model::principal::Group<{ DEFAULT_TZ_OFFSET_MS }>;
+pub type DefaultGroup = model::principal::Group;
 /// 默认时区下的关系。
-pub type DefaultRelation = model::principal::Relation<{ DEFAULT_TZ_OFFSET_MS }>;
+pub type DefaultRelation = model::principal::Relation;
 /// 默认时区下的关系集。
-pub type DefaultRelationSet = model::principal::RelationSet<{ DEFAULT_TZ_OFFSET_MS }>;
+pub type DefaultRelationSet = model::principal::RelationSet;
 /// 默认时区下的终端。
-pub type DefaultTerminal = model::principal::Terminal<{ DEFAULT_TZ_OFFSET_MS }>;
+pub type DefaultTerminal = model::principal::Terminal;

@@ -49,22 +49,22 @@ pub use crate::system::SystemRelationSet;
 /// 一个子节点可以有多个父节点，`get_parents` 返回全部。
 /// `get_all_paths_to_root` 返回所有分支路径。
 #[derive(Debug, Clone)]
-pub struct RelationSet<const OFFSET_MS: i64> {
+pub struct RelationSet {
     /// 所有关系（原始列表）
-    relations: Vec<Relation<OFFSET_MS>>,
+    relations: Vec<Relation>,
     /// 索引：父 → 子
-    parent_to_children: HashMap<Id<OFFSET_MS>, Vec<Id<OFFSET_MS>>>,
+    parent_to_children: HashMap<Id, Vec<Id>>,
     /// 索引：子 → 父
-    child_to_parents: HashMap<Id<OFFSET_MS>, Vec<Id<OFFSET_MS>>>,
+    child_to_parents: HashMap<Id, Vec<Id>>,
 }
 
-impl<const OFFSET_MS: i64> Default for RelationSet<OFFSET_MS> {
+impl Default for RelationSet {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
+impl RelationSet {
     // ============================================================
     // 构造
     // ============================================================
@@ -79,7 +79,7 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
     }
 
     /// 从关系列表构建（自动建索引）
-    pub fn from_relations(relations: Vec<Relation<OFFSET_MS>>) -> Self {
+    pub fn from_relations(relations: Vec<Relation>) -> Self {
         let mut set = Self::new();
         for r in relations {
             set.add(r);
@@ -90,7 +90,7 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
     /// 添加一条关系（自动更新索引，去重）
     ///
     /// 非法关系（非 Membership / Hierarchy）被忽略。
-    pub fn add(&mut self, relation: Relation<OFFSET_MS>) {
+    pub fn add(&mut self, relation: Relation) {
         if relation.kind().is_none() {
             return;   // 非法关系，跳过
         }
@@ -114,7 +114,7 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
     /// 批量添加
     pub fn extend(
         &mut self,
-        relations: impl IntoIterator<Item = Relation<OFFSET_MS>>,
+        relations: impl IntoIterator<Item = Relation>,
     ) {
         for r in relations {
             self.add(r);
@@ -126,7 +126,7 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
     // ============================================================
 
     /// 获取节点的所有直接父节点
-    pub fn get_parents(&self, id: Id<OFFSET_MS>) -> Vec<Id<OFFSET_MS>> {
+    pub fn get_parents(&self, id: Id) -> Vec<Id> {
         self.child_to_parents
             .get(&id)
             .cloned()
@@ -134,7 +134,7 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
     }
 
     /// 获取节点的所有直接子节点
-    pub fn get_children(&self, id: Id<OFFSET_MS>) -> Vec<Id<OFFSET_MS>> {
+    pub fn get_children(&self, id: Id) -> Vec<Id> {
         self.parent_to_children
             .get(&id)
             .cloned()
@@ -144,8 +144,8 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
     /// 检查是否存在直接关系（id → parent）
     pub fn has_relation(
         &self,
-        id: Id<OFFSET_MS>,
-        parent: Id<OFFSET_MS>,
+        id: Id,
+        parent: Id,
     ) -> bool {
         self.child_to_parents
             .get(&id)
@@ -171,7 +171,7 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
     ///
     /// 返回顺序：从近到远（直接父 → … → 根）。
     /// 多父时，各分支的祖先都收集。
-    pub fn get_ancestors(&self, id: Id<OFFSET_MS>) -> Vec<Id<OFFSET_MS>> {
+    pub fn get_ancestors(&self, id: Id) -> Vec<Id> {
         let mut result = Vec::new();
         let mut visited = HashSet::new();
         visited.insert(id);
@@ -181,9 +181,9 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
 
     fn collect_ancestors(
         &self,
-        id: Id<OFFSET_MS>,
-        result: &mut Vec<Id<OFFSET_MS>>,
-        visited: &mut HashSet<Id<OFFSET_MS>>,
+        id: Id,
+        result: &mut Vec<Id>,
+        visited: &mut HashSet<Id>,
     ) {
         for parent in self.get_parents(id) {
             if !visited.insert(parent) {
@@ -195,7 +195,7 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
     }
 
     /// 获取节点的所有后代（递归向下，不含自身）
-    pub fn get_descendants(&self, id: Id<OFFSET_MS>) -> Vec<Id<OFFSET_MS>> {
+    pub fn get_descendants(&self, id: Id) -> Vec<Id> {
         let mut result = Vec::new();
         let mut visited = HashSet::new();
         visited.insert(id);
@@ -205,9 +205,9 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
 
     fn collect_descendants(
         &self,
-        id: Id<OFFSET_MS>,
-        result: &mut Vec<Id<OFFSET_MS>>,
-        visited: &mut HashSet<Id<OFFSET_MS>>,
+        id: Id,
+        result: &mut Vec<Id>,
+        visited: &mut HashSet<Id>,
     ) {
         for child in self.get_children(id) {
             if !visited.insert(child) {
@@ -232,8 +232,8 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
     /// - 环：该分支被跳过（不会死循环）
     pub fn get_all_paths_to_root(
         &self,
-        id: Id<OFFSET_MS>,
-    ) -> Vec<Vec<Id<OFFSET_MS>>> {
+        id: Id,
+    ) -> Vec<Vec<Id>> {
         let mut paths = Vec::new();
         let mut path = vec![id];
         let mut visited = HashSet::new();
@@ -244,10 +244,10 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
 
     fn collect_paths(
         &self,
-        id: Id<OFFSET_MS>,
-        path: &mut Vec<Id<OFFSET_MS>>,
-        visited: &mut HashSet<Id<OFFSET_MS>>,
-        out: &mut Vec<Vec<Id<OFFSET_MS>>>,
+        id: Id,
+        path: &mut Vec<Id>,
+        visited: &mut HashSet<Id>,
+        out: &mut Vec<Vec<Id>>,
     ) {
         let parents = self.get_parents(id);
 
@@ -273,8 +273,8 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
     /// 等价于 `get_all_paths_to_root(id).into_iter().next()`。
     pub fn get_first_path_to_root(
         &self,
-        id: Id<OFFSET_MS>,
-    ) -> Option<Vec<Id<OFFSET_MS>>> {
+        id: Id,
+    ) -> Option<Vec<Id>> {
         self.get_all_paths_to_root(id).into_iter().next()
     }
 
@@ -285,8 +285,8 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
     /// 用户所属的所有组（Membership：User → Group）
     pub fn get_groups_of_user(
         &self,
-        user_id: Id<OFFSET_MS>,
-    ) -> Vec<Id<OFFSET_MS>> {
+        user_id: Id,
+    ) -> Vec<Id> {
         self.get_parents(user_id)
             .into_iter()
             .filter(|id| matches!(id.kind(), Some(IdKind::Group)))
@@ -296,8 +296,8 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
     /// 组的所有用户成员（Membership：User → Group）
     pub fn get_users_of_group(
         &self,
-        group_id: Id<OFFSET_MS>,
-    ) -> Vec<Id<OFFSET_MS>> {
+        group_id: Id,
+    ) -> Vec<Id> {
         self.get_children(group_id)
             .into_iter()
             .filter(|id| matches!(id.kind(), Some(IdKind::User)))
@@ -307,8 +307,8 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
     /// 组的所有直接子组（Hierarchy：Group → Group）
     pub fn get_child_groups(
         &self,
-        group_id: Id<OFFSET_MS>,
-    ) -> Vec<Id<OFFSET_MS>> {
+        group_id: Id,
+    ) -> Vec<Id> {
         self.get_children(group_id)
             .into_iter()
             .filter(|id| matches!(id.kind(), Some(IdKind::Group)))
@@ -318,8 +318,8 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
     /// 组的所有直接父组（Hierarchy：Group → Group）
     pub fn get_parent_groups(
         &self,
-        group_id: Id<OFFSET_MS>,
-    ) -> Vec<Id<OFFSET_MS>> {
+        group_id: Id,
+    ) -> Vec<Id> {
         self.get_parents(group_id)
             .into_iter()
             .filter(|id| matches!(id.kind(), Some(IdKind::Group)))
@@ -331,7 +331,7 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
     // ============================================================
 
     /// 遍历所有关系
-    pub fn iter(&self) -> std::slice::Iter<'_, Relation<OFFSET_MS>> {
+    pub fn iter(&self) -> std::slice::Iter<'_, Relation> {
         self.relations.iter()
     }
 
@@ -339,7 +339,7 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
     pub fn iter_by_kind(
         &self,
         kind: RelationKind,
-    ) -> impl Iterator<Item = &Relation<OFFSET_MS>> {
+    ) -> impl Iterator<Item = &Relation> {
         self.relations
             .iter()
             .filter(move |r| r.kind() == Some(kind))
@@ -350,12 +350,12 @@ impl<const OFFSET_MS: i64> RelationSet<OFFSET_MS> {
     // ============================================================
 
     /// 关系列表只读视图
-    pub fn as_slice(&self) -> &[Relation<OFFSET_MS>] {
+    pub fn as_slice(&self) -> &[Relation] {
         &self.relations
     }
 
     /// 消耗集合，返回关系列表
-    pub fn into_vec(self) -> Vec<Relation<OFFSET_MS>> {
+    pub fn into_vec(self) -> Vec<Relation> {
         self.relations
     }
 }
@@ -369,18 +369,16 @@ mod tests {
     use super::*;
     use crate::id::TimeId;
 
-    const U: i64 = crate::system::SYSTEM_TZ_OFFSET_MS;
-
-    fn user(t: i64) -> Id<U> {
-        TimeId::<U>::new(t).to_id(IdKind::User)
+    fn user(t: i64) -> Id {
+        TimeId::new(t).to_id(IdKind::User)
     }
 
-    fn group(t: i64) -> Id<U> {
-        TimeId::<U>::new(t).to_id(IdKind::Group)
+    fn group(t: i64) -> Id {
+        TimeId::new(t).to_id(IdKind::Group)
     }
 
-    fn resource(t: i64) -> Id<U> {
-        TimeId::<U>::new(t).to_id(IdKind::Resource)
+    fn resource(t: i64) -> Id {
+        TimeId::new(t).to_id(IdKind::Resource)
     }
 
     /// 样本：
@@ -393,7 +391,7 @@ mod tests {
     ///   └── 项目组(3000)
     ///         └── 张三(1)   （多父：张三同时在结构室和项目组）
     /// ```
-    fn sample() -> RelationSet<U> {
+    fn sample() -> RelationSet {
         RelationSet::from_relations(vec![
             Relation::new(group(2000), group(1000)),   // 结构室 → 根组
             Relation::new(group(3000), group(1000)),   // 项目组 → 根组
@@ -407,14 +405,14 @@ mod tests {
 
     #[test]
     fn test_empty() {
-        let set = RelationSet::<U>::new();
+        let set = RelationSet::new();
         assert!(set.is_empty());
         assert_eq!(set.len(), 0);
     }
 
     #[test]
     fn test_add_dedup() {
-        let mut set = RelationSet::<U>::new();
+        let mut set = RelationSet::new();
         let r = Relation::new(user(1), group(2000));
         set.add(r);
         set.add(r);   // 重复，忽略
@@ -423,7 +421,7 @@ mod tests {
 
     #[test]
     fn test_add_illegal_relation_ignored() {
-        let mut set = RelationSet::<U>::new();
+        let mut set = RelationSet::new();
         // Resource → Group 不是合法关系
         set.add(Relation::new(resource(100), group(2000)));
         assert_eq!(set.len(), 0);
@@ -481,7 +479,7 @@ mod tests {
 
     #[test]
     fn test_ancestors_no_cycle() {
-        let mut set = RelationSet::<U>::new();
+        let mut set = RelationSet::new();
         // 人为造环：A → B → A
         set.add(Relation::new(group(1), group(2)));
         set.add(Relation::new(group(2), group(1)));

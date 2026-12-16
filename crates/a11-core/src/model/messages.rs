@@ -2,7 +2,7 @@
 //!
 //! 严格保持既有 JSON 行协议：请求带 `cmd`，响应带 `evt`，字段名 snake_case。
 //! 身份字段（id / user_id / member_ids / conv_id）在线上用十进制字符串承载，
-//! 在服务端收发边界转换为领域 `Id<i64>`（见 entities::parse_id）。
+//! 在服务端收发边界转换为领域 `Id`（见 entities::parse_id）。
 
 use serde::{Deserialize, Serialize};
 

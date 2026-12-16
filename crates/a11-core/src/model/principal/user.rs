@@ -2,7 +2,7 @@
 //!
 //! 用户
 //!
-//! 用户的 `id` 是 `Id<OFFSET_MS>`（kind = User），时区由泛型 `OFFSET_MS` 保证。
+//! 用户的 `id` 是 `Id`（kind = User），时区固定为默认。
 //!
 //! # PANGU
 //!
@@ -29,9 +29,9 @@ pub use crate::system::SystemUser;
 
 /// 用户
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct User<const OFFSET_MS: i64> {
+pub struct User {
     /// 主键（kind = User，time 是注册时刻；`time == 0` 表示 PANGU）
-    pub id: Id<OFFSET_MS>,
+    pub id: Id,
     /// 姓名
     pub name: String,
     /// 电话
@@ -40,10 +40,10 @@ pub struct User<const OFFSET_MS: i64> {
     pub email: String,
 }
 
-impl<const OFFSET_MS: i64> User<OFFSET_MS> {
+impl User {
     /// 构造
     pub const fn new(
-        id: Id<OFFSET_MS>,
+        id: Id,
         name: String,
         phone: String,
         email: String,
@@ -52,7 +52,7 @@ impl<const OFFSET_MS: i64> User<OFFSET_MS> {
     }
 
     /// 取 id
-    pub const fn id(&self) -> Id<OFFSET_MS> {
+    pub const fn id(&self) -> Id {
         self.id
     }
 
@@ -71,10 +71,8 @@ mod tests {
     use super::*;
     use crate::id::{IdKind, TimeId};
 
-    const U: i64 = crate::system::SYSTEM_TZ_OFFSET_MS;
-
-    fn make_user(time: i64, name: &str) -> User<U> {
-        let id = TimeId::<U>::new(time).to_id(IdKind::User);
+    fn make_user(time: i64, name: &str) -> User {
+        let id = TimeId::new(time).to_id(IdKind::User);
         User::new(id, name.to_string(), "13800000000".to_string(), "a@b.com".to_string())
     }
 
@@ -95,10 +93,10 @@ mod tests {
 
     #[test]
     fn test_beijing_alias() {
-        let id = TimeId::<U>::new(1000).to_id(IdKind::User);
+        let id = TimeId::new(1000).to_id(IdKind::User);
         let a: SystemUser =
             SystemUser::new(id, "张三".into(), "1".into(), "a@b.com".into());
-        let b: User<U> =
+        let b: User =
             User::new(id, "张三".into(), "1".into(), "a@b.com".into());
         assert_eq!(a, b);
     }
@@ -107,7 +105,7 @@ mod tests {
     fn test_serialize() {
         let u = make_user(1000, "张三");
         let json = serde_json::to_string(&u).unwrap();
-        let back: User<U> = serde_json::from_str(&json).unwrap();
+        let back: User = serde_json::from_str(&json).unwrap();
         assert_eq!(back, u);
     }
 

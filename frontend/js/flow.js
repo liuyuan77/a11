@@ -8,7 +8,7 @@
        之后那台设备才允许离线、才谈得上绑定资源。
    ============================================================ */
 
-/** base64 → UTF-8 文本（增量 payload 的口径） */
+/** 与 web 端通讯的增量 payload 为 UTF-8 文本、不需要 base64（直接 JSON.parse） */
 /** 采集增量 payload 是 Vec<RawChange> 的 JSON 文本（字节为数字数组），取首条资产行 */
 function firstAssetRow(block) {
   try {
