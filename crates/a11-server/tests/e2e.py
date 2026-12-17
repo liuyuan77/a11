@@ -120,7 +120,7 @@ def main():
 
     # ---------- 1) admin 登录 + 单人录入三人（注册命令已删除，登录只用工号） ----------
     # 独立临时库由调用方保证干净（见 README）；无强制改密，主动改密验证命令仍可用。
-    admin_ready = login_resp(admin, "0", "admin123")
+    admin_ready = login_resp(admin, "11", "admin123")
     # 部门根节点高位必须是 Department(0x0004)，线上不能出现裸 "0"。
     dept_root = str(0x0004 << 48)
     depts = admin_ready.get("departments", [])
@@ -161,7 +161,7 @@ def main():
     assert not bad["ok"] and "错误" in bad.get("error", "")
     login_resp(bob, bob_uid, bob_pwd)
     login_resp(carol, carol_uid, carol_pwd)
-    admin_ready = login_resp(admin, "0", "e2e_admin_pwd")
+    admin_ready = login_resp(admin, "11", "e2e_admin_pwd")
     print("[2] 工号登录与错误密码拒绝通过")
 
     # ---------- 3) 全员权限：普通用户也能建群 ----------

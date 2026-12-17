@@ -23,7 +23,7 @@ use anyhow::{anyhow, Result};
 use rusqlite::{params, OptionalExtension};
 
 use a11::model::{
-    Delta, Id, IdKind, Message, ResourceId, ServerConversation as Conversation, ServerMsg,
+    Delta, Id, IdKind, Message, ServerConversation as Conversation, ServerMsg,
     SystemTimeId,
 };
 
@@ -602,7 +602,7 @@ pub(crate) fn pull_blocks(
         let end = SystemTimeId::new(to_raw(&page.last().unwrap().id)?).to_id(IdKind::Delta);
         // payload 直接是消息 JSON 数组（不套 RawChange、不展开 changes）。
         // 发方与收方按此约定：收方 JSON.parse(payload) 即得 Vec<Message>。
-        let owner = ResourceId::new(Id::from_raw(conv_res));
+        let owner = Id::from_raw(conv_res);
         let cs = Delta::from_value(owner, start, end, page)
             .map_err(|e| anyhow!("聊天负载编码失败：{e}"))?;
         blocks.push(cs);

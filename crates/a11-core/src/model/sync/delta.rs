@@ -32,7 +32,6 @@ use std::fmt;
 
 use crate::id::{Id, IdKind, TimeId};
 use crate::model::{block_id_from_wire, block_id_to_wire};
-use crate::resource::ResourceId;
 
 // ============================================================
 // Delta
@@ -40,12 +39,12 @@ use crate::resource::ResourceId;
 
 /// 增量：资源在 `[id, next_id)` 的净变化载体。
 ///
-/// 时区固定为默认；`resource_id` 复用 [`ResourceId`] 承载包级归属。
+/// 时区固定为默认；`resource_id` 是资源 id（kind = Resource），
 /// 三个 id 字段都是完整 [`Id`]，端点裸时间从 `time_bits()` 取。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delta {
     /// 上层归属：目标资源 ID
-    pub resource_id: ResourceId,
+    pub resource_id: Id,
     /// 区间起点（闭），`kind = Delta`
     pub id: Id,
     /// 区间终点（开），也是下一汇总起点，`kind = Delta`
@@ -60,7 +59,7 @@ impl Delta {
     /// # Panics
     /// `next_id <= id`（区间为空）时 panic。
     pub fn new(
-        resource_id: ResourceId,
+        resource_id: Id,
         id: Id,
         next_id: Id,
         payload: Vec<u8>,
@@ -74,7 +73,7 @@ impl Delta {
     /// # Panics
     /// 同 [`Self::new`]。
     pub fn from_bytes(
-        resource_id: ResourceId,
+        resource_id: Id,
         id: Id,
         next_id: Id,
         bytes: &[u8],
@@ -89,7 +88,7 @@ impl Delta {
 
     /// 由可序列化值构造（serde_json 编成不透明字节）。
     pub fn from_value<T: Serialize + ?Sized>(
-        resource_id: ResourceId,
+        resource_id: Id,
         id: Id,
         next_id: Id,
         value: &T,
@@ -178,7 +177,7 @@ impl<'de> Deserialize<'de> for Delta {
                 let payload = payload.ok_or_else(|| de::Error::missing_field("payload"))?;
 
                 Ok(Delta::from_bytes(
-                    ResourceId::new(Id::from_raw(resource_id_raw)),
+                    Id::from_raw(resource_id_raw),
                     TimeId::new(id_raw).to_id(IdKind::Delta),
                     TimeId::new(next_id_raw).to_id(IdKind::Delta),
                     payload.as_bytes(),
@@ -210,8 +209,8 @@ mod tests {
         TimeId::new(v).to_id(IdKind::Delta)
     }
 
-    fn rid(v: i64) -> ResourceId {
-        ResourceId::new(Id::from_raw(v))
+    fn rid(v: i64) -> Id {
+        Id::from_raw(v)
     }
 
     fn empty_cs(id: i64, next_id: i64) -> Delta {

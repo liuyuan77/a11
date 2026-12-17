@@ -75,19 +75,19 @@ pub fn list_scope_resources(identity_db: &str) -> Result<Vec<ScopeResource>> {
     Ok(rows)
 }
 
-/// 0 号登录（device_id 为空 = 盘古通道）。
+/// PANGU 登录（device_id 为空 = 盘古通道）。
 fn login(client: &reqwest::blocking::Client, url: &str, password: &str) -> Result<()> {
     let v: serde_json::Value = client
         .post(url)
         .json(&serde_json::json!({
-            "cmd": "login", "id": "0", "password": password, "device_id": ""
+            "cmd": "login", "id": a11::db::PANGU_ID.to_string(), "password": password, "device_id": ""
         }))
         .send()
         .with_context(|| format!("连接服务器失败：{url}"))?
         .error_for_status()?
         .json()
         .context("登录回执不是 JSON")?;
-    ensure_ok(&v).context("0 号登录失败（请确认盘古口令）")
+    ensure_ok(&v).context("PANGU 登录失败（请确认盘古口令）")
 }
 
 fn ensure_ok(v: &serde_json::Value) -> Result<()> {

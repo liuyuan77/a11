@@ -217,7 +217,7 @@ pub enum ClientMsg {
     /// ===== 资源移交（双边六步，用户 2026-12-07 定调）=====
     /// 第一步「提出」：盘古选中接收人，**棒交给接收人**，资源不动、不冻结。
     /// 只有接收人受理（`AcceptMigration`）后转移条件才成立并开始冻结。
-    /// 发起人必须是资源拥有者本人：盘古通道（0 号 + 空设备）或其修改终端。
+    /// 发起人必须是资源拥有者本人：盘古通道（PANGU 11 号 + 空设备）或其修改终端。
     /// `to_terminal` 留空表示由接收人受理时用其当前设备。
     ProposeMigration {
         resource_id: String,
@@ -288,15 +288,15 @@ pub enum ClientMsg {
     RevokeDeviceUser { user_id: String },
     /// 列出本机的拥有人与被授权人（本机任意登录用户可读）。
     ListDeviceUsers {},
-    /// ===== 盘古定向分发（0 号通道）=====
+    /// ===== 盘古定向分发（PANGU 通道）=====
     /// 盘古在本地选好一批人事/IT 内容，**指定给某个人**，打成增量上传。
     /// 服务器把增量存进对应链（只投给该人）并建一条 `content_dispatch` 流程，
     /// `holder` = 目标人——目标设备一直不出现，流程就一直挂着；出现后才下发。
-    /// 仅 `0 号 + 无设备会话`（盘古通道）可调用，不参与设备写权校验。
+    /// 仅 `PANGU（11 号）+ 无设备会话`（盘古通道）可调用，不参与设备写权校验。
     DispatchContent {
         /// 目标资源锚点 i64（hr / it 对应锚点，去 scope 后统一按 resource_id 路由）
         resource_id: i64,
-        /// 目标人工号（线上十进制串；必须是真实用户，不能是 0/1）
+        /// 目标人工号（线上十进制串；必须是真实用户，不能是 0/1/11）
         target: String,
         /// 人话摘要（流程标题 / 客户端提示用）
         #[serde(default)]
@@ -562,7 +562,7 @@ pub struct DispatchView {
     pub resource_id: i64,
     /// 人话摘要
     pub summary: String,
-    /// 发起人（恒为 0 号盘古）
+    /// 发起人（恒为 PANGU 11 号）
     pub sender_id: String,
     /// active = 还没被目标设备收走；closed = 已落地
     pub state: String,

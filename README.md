@@ -154,7 +154,7 @@ powershell -ExecutionPolicy Bypass -File scripts\sync-release.ps1
   - **优雅重启**：`POST /api/restart`，经 watch 通道发 `Restart`，等业务口与管理口都在途收尾退出、端口释放后，由旧进程用相同命令行参数与环境变量拉起新进程重新接管（`CREATE_NEW_CONSOLE` 独立控制台）；管理 token 只在内存，重启即失效需重新登录。审计事件 `mgmt_restart`。
   - **优雅关停**：`POST /api/shutdown`，同样收尾流程但不再拉起新进程，审计事件 `mgmt_shutdown`。两者都避免在途 SQLite 写入被强杀。
 - **资源调度中心阅读**：为检查权利链条与分库落实情况提供的**只读**视图，不提供任何写操作。
-  - 总览展示服务端**实际打开**的中心 / 会话 / 人事源 / 信息中心 / 增量链库路径与存在性、审计日志位置、PANGU 创世种子与兜底终端 `Terminal:0` 是否已注入，并明确标注「IT 资产副本已废除，只有 `it_chain` 增量链」；
+  - 总览展示服务端**实际打开**的中心 / 会话 / 人事源 / 信息中心 / 增量链库路径与存在性、审计日志位置、PANGU 创世种子与兜底终端 `Terminal:0` 是否已注入；
   - 结构核对按开库校验的同一套清单逐表列出必需列、实际列、缺失列与废弃列（如 `users` 不应再有 `id_card_i64` / `role` / `created_at`；中心 `terminals` 应为 11 列）；
   - 表内容按权利链条顺序分组展示：主体（`users` / `departments` / `department_members` / `terminals`）→ 授权（`device_users` / `terminal_requests` / `resources` 读者名单）→ 客体（`resources`，`owner_id` 为归属真源）→ 过程（`resource_migrations` / `flows` / `flow_steps`）→ 审计（`app_log`）。列全部显式白名单，**任何视图都不含 `password` 哈希**；id 一律按十进制文本输出，避免浏览器精度丢失；会话表在独立的 `a11_message.db`，不进本页；
   - 审计日志尾部可直接查看，验证「每次阅读都写审计」本身已落实。

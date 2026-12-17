@@ -81,9 +81,9 @@ function showFlowPanel(flows) {
   const body = document.createElement('div');
   body.style.cssText = 'overflow:auto;flex:1;display:flex;flex-direction:column;gap:10px;';
 
-  // 0 号（盘古）与 1 号（占位，无客户端登录权）不能成为设备拥有者。
+  // 0（无资源哨兵）、1（占位，无客户端登录权）、11（PANGU）都不能成为设备拥有者。
   const users = ((typeof S !== 'undefined' && S.users) || [])
-    .filter(u => u.id !== '0' && u.id !== '1');
+    .filter(u => u.id !== '0' && u.id !== '1' && u.id !== '11');
 
   flows.forEach(flow => {
     const row = document.createElement('div');

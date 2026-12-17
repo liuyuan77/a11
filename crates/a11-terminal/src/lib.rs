@@ -618,8 +618,8 @@ pub fn seed_local_terminal_with(
             0i64,    // state（?12）：新设备无异常位
             at_i64,  // last_hello（?13）
             audit,   // ?14
-            // 开天期拥有者显式绑定 PANGU（id=0）：设备是女娲离线认可的信任根，
-            // owner 决定写权归属，不能只靠 DEFAULT 隐式落 0。
+            // 开天期拥有者显式绑定 PANGU（id=11）：设备是女娲离线认可的信任根，
+            // owner 决定写权归属，不能只靠 DEFAULT 隐式落 0（0 现为无资源哨兵）。
             a11::db::PANGU_ID as i64, // ?15
         ],
     )?;
@@ -807,7 +807,7 @@ mod tests {
         assert!(seed_local_terminal_with(&c, &mut ids, "test", &d)
             .unwrap()
             .is_some());
-        // 开天期设备拥有者显式绑定 PANGU（id=0），为女娲离线写权铺路。
+        // 开天期设备拥有者显式绑定 PANGU（id=11），为女娲离线写权铺路。
         let owner: i64 = c.query_row("SELECT owner FROM terminals", [], |r| r.get(0)).unwrap();
         assert_eq!(owner, a11::db::PANGU_ID, "本机设备 owner 必须绑定 PANGU");
         let mut d2 = d.clone();

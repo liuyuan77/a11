@@ -67,8 +67,8 @@ def main():
             raise RuntimeError("server did not start")
 
         op = new_opener()
-        # 1. PANGU 首登（工号 0）
-        r = cmd(op, "login", id="0", password="admin123")
+        # 1. PANGU 首登（工号 11）
+        r = cmd(op, "login", id="11", password="admin123")
         assert r["ok"], r
         ready = [x for x in r["responses"] if x["evt"] == "ready"][0]
         # 无强制改密标志：主动改密验证 change_password 仍可用
@@ -112,7 +112,7 @@ def main():
 
         # 5. 首人录入后重新登录直接进入工作台
         op2 = new_opener()
-        r = cmd(op2, "login", id="0", password="newadmin123")
+        r = cmd(op2, "login", id="11", password="newadmin123")
         assert r["ok"], r
         ready2 = [x for x in r["responses"] if x["evt"] == "ready"][0]
         assert len(ready2["users"]) >= 2

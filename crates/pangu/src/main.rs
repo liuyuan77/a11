@@ -1,23 +1,27 @@
-//! pangu：a11 数据库本地初始化工具（egui GUI + 无界面 CLI）。
+//! 盘古：a11 本地初始化工具（egui GUI + 无界面 CLI）。
 //!
-//! **身份库只能由本工具创建**：服务端只打开既有库，不建库、不迁移、不注入
-//! 创世账号——避免任何服务端自动建身份的逻辑形成后门（2026-11-29 定调）。
-//! 花名册 Excel 解析/批量写入也只在本工具内（服务端无 Excel 导入入口）。
-//! 设备信息的独立提取与样本查看已移交固定资产工具 `asset`（同为 egui）；
-//! 本工具只在「开天」时把当前设备补录进身份库并绑 owner=PANGU，不再提供设备查看界面。
+//! 唯一建库入口：花名册解析、批量写库、设备补录、移交只在这里做；服务端只打开
+//! 既有库，不建库、不迁移、不注入种子（避免服务端自动生成身份的后门）。
+//! 设备信息的独立提取与样本查看已移交 `asset.exe`；开天时只顺手补录本机设备。
 //!
-//! GUI 流程（宁少勿错）：
-//! 1. 选择花名册 xlsx → [`a11::roster::parse_roster`] 解析 + 严格校验，
-//!    表格预览「用户清单 / 未导入清单（含中文原因）」；
-//! 2. 选择数据库保存位置（默认 `a11_center.db`）；
-//! 3. 「开天」→ [`a11::db::create_db_at`] 建库（含创世账号 PANGU）→
-//!    [`a11::roster::write_users`] 批量写库（写库前逐行复核 + 与库内查重）。
+//! 保留号：0 = 无资源哨兵，1 = 资产匿名用户，11 = 创世账号 PANGU。
+//! 四个固定资源锚点（信息 1 / 调度 2 / HR 3 / IT 4）owner 均挂 PANGU。
 //!
-//! CLI 模式：`pangu.exe --init <身份库路径> [--roster <花名册.xlsx>]`
-//! 只建库（可选带花名册），供 e2e 等自动化场景使用，不开 GUI 窗口。
+//! 建库产出：资源调度中心 `a11_center.db`（原身份库，人/部门/设备的派生副本），
+//! 三源（人事 `a11_hr.db` / IT `a11_it.db` / 信息 `a11_info.db`），
+//! 以及增量链 `a11_chain.db`、会话库 `a11_message.db`、独立流程库 `a11_flow.db`。
 //!
-//! 导入是后台线程执行的（argon2 哈希逐个算，人多时需要点时间），
-//! 进度经 channel 回传 UI，避免界面假死。
+//! GUI 三页签：
+//! - 开天：选花名册 → 预览 → 选库位置 → 建库 + 写人事源库 + 投影 + 释放运行时；
+//! - 分发：勾选人事/设备 → 填目标工号 → 上传挂流程，等设备上线再下发；
+//! - 移交：中心库交本机服务器（自持），HR/IT 交具体人（对方在女娲确认）。
+//!
+//! CLI（供 e2e 等自动化使用，不开窗口）：
+//! - `--init <库路径> [--roster <花名册.xlsx>]`    完整建库；
+//! - `--init-slim <库路径>`                       瘦身建库（重建，不在线迁移）；
+//! - `--transfer <库路径> --hr <工号> --it <工号>`  移交（须停服）。
+//!
+//! 导入/写库/上传/移交走后台线程（argon2 逐个哈希），进度经 channel 回传，界面不假死。
 
 // release 作为 Windows GUI 程序发布，双击运行不弹 cmd 窗口（debug 保留控制台便于调试）。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -38,8 +42,8 @@ mod migration;
 use db_preview::DbPreview;
 
 // build.rs 生成：开天时释放到安装目录的运行时程序（server/nvwa/asset）。
-// 发布包里这几个 exe 由 scripts/sync-release.ps1 填进 crates/pangu/assets/，
-// 编进 pangu.exe；开发构建缺资源时为空切片，释放逻辑相应跳过。
+// 发布包由 scripts/sync-release.ps1 把 exe 放进 crates/pangu/assets/ 编进本工具；
+// 开发构建缺资源时为空切片，释放逻辑跳过。
 mod embedded_runtime {
     include!(concat!(env!("OUT_DIR"), "/embedded_runtime.rs"));
 }
@@ -47,7 +51,7 @@ mod embedded_runtime {
 /// 默认服务端配置：让开天目录拷到服务端后可直接启动（阈值/端口走内置默认）。
 const DEFAULT_SERVER_JSON: &str = "{\n  \"addr\": \"0.0.0.0:42024\",\n  \"manage_port\": 42025\n}\n";
 
-/// 安装目录 = 身份库所在目录。相对路径（如 a11_center.db）取当前工作目录。
+/// 安装目录 = 中心库所在目录。相对路径（如 a11_center.db）取当前工作目录。
 fn install_dir_of(db_path: &str) -> std::path::PathBuf {
     let p = std::path::Path::new(db_path);
     match p.parent() {
@@ -56,8 +60,8 @@ fn install_dir_of(db_path: &str) -> std::path::PathBuf {
     }
 }
 
-/// 把编进盘古的运行时程序释放到安装目录，使其成为可整体拷贝的安装程序。
-/// 返回释放说明列表（供 GUI 日志 / CLI 输出）。空资源（开发构建）会被跳过。
+/// 释放内嵌的运行时程序到安装目录，使整目录可直接作为安装包拷贝部署。
+/// 返回释放说明供 GUI/CLI 输出；开发构建无内嵌资源时跳过。
 fn release_runtime(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
     use std::fs;
     fs::create_dir_all(dir)
@@ -89,7 +93,7 @@ fn release_runtime(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
     Ok(notes)
 }
 
-/// 启动安装目录里的女娲（工作目录设为安装目录，它据此找身份库与设置）。
+/// 启动安装目录里的女娲（工作目录设为安装目录，它据此找中心库与设置）。
 fn launch_nvwa(dir: &std::path::Path) -> anyhow::Result<()> {
     let exe = dir.join("nvwa.exe");
     if !exe.is_file() {
@@ -103,7 +107,7 @@ fn launch_nvwa(dir: &std::path::Path) -> anyhow::Result<()> {
 }
 
 fn main() -> eframe::Result {
-    // 无界面建库模式：pangu.exe --init <身份库路径> [--roster <花名册.xlsx>]
+    // 无界面建库：pangu.exe --init <中心库路径> [--roster <花名册.xlsx>]
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--init") {
         if let Err(e) = cli_init(&args[1..]) {
@@ -112,8 +116,8 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    // 瘦身建库（阶段二，须重建库、不做在线迁移；执行前须停服并确认）：
-    // pangu.exe --init-slim <身份库路径>
+    // 瘦身建库（须停服；只建空库结构，不做在线迁移）：
+    // pangu.exe --init-slim <中心库路径>
     if args.first().map(String::as_str) == Some("--init-slim") {
         if let Err(e) = cli_init_slim(&args[1..]) {
             eprintln!("[pangu] 瘦身建库失败：{e:#}");
@@ -121,8 +125,8 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    // 移交模块（阶段二，盘古传承万物；须停服后执行）：
-    // pangu.exe --transfer <身份库路径> --hr <HR拥有者工号> --it <IT管理员工号>
+    // 移交（盘古传承万物；须停服后执行）：
+    // pangu.exe --transfer <中心库路径> --hr <HR拥有者工号> --it <IT管理员工号>
     if args.first().map(String::as_str) == Some("--transfer") {
         if let Err(e) = cli_transfer(&args[1..]) {
             eprintln!("[pangu] 移交失败：{e:#}");
@@ -151,11 +155,12 @@ fn main() -> eframe::Result {
     }))
 }
 
-/// 无界面建库：供自动化测试与命令行运维使用（不写死任何服务端后门开关）。
+/// 无界面建库：供 e2e 与命令行运维使用。固定流程：建库 → 补本机设备 →
+/// 可选导入花名册与人事表 → 投影刷新中心副本 → 导出号码表 → 释放运行时。
 fn cli_init(args: &[String]) -> anyhow::Result<()> {
     let db_path = args
         .first()
-        .ok_or_else(|| anyhow::anyhow!("用法：pangu.exe --init <身份库路径> [--roster <花名册.xlsx>]"))?;
+        .ok_or_else(|| anyhow::anyhow!("用法：pangu.exe --init <中心库路径> [--roster <花名册.xlsx>]"))?;
     let mut roster_path = None;
     let mut i = 1;
     while i < args.len() {
@@ -169,7 +174,7 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
 
     let mut ids = SystemTimeId::new(0);
     let conn = a11::db::create_db_at(db_path, &mut ids).context("建库失败")?;
-    println!("[pangu] 三源 + 资源调度中心 + 增量链 + 会话库就绪：{db_path}");
+    println!("[pangu] 三源 + 资源调度中心 + 增量链 + 会话库 + 独立流程库就绪：{db_path}");
     println!(
         "[pangu] 三源：人事 {} / IT {} / 信息中心 {}",
         a11::db::hr_db_path(db_path).display(),
@@ -177,9 +182,10 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         a11::db::info_db_path(db_path).display(),
     );
     println!(
-        "[pangu] 增量链 {} / 会话库 {}",
+        "[pangu] 增量链 {} / 会话库 {} / 流程库 {}",
         a11::db::chain_db_path(db_path).display(),
         a11::db::message_db_path(db_path).display(),
+        a11::db::flow_db_path(db_path).display(),
     );
     // 资源类型清单（资源类型是数据、id 即插件号）；内置 IdKind 不在此清单。
     match a11::resource_types::list_resource_types(&conn) {
@@ -192,7 +198,7 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         }
         Err(e) => eprintln!("[pangu] 资源类型清单读取失败（不影响建库）：{e:#}"),
     }
-    // 本机设备补录写 IT 源库（完整字段），再随投影进入身份副本。
+    // 本机设备补录写 IT 源库（完整字段），再随投影进入中心副本。
     let it_path = a11::db::resource_db_path(db_path);
     if let Ok(it_conn) = a11::rusqlite::Connection::open(&it_path) {
         match a11_terminal::seed_local_terminal(&it_conn, &mut ids, "pangu") {
@@ -208,7 +214,7 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         let bytes = std::fs::read(&path)
             .with_context(|| format!("读取花名册失败：{path}"))?;
         let (users, skipped) = parse_roster(&bytes).context("花名册解析失败")?;
-        // 花名册写人事源库（独立文件），不直接写身份副本。
+        // 花名册写人事源库（独立文件），不直接写中心副本。
         let hr_path = a11::db::hr_db_path(db_path);
         let hr_conn = a11::rusqlite::Connection::open(&hr_path)
             .context("打开人事源库失败")?;
@@ -232,10 +238,10 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
             }
         }
     }
-    // 人事 / IT 源库导入完成后，统一投影刷新身份副本。
+    // 人事 / IT 源库导入完成后，统一投影刷新中心副本。
     a11::db::project_sources(&conn)?;
     drop(conn);
-    // 释放运行时三件套到身份库同目录：整目录拷到服务端即为安装包。
+    // 释放运行时三件套到中心库同目录：整目录拷到服务端即为安装包。
     match release_runtime(&install_dir_of(db_path)) {
         Ok(notes) => for n in notes { println!("[pangu] {n}"); },
         Err(e) => eprintln!("[pangu] 释放运行时程序失败（不影响建库）：{e:#}"),
@@ -244,9 +250,9 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 瘦身建库（阶段二）：terminals 11 列、monitors 外迁资源库（定稿 4.3）。
-/// **须重建库、不做在线迁移**；现行库仍用 `--init`。重建前须停服并确认。
-/// 数据迁移（用户/终端/资产搬库）是重建时的独立工作，本命令只建空库结构。
+/// 瘦身建库：terminals 11 列、monitors 外迁资源库。
+/// 须停服重建，不做在线迁移；数据搬库是独立工作，本命令只建空结构。
+/// 现行库仍用 `--init`。
 fn cli_init_slim(args: &[String]) -> anyhow::Result<()> {
     let db_path = args
         .first()
@@ -258,9 +264,8 @@ fn cli_init_slim(args: &[String]) -> anyhow::Result<()> {
     let mut ids = SystemTimeId::new(0);
     let conn = a11::db::create_db_at_slim(db_path, &mut ids)
         .with_context(|| format!("瘦身建库失败：{db_path}"))?;
-    // 盘古工具**不保存终端信息**也是合法状态（用户 2026-12-07 定调）：这里只是
-    // 「采得到就顺手登记给 0 号」，采不到（无 MachineGuid / WMI 不可用）不影响建库，
-    // 也不影响后续移交——盘古通道按「无终端」处理（from_terminal=0）。
+    // 终端信息非必需：采得到就登记给 PANGU（11 号），采不到（无 MachineGuid/WMI）
+    // 不影响建库与移交，盘古通道按「无终端」处理（from_terminal=0）。
     let it_path = a11::db::resource_db_path(db_path);
     if let Ok(it_conn) = a11::rusqlite::Connection::open(&it_path) {
         match a11_terminal::seed_local_terminal(&it_conn, &mut ids, "pangu") {
@@ -273,15 +278,14 @@ fn cli_init_slim(args: &[String]) -> anyhow::Result<()> {
         let _ = it_conn.close();
     }
     a11::db::project_sources(&conn).context("本机终端投影进身份副本失败")?;
-    // 移交前置：读者表就绪（三类 own 挂 0 号，幂等；见 a11::transfer）。
+    // 移交前置：读者表就绪（三类 own 挂 PANGU，幂等；见 a11::transfer）。
     a11::transfer::ensure_block_readers(&conn)?;
     println!("[pangu] 瘦身调度中心就绪：{db_path}（terminals 11 列；IT 资产副本已废除，只有 chain.deltas 增量链；认定锚点 main.terminal_macs / main.terminal_disks；读者表已初始化）");
     Ok(())
 }
 
-/// 移交模块（阶段二，定稿 5.1）：0 号把三类资源传承给真实拥有人。
-/// 身份库→新生成的 Server:id；HR→HR 拥有者账号；IT→IT管理员账号（与人事类似）。
-/// **执行前须停服**；移交后写权校验对真实拥有者生效（移交前 own=0 仅 0 号可写）。
+/// 移交（须停服）：PANGU 把三类资源传承给真实拥有人——中心库→新生成的
+/// Server:id，HR→HR 拥有者，IT→IT 管理员。移交后写权按真实拥有者校验。
 fn cli_transfer(args: &[String]) -> anyhow::Result<()> {
     let mut db_path: Option<String> = None;
     let mut hr: Option<i64> = None;
@@ -313,12 +317,12 @@ fn cli_transfer(args: &[String]) -> anyhow::Result<()> {
         }
     }
     let db_path = db_path
-        .ok_or_else(|| anyhow::anyhow!("缺少身份库路径（用法：pangu.exe --transfer <库路径> --hr <工号> --it <工号>）"))?;
+        .ok_or_else(|| anyhow::anyhow!("缺少中心库路径（用法：pangu.exe --transfer <库路径> --hr <工号> --it <工号>）"))?;
     let hr = hr.ok_or_else(|| anyhow::anyhow!("缺少 --hr <HR拥有者工号>"))?;
     let it = it.ok_or_else(|| anyhow::anyhow!("缺少 --it <IT管理员工号>"))?;
 
     let mut ids = SystemTimeId::new(0);
-    // 只打开既有库校验，不重建结构：create_db_at 会按 full schema 补表、破坏瘦身库。
+    // 只打开既有库校验：create_db_at 按 full schema 补表，会破坏瘦身库。
     let conn = a11::db::open_db_at(&db_path)
         .with_context(|| format!("打开身份库失败：{db_path}"))?;
     let rep = a11::transfer::transfer_all(&conn, &mut ids, hr, it)?;
@@ -330,7 +334,7 @@ fn cli_transfer(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// CSV 字段转义：含逗号 / 引号 / 换行的字段用引号包裹（内部引号翻倍）。
+/// CSV 字段转义：含逗号/引号/换行时加引号包裹，内部引号翻倍。
 fn csv_field(s: &str) -> String {
     if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
         format!("\"{}\"", s.replace('"', "\"\""))
@@ -339,18 +343,18 @@ fn csv_field(s: &str) -> String {
     }
 }
 
-/// 导出「姓名-号码」对照 CSV（登录改号码直登后的配套，供打印 / 工牌）。
-///
-/// 落在数据库同目录，文件名带时间戳避免覆盖；UTF-8 BOM 保证 Excel 直接打开不乱码。
-/// 列：姓名 / 号码（纯数字）/ 分组显示（4 位一组）。PANGU（0 号）是系统账号不列入。
+/// 导出「姓名-号码」对照 CSV（供打印/工牌）。
+/// 落在库同目录、文件名带时间戳防覆盖；UTF-8 BOM 保证 Excel 直接打开不乱码。
+/// 列：姓名/号码（纯数字）/分组显示（4 位一组）；0/1/11 系统号不列入。
 fn export_number_csv(conn: &a11::rusqlite::Connection, db_path: &str) -> anyhow::Result<String> {
     use a11::db::group_digits;
     use const_time::DefaultDateTime as SystemDateTime;
     use std::fmt::Write as _;
 
-    let mut stmt = conn.prepare(
-        "SELECT name, id FROM users WHERE id != 0 ORDER BY id",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT name, id FROM users WHERE id NOT IN (0,1,{}) ORDER BY id",
+        a11::db::PANGU_ID
+    ))?;
     let rows = stmt
         .query_map([], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
@@ -383,7 +387,7 @@ fn export_number_csv(conn: &a11::rusqlite::Connection, db_path: &str) -> anyhow:
     Ok(path)
 }
 
-/// egui 内置字体不含汉字，加载系统中文字体（找到第一个存在的就用）。
+/// 加载系统中文字体（egui 内置字体不含汉字）；取第一个存在的候选。
 fn load_cjk_fonts(ctx: &egui::Context) {
     const CANDIDATES: &[&str] = &[
         r"C:\Windows\Fonts\msyh.ttc",   // 微软雅黑
@@ -412,7 +416,7 @@ fn load_cjk_fonts(ctx: &egui::Context) {
 /// 开天结果：(写入数, 落选数, 号码对照表路径, 安装目录)。
 type CreateResult = (usize, usize, Option<String>, String);
 
-/// 后台导入任务的进度消息。Done 携带开天结果。
+/// 后台任务进度：Log 逐条回显，Done 携带最终结果。
 enum Progress {
     Log(String),
     Done(Result<CreateResult, String>),
@@ -426,7 +430,7 @@ enum Tab {
     Migrate,
 }
 
-/// 分发页的持久设置：服务器地址与 0 号口令（与 exe 同目录的 pangu_settings.json）。
+/// 分发页的持久设置：服务器地址与 PANGU 口令（与 exe 同目录的 pangu_settings.json）。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct DispatchSettings {
     #[serde(default = "default_server")]
@@ -435,7 +439,7 @@ struct DispatchSettings {
     password: String,
 }
 
-/// 服务器固定后，盘古的分发页/移交页统一预填默认地址（2026-12-14 定调）。
+/// 分发页/移交页预填的固定服务器地址。
 fn default_server() -> String {
     a11::DEFAULT_SERVER_URL.to_string()
 }
@@ -493,7 +497,7 @@ impl Default for Tab {
     }
 }
 
-/// 移交页状态：两个源库资源、接收人清单、选中项与服务器上的移交单。
+/// 移交页状态：可移交资源、接收人清单、选中项与服务器上的移交单。
 struct MigrationUi {
     server: String,
     password: String,
@@ -585,7 +589,7 @@ struct PanguApp {
     done: Option<CreateResult>,
     /// 启动女娲失败提示
     launch_error: Option<String>,
-    /// 身份库结构与表内容只读预览
+    /// 中心库结构与表内容只读预览
     preview: DbPreview,
     /// 当前页签
     tab: Tab,
@@ -689,7 +693,7 @@ impl PanguApp {
                 let conn = a11::db::create_db_at(&db_path, &mut ids)
                     .context("建库失败")?;
                 send(Progress::Log("[建库] 完成：人事库 / IT 源库 / 身份副本就绪，创世账号 PANGU 已注入".to_string()));
-                // 本机设备补录写 IT 源库（完整字段），再随投影进入身份副本。
+                // 本机设备补录写 IT 源库（完整字段），再随投影进入中心副本。
                 let it_path = a11::db::resource_db_path(&db_path);
                 if let Ok(it_conn) = a11::rusqlite::Connection::open(&it_path) {
                     match a11_terminal::seed_local_terminal(&it_conn, &mut ids, "pangu") {
@@ -698,7 +702,7 @@ impl PanguApp {
                         Err(e) => send(Progress::Log(format!("[设备] 本机设备补录失败（不影响建库）：{e:#}"))),
                     }
                 }
-                // 花名册写人事源库（独立文件），不直接写身份副本。
+                // 花名册写人事源库（独立文件），不直接写中心副本。
                 let hr_path = a11::db::hr_db_path(&db_path);
                 let hr_conn = a11::rusqlite::Connection::open(&hr_path)
                     .context("打开人事源库失败")?;
@@ -723,7 +727,7 @@ impl PanguApp {
                     }
                 }
                 drop(hr_conn);
-                // 人事 / IT 源库导入完成后，统一投影刷新身份副本。
+                // 人事 / IT 源库导入完成后，统一投影刷新中心副本。
                 a11::db::project_sources(&conn)?;
                 // 导出「姓名-号码」对照 CSV（供打印 / 工牌，登录改号码直登后的配套）
                 let csv = if created > 0 {
@@ -741,7 +745,7 @@ impl PanguApp {
                     None
                 };
                 drop(conn);
-                // 释放运行时三件套到身份库同目录：整目录拷到服务端即为安装包。
+                // 释放运行时三件套到中心库同目录：整目录拷到服务端即为安装包。
                 let dir = install_dir_of(&db_path);
                 match release_runtime(&dir) {
                     Ok(notes) => for n in notes { send(Progress::Log(n)); },
@@ -759,7 +763,7 @@ impl PanguApp {
         });
     }
 
-    /// 轮询后台消息（take-reput 模式避免与 log 的可变借用冲突）。
+    /// 轮询开天后台消息；take-reput 模式避开与 log 的可变借用冲突。
     fn poll(&mut self) {
         let Some(rx) = self.rx.take() else { return };
         let mut finished = false;
@@ -833,14 +837,14 @@ impl PanguApp {
                 return;
             }
         };
-        if target == 0 || target == 1 {
-            d.logs.push("[提示] 0 号与 1 号是系统占位账号，不能接收内容".to_string());
+        if target == 0 || target == 1 || target == a11::db::PANGU_ID {
+            d.logs.push("[提示] 0/1/11 是系统保留号（无资源/匿名/PANGU），不能接收内容".to_string());
             return;
         }
         let server = d.server.trim().to_string();
         let password = d.password.clone();
         if server.is_empty() || password.is_empty() {
-            d.logs.push("[提示] 请先填写服务器地址与 0 号口令".to_string());
+            d.logs.push("[提示] 请先填写服务器地址与 PANGU 口令".to_string());
             return;
         }
         DispatchSettings { server: server.clone(), password: password.clone() }.save();
@@ -924,7 +928,7 @@ impl PanguApp {
                         .desired_width(260.0)
                         .hint_text(a11::DEFAULT_SERVER_URL),
                 );
-                ui.label("0 号口令：");
+                ui.label("PANGU 口令：");
                 ui.add(
                     egui::TextEdit::singleline(&mut d.password)
                         .password(true)
@@ -1021,7 +1025,7 @@ impl PanguApp {
 }
 
 impl PanguApp {
-    /// 刷新移交页：本地读两个源库资源 + 人事清单；填了服务器就顺带拉移交单。
+    /// 刷新移交页：本地读可移交资源 + 接收人清单；填了服务器就顺带拉移交单。
     fn migration_refresh(&mut self) {
         self.migrate.identity_db = self.db_path.clone();
         self.migrate.hr_db = a11::db::hr_db_path(&self.db_path)
@@ -1053,7 +1057,7 @@ impl PanguApp {
         }
     }
 
-    /// 提出移交（后台线程）：HR/IT 棒交给接收人（等对方确认）；身份库交服务器一次办完。
+    /// 提出移交（后台线程）：HR/IT 交接收人（等确认）；中心库交服务器一次办完。
     fn migration_send(&mut self) {
         let m = &mut self.migrate;
         if m.busy {
@@ -1086,7 +1090,7 @@ impl PanguApp {
         let password = m.password.clone();
         if server.is_empty() || password.is_empty() {
             m.logs
-                .push("[提示] 请先填写服务器地址与 0 号口令".to_string());
+                .push("[提示] 请先填写服务器地址与 PANGU 口令".to_string());
             return;
         }
         DispatchSettings {
@@ -1153,7 +1157,7 @@ impl PanguApp {
                         .desired_width(260.0)
                         .hint_text(a11::DEFAULT_SERVER_URL),
                 );
-                ui.label("0 号口令：");
+                ui.label("PANGU 口令：");
                 ui.add(
                     egui::TextEdit::singleline(&mut m.password)
                         .password(true)

@@ -14,7 +14,7 @@
 //! **异常不自动断权，处理权在 IT**：review 只是标记，confirmed 权限保持。
 
 /// 兜底设备 id（IdKind::Terminal = 0x0001 + time 位全 0），
-/// 与 PANGU（User:0）同构的系统内置记录，全库一条、不属任何人。
+/// 与 PANGU（User:11）同构的系统内置记录，全库一条、不属任何人。
 pub const TERMINAL_FALLBACK_ID: i64 = 1i64 << 48; // 281474976710656
 
 // ---- state 位图（terminals.state，机器产生的设备身份/信任状态）----

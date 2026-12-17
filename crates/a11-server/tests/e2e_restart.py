@@ -80,7 +80,7 @@ def wait_port(port, timeout=15, want=True):
 def pangu_login(manage_base):
     mgmt = new_opener()
     code, obj = req(mgmt, manage_base + "/api/login", "POST",
-                    {"id": "0", "password": "admin123"}, expect=200)
+                    {"id": "11", "password": "admin123"}, expect=200)
     assert obj.get("ok") is True, obj
     return mgmt
 

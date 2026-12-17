@@ -156,11 +156,14 @@ async fn login(
     }
     let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
     let password = body.get("password").and_then(|v| v.as_str()).unwrap_or("");
-    // 只认工号 0：把 "0" / "0000" 这类输入统一按 parse_login_number 后的 0 处理
-    let is_pangu = matches!(a11::db::parse_login_number(id), Some(0));
+    // 只认 PANGU 工号（11）：把 "11" / "0011" 这类输入统一按 parse_login_number 处理
+    let is_pangu = matches!(
+        a11::db::parse_login_number(id),
+        Some(n) if n == a11::db::PANGU_ID as u64
+    );
     if !is_pangu {
         st.app.audit("mgmt_login_fail", "?", "非 PANGU 工号尝试登录管理口");
-        return json_err(StatusCode::FORBIDDEN, "管理口仅 PANGU（工号 0）可登录");
+        return json_err(StatusCode::FORBIDDEN, "管理口仅 PANGU（工号 11）可登录");
     }
     let verified = {
         let db = st.app.db.lock().unwrap();
@@ -780,6 +783,7 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
     let msg_path = a11::db::message_db_path(&db_path).to_string_lossy().into_owned();
     let info_path = a11::db::info_db_path(&db_path).to_string_lossy().into_owned();
     let chain_path = a11::db::chain_db_path(&db_path).to_string_lossy().into_owned();
+    let flow_path = a11::db::flow_db_path(&db_path).to_string_lossy().into_owned();
     let db = st.app.db.lock().unwrap();
 
     let table_names = |schema: &str| -> Result<Vec<String>> {
@@ -801,6 +805,7 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
         .collect();
     let info_tables = table_names("info")?;
     let chain_tables = table_names("chain")?;
+    let flow_tables = table_names("flow")?;
 
     let mut schema_view = Vec::new();
     for (table, expected) in EXPECTED_IDENTITY_SCHEMA {
@@ -865,14 +870,14 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
         "identity": {
             "db": db_path,
             "message_db": msg_path,
-            "resource_db": "（IT 资产副本已废除：服务器只有 chain.deltas 增量链；认定锚点在中心 main）",
             "info_db": info_path,
             "chain_db": chain_path,
+            "flow_db": flow_path,
             "db_exists": std::path::Path::new(&db_path).exists(),
             "message_exists": std::path::Path::new(&msg_path).exists(),
-            "resource_exists": !it_ledger_tables.is_empty(),
             "info_exists": std::path::Path::new(&info_path).exists(),
             "chain_exists": std::path::Path::new(&chain_path).exists(),
+            "flow_exists": std::path::Path::new(&flow_path).exists(),
             "audit_log": audit_path,
             "audit_bytes": audit_bytes,
             "pangu_seed": pangu_seed == 1,
@@ -884,6 +889,7 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
         "resource_tables": it_ledger_tables,
         "info_tables": info_tables,
         "chain_tables": chain_tables,
+        "flow_tables": flow_tables,
         "tables": tables,
     }))
 }
@@ -1138,9 +1144,10 @@ mod tests {
 
     #[test]
     fn pangu_id_recognized() {
-        assert!(matches!(a11::db::parse_login_number("0"), Some(0)));
-        assert!(matches!(a11::db::parse_login_number("0000"), Some(0)));
-        assert!(!matches!(a11::db::parse_login_number("8501"), Some(0)));
+        let pangu = a11::db::PANGU_ID as u64;
+        assert_eq!(a11::db::parse_login_number("11"), Some(pangu));
+        assert_eq!(a11::db::parse_login_number("0011"), Some(pangu));
+        assert_ne!(a11::db::parse_login_number("8501"), Some(pangu));
     }
 
     #[test]

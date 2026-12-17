@@ -156,7 +156,7 @@ mod tests {
 
         let id: SystemId = crate::DefaultId::from_raw(42);
         let _same: crate::DefaultId = id;
-        let owner = crate::resource::ResourceId::new(crate::DefaultId::from_raw(1));
+        let owner = crate::DefaultId::from_raw(1);
         let cs: crate::sync::Delta = crate::sync::Delta::new(
             owner,
             crate::DefaultTimeId::new(1).to_id(crate::model::IdKind::Delta),

@@ -114,8 +114,8 @@ pub(crate) fn owner_primary_terminal(
 /// - **不再要求「owner 名下唯一设备」**：人有办公机 + 笔记本是常态。权利捆绑在
 ///   **具体一台**终端上（`terminal_id`；未指定则取 owner 名下第一个真实终端），
 ///   其它设备天然无写权。要换机走移交，而不是让判权在多台之间摇摆。
-/// - **0 号不再无设备放行**：盘古工具是本地直接操作库（不经本接口），不受此限；
-///   女娲工具走业务口，0 号也必须先绑一台终端，与普通用户同规则。
+/// - **PANGU 不再无设备放行**：盘古工具是本地直接操作库（不经本接口），不受此限；
+///   女娲工具走业务口，PANGU 也必须先绑一台终端，与普通用户同规则。
 ///
 /// 资源 owner 是服务器（`IdKind::Server`）时拒绝客户端写——它写自己的库。
 /// `block_readers` 的 own 行**不参与判权**（只是投递名单）。
@@ -294,12 +294,12 @@ pub(crate) fn pull_hr_blocks(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use a11::model::{ChangeOp, Delta, ResourceId, SystemTimeId};
+    use a11::model::{ChangeOp, Delta, SystemTimeId};
 
     fn sample_block(id: &str) -> Delta {
         let raw = id.parse::<i64>().unwrap_or(0);
         Delta::from_value(
-            ResourceId::new(a11::model::Id::from_raw(1)),
+            a11::model::Id::from_raw(1),
             SystemTimeId::new(raw).to_id(IdKind::Delta),
             SystemTimeId::new(999).to_id(IdKind::Delta),
             &vec![RawChange::new(ChangeOp::Update, 1, b"{}".to_vec())],

@@ -4,13 +4,13 @@
 //!
 //! 分发不是广播：盘古在本地选好内容、指定一个接收人，内容要一直等到**那个人的
 //! 设备上线**才算送到。这与流程的语义完全对上——
-//! `initiator = 0 号（盘古）`、`holder = 目标人`、内容增量挂在流程时间轴上，
+//! `initiator = PANGU（11 号）`、`holder = 目标人`、内容增量挂在流程时间轴上，
 //! 目标设备出现（登录）→ 拉流程 + 取增量 → 落本地 → 回执 `AckDispatch` 办结。
 //! 用户 2026-12-07 定调：「内容大一点的流程」。
 //!
 //! # 谁能发起
 //!
-//! 只认 **0 号 + 无设备会话**（盘古通道）。盘古是起源工具，不受设备准入限制；
+//! 只认 **PANGU（11 号）+ 无设备会话**（盘古通道）。盘古是起源工具，不受设备准入限制；
 //! 反过来，任何客户端会话（带设备）都发不了分发，避免「谁都往别人机器塞内容」。
 //!
 //! # 投递边界
@@ -36,14 +36,14 @@ use crate::state::{AppState, Session};
 /// 分发流程的类型编码（资源类型表里的 code）。
 pub(crate) const DISPATCH_TYPE: &str = "content_dispatch";
 
-/// 盘古通道：仅 0 号、且会话没有设备上下文。
+/// 盘古通道：仅 PANGU（11 号）、且会话没有设备上下文。
 ///
 /// 无设备是刻意的——盘古跑在服务器本机，本来就不该被「设备归属」绑住；
-/// 有设备的 0 号是「在女娲里登录」，那是普通用户身份，不能发分发。
+/// 有设备的 PANGU 是「在女娲里登录」，那是普通用户身份，不能发分发。
 pub(crate) fn require_pangu_channel(_state: &AppState, session: &Session) -> Result<i64> {
     let me = to_raw(&session.current_uid()?)?;
     if me != a11::db::PANGU_ID {
-        return Err(anyhow!("只有盘古（0 号）可以指定下发内容"));
+        return Err(anyhow!("只有盘古（11 号）可以指定下发内容"));
     }
     if session.current_device().is_some() {
         return Err(anyhow!("盘古通道不能带设备身份：请在盘古工具里操作"));
@@ -51,10 +51,10 @@ pub(crate) fn require_pangu_channel(_state: &AppState, session: &Session) -> Res
     Ok(me)
 }
 
-/// 校验目标：真实用户、不是 0/1 占位号。
+/// 校验目标：真实用户、不是系统占位号（1 号资产匿名、11 号 PANGU）。
 fn require_target(state: &AppState, target: i64) -> Result<()> {
     if target == a11::db::PANGU_ID || target == a11::db::ASSET_ANON_ID {
-        return Err(anyhow!("0 号与 1 号是系统占位账号，不能作为内容接收人"));
+        return Err(anyhow!("1 号与 11 号是系统占位账号，不能作为内容接收人"));
     }
     let db = state.db.lock().unwrap();
     let n: i64 = db.query_row(
@@ -338,7 +338,7 @@ mod tests {
         let (st, dir) = test_state("target");
         add_user(&st, 100, "张三");
         add_user(&st, 200, "李四");
-        let pangu = session(&st, "0");
+        let pangu = session(&st, "11");
         let now = 1_700_000_000_000i64;
 
         let r = dispatch_content(&st, &pangu, RES_HR, "100", "张三的人事档案", &sample_block(now))
@@ -371,7 +371,7 @@ mod tests {
         assert_eq!(t_blocks.len(), 1, "目标应拉到 1 增量");
         let (other_blocks, _) = pull_blocks(&st, RES_HR, 200);
         assert_eq!(other_blocks.len(), 0, "非目标不应拉到定向增量");
-        let (pangu_blocks, _) = pull_blocks(&st, RES_HR, 0);
+        let (pangu_blocks, _) = pull_blocks(&st, RES_HR, a11::db::PANGU_ID);
         assert_eq!(pangu_blocks.len(), 0, "发起人也不应拉到（内容只给目标）");
 
         // 目标回执 → 流程办结，holder 回发起人
@@ -387,14 +387,14 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(state, flow_engine::FLOW_CLOSED);
-            assert_eq!(holder, 0, "办结后棒回发起人");
+            assert_eq!(holder, a11::db::PANGU_ID, "办结后棒回发起人");
         }
         // 重复回执被拒（已办结）
         assert!(ack_dispatch(&st, &s100, &flow_id).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 发起权限：不是 0 号 / 带设备 / 目标非法，都发不出去。
+    /// 发起权限：不是 PANGU / 带设备 / 目标非法，都发不出去。
     #[test]
     fn only_pangu_channel_can_dispatch() {
         let (st, dir) = test_state("auth");
@@ -403,13 +403,13 @@ mod tests {
         let b = sample_block(now);
 
         assert!(dispatch_content(&st, &session(&st, "100"), RES_HR, "100", "", &b).is_err());
-        assert!(dispatch_content(&st, &session(&st, "0"), RES_SCHEDULE, "100", "", &b).is_err());
-        assert!(dispatch_content(&st, &session(&st, "0"), RES_HR, "0", "", &b).is_err());
-        assert!(dispatch_content(&st, &session(&st, "0"), RES_HR, "1", "", &b).is_err());
-        assert!(dispatch_content(&st, &session(&st, "0"), RES_HR, "999", "", &b).is_err());
+        assert!(dispatch_content(&st, &session(&st, "11"), RES_SCHEDULE, "100", "", &b).is_err());
+        assert!(dispatch_content(&st, &session(&st, "11"), RES_HR, "0", "", &b).is_err());
+        assert!(dispatch_content(&st, &session(&st, "11"), RES_HR, "1", "", &b).is_err());
+        assert!(dispatch_content(&st, &session(&st, "11"), RES_HR, "999", "", &b).is_err());
 
-        // 0 号带设备 = 在女娲里登录，不是盘古通道
-        let s0 = session(&st, "0");
+        // PANGU 带设备 = 在女娲里登录，不是盘古通道
+        let s0 = session(&st, "11");
         s0.bind_device(crate::state::DeviceCtx {
             guid: "11111111-2222-3333-4444-555555555555".to_string(),
             terminal_id: 1,
@@ -426,7 +426,7 @@ mod tests {
         let (st, dir) = test_state("mix");
         add_user(&st, 100, "张三");
         add_user(&st, 200, "李四");
-        let pangu = session(&st, "0");
+        let pangu = session(&st, "11");
         let now = 1_700_000_000_000i64;
 
         // 先往链上放一个公开增量（模拟日常链），再定向一条增量给 100。

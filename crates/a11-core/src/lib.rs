@@ -61,7 +61,7 @@ pub use rusqlite;
 // 默认时区常量与默认领域类型（crate 级，唯一权威）
 // ============================================================
 //
-// 用户 2026-12-16 定调：系统始终一个时区，Id/TimeId/ResourceId/Delta 及 principal
+// 用户 2026-12-16 定调：系统始终一个时区，Id/TimeId/Delta 及 principal
 // 全部绑死 const-time 默认时区、不再带泛型实参；时区真源仍是下方常量。
 // `Default*` 别名保留为兼容名，值与主名完全等同。
 
@@ -77,9 +77,6 @@ pub const DEFAULT_TZ_OFFSET_MS: i64 = const_time::DEFAULT_OFFSET_MS;
 /// 业务口 HTTPS 42024（管理口 42025 只绑 127.0.0.1，不对外）。
 /// 所有客户端（nvwa / asset / pangu）的预填与示例一律取此常量，不再散写 IP。
 pub const DEFAULT_SERVER_URL: &str = "https://10.17.0.55:42024";
-
-/// 默认时区下的资源标识（定义在 [`model::ResourceId`]，`Default*` 家族成员）。
-pub use model::DefaultResourceId;
 
 /// 默认时区下的时间标识生成器（发号、增量起点、ID 时间解码都用它）。
 pub type DefaultTimeId = model::id::TimeId;

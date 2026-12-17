@@ -6,7 +6,7 @@
 //!
 //! # PANGU
 //!
-//! `time == 0` 的 User 是 PANGU（系统内置 0 号用户，可登录）。
+//! `time == 11` 的 User 是 PANGU（系统内置 11 号用户，可登录）。
 //!
 //! # 身份证
 //!
@@ -30,7 +30,7 @@ pub use crate::system::SystemUser;
 /// 用户
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct User {
-    /// 主键（kind = User，time 是注册时刻；`time == 0` 表示 PANGU）
+    /// 主键（kind = User，time 是注册时刻；`time == 11` 表示 PANGU）
     pub id: Id,
     /// 姓名
     pub name: String,
@@ -56,7 +56,7 @@ impl User {
         self.id
     }
 
-    /// 是否 PANGU（kind = User 且 time = 0）
+    /// 是否 PANGU（kind = User 且 time = 11）
     pub fn is_pangu(&self) -> bool {
         self.id.is_pangu()
     }
@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn test_pangu() {
-        let u = make_user(0, "PANGU");
+        let u = make_user(11, "PANGU");
         assert!(u.is_pangu());
     }
 

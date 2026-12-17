@@ -47,13 +47,20 @@ pub const LOG_DB_FILE: &str = INFO_DB_FILE;
 /// 增量链库（服务器拥有，别名 `chain`）：单表 deltas（resource_id 锚点分区），
 /// 从 0 id 到现在的全部增量；既是同步通道也是服务器备份数据（不另做备份）。
 pub const CHAIN_DB_FILE: &str = "a11_chain.db";
+/// 流程库（服务器拥有，别名 `flow`）：12-17 定调流程独立成库，且只一张 `flows` 表
+/// （5 列，见 [`crate::model::Flow`] / [`crate::schema::FLOW_SCHEMA`]）。
+/// 过渡期调度库 `main` 内旧的 12 列 `flows` / `flow_steps` 原状保留给老代码读写，
+/// 老代码全部下线后移除——两轨并存，不双写、不迁移。
+pub const FLOW_DB_FILE: &str = "a11_flow.db";
 /// 运行日志表名（第一批仍在中心 main 有运行副本；真源为 info 库，下一批迁 SQL）。
 pub const APP_LOG_TABLE: &str = "app_log";
-/// 创世种子（见 PANGU 设计文档）：只以 id 识别，只在盘古建库时注入
-pub const PANGU_ID: i64 = 0;
+/// 创世种子（见 PANGU 设计文档）：只以 id 识别，只在盘古建库时注入。
+/// 2026-12-17 由 0 改为 11：裸 0 让给"无资源"哨兵，PANGU 的聊天资源
+/// （人 id 换 kind → Resource:11）也不再与固定锚点 1/2/3/4 相邻。
+pub const PANGU_ID: i64 = 11;
 /// 资产工具匿名用户（id=1）：资产工具上传数据的专用账号，密码固定 "1"。
 /// 这是"匿名用户"的具象化——不需要真人员工身份，仅用于把本机采集数据交给 IT 确认；
-/// 与 0 号（盘古，万物起源）的创世/救世写权分开（见定稿说明决定项 14）。
+/// 与 11 号（盘古，万物起源）的创世/救世写权分开（见定稿说明决定项 14）。
 pub const ASSET_ANON_ID: i64 = 1;
 /// 资产工具匿名用户初始密码（固定弱口令，专用于匿名上传，非个人账号）。
 pub const ASSET_ANON_PASSWORD: &str = "1";
@@ -113,6 +120,11 @@ pub fn log_db_path(identity_path: &str) -> std::path::PathBuf {
 /// 增量链库路径 = 中心库同目录 `a11_chain.db`（服务端 `chain` 别名）。
 pub fn chain_db_path(identity_path: &str) -> std::path::PathBuf {
     sibling_db_path(identity_path, CHAIN_DB_FILE)
+}
+
+/// 流程库路径 = 中心库同目录 `a11_flow.db`（服务端 `flow` 别名）。
+pub fn flow_db_path(identity_path: &str) -> std::path::PathBuf {
+    sibling_db_path(identity_path, FLOW_DB_FILE)
 }
 
 /// 统计指定 schema（main / msg / res）里的表数量。schema 只传内部常量，无注入风险。
@@ -526,9 +538,23 @@ fn init_db_at(
     conn.execute_batch(&chain_schema())
         .context("创建增量链库表失败")?;
 
+    // 流程库（独立文件 a11_flow.db，别名 flow）：12-17 定调流程独立成库、只一张 flows 表。
+    // 注意调度库 main 内旧的 12 列 flows / flow_steps 原状保留给老代码（过渡双轨），此处
+    // 只是在独立文件里另建新表，不删、不改旧表。
+    let flow_path = flow_db_path(db_path);
+    conn.execute(
+        "ATTACH DATABASE ?1 AS flow",
+        params![flow_path.to_string_lossy().as_ref()],
+    )
+    .context("ATTACH 流程库失败")?;
+    conn.execute_batch("PRAGMA flow.journal_mode=WAL;")
+        .context("流程库开启 WAL 失败")?;
+    conn.execute_batch(&flow_schema())
+        .context("创建流程库表失败")?;
+
     conn.execute_batch(index).context("创建索引失败")?;
 
-    // 创世种子 PANGU：id=0（写身份库副本，即服务器拥有的派生库）。
+    // 创世种子 PANGU：id=11（写身份库副本，即服务器拥有的派生库）。
     let has_pangu: i64 = conn.query_row(
         "SELECT COUNT(*) FROM main.users WHERE id=?1",
         params![PANGU_ID],
@@ -540,7 +566,7 @@ fn init_db_at(
             "INSERT INTO main.users (id,password,name) VALUES (?1,?2,'PANGU')",
             params![PANGU_ID, hash],
         )?;
-        println!("[盘古] 已注入创世账号 PANGU（id=0）");
+        println!("[盘古] 已注入创世账号 PANGU（id=11）");
     }
 
     // 资产工具匿名用户：id=1，初始密码 "1"，只在身份副本（非人员档案）。
@@ -566,7 +592,7 @@ fn init_db_at(
     }
 
     // 锚点资源开天播种（2026-12-15 去 scope 定稿）：四个广义资源各是 resources 一行，
-    // 行 id 即包级锚点完整 i64（info=1/schedule=2/hr=3/it=4），owner_id=0（盘古代持）。
+    // 行 id 即包级锚点完整 i64（info=1/schedule=2/hr=3/it=4），owner_id=PANGU_ID（盘古代持）。
     // 判权据此查 owner_id、移交据此改 own——resource_id 与 resources.id 从此同一维度。
     seed_anchor_resources(&conn)?;
 
@@ -614,7 +640,7 @@ pub fn project_sources(conn: &Connection) -> Result<()> {
 /// 开天播种四个锚点资源行（去 scope 定稿 2026-12-15）。
 ///
 /// 行 id = 包级锚点完整 i64（info=1/schedule=2/hr=3/it=4），kind_id 指向对应
-/// `resource_types`（res_info/res_identity/res_hr/res_it），owner_id=0（盘古代持）。
+/// `resource_types`（res_info/res_identity/res_hr/res_it），owner_id=PANGU_ID（盘古代持）。
 /// 判权查 `resources.owner_id`、移交改 own，均以锚点 id 定位——resource_id 与
 /// resources.id 从此同一维度，scope 字符串彻底退场。幂等：已存在则不覆盖。
 fn seed_anchor_resources(conn: &Connection) -> Result<()> {
@@ -639,8 +665,8 @@ fn seed_anchor_resources(conn: &Connection) -> Result<()> {
         conn.execute(
             "INSERT OR IGNORE INTO main.resources \
              (id,name,kind_id,parent_id,ref_id,owner_id,state,created_at) \
-             VALUES (?1,?2,?3,0,0,0,1,?4)",
-            params![id, name, kind, now],
+             VALUES (?1,?2,?3,0,0,?4,1,?5)",
+            params![id, name, kind, PANGU_ID, now],
         )
         .with_context(|| format!("播种锚点资源 {name}（id={id}）失败"))?;
     }
@@ -740,6 +766,24 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
     .context("ATTACH 增量链库失败")?;
     conn.execute_batch("PRAGMA chain.journal_mode=WAL;")?;
 
+    // 流程库（独立文件 a11_flow.db，别名 flow）：只一张 5 列 flows 表。
+    let flow_path = flow_db_path(db_path);
+    if !flow_path.exists() {
+        bail!(
+            "流程库不存在：{}\n请用最新盘古工具重新建库（独立流程库 a11_flow.db）",
+            flow_path.display()
+        );
+    }
+    conn.execute(
+        "ATTACH DATABASE ?1 AS flow",
+        params![flow_path.to_string_lossy().as_ref()],
+    )
+    .context("ATTACH 流程库失败")?;
+    conn.execute_batch("PRAGMA flow.journal_mode=WAL;")?;
+    if count_table(&conn, "flow", "flows")? == 0 {
+        bail!("流程库缺少必需表 flow.flows；请用最新盘古工具重新建库");
+    }
+
     // 身份库校验在 ATTACH 之后：人事表在 hr、资产源表在 res，校验需要两库已挂载。
     verify_identity(&conn, is_slim_db(&conn))?;
     Ok(conn)
@@ -796,7 +840,7 @@ fn query_login_rows(
 ///
 /// 合法号码范围 `0 ≤ n < [`NUMBER_LIMIT`]`；越界（非数字 / 负数 / 超界）直接判
 /// 「号码不存在」，不进入 argon2 校验（`api_auth::login` 对未命中统一处理）。
-/// PANGU = 0 也走号码登录，无特殊登录分支。
+/// PANGU = 11 也走号码登录，无特殊登录分支。
 pub const NUMBER_LIMIT: u64 = 1u64 << 48;
 
 /// 把登录输入解析为号码：纯十进制数字（可含前导零）→ u64；其余 → None。
@@ -812,7 +856,7 @@ pub fn parse_login_number(input: &str) -> Option<u64> {
 
 /// 号码显示格式：4 位一组、空格分隔（借鉴手机号的分段记忆规则）。
 ///
-/// 当前号码为 12 位 → `8501 2345 6789`；0 号（PANGU）与 ≤4 位号码原样显示。
+/// 当前号码为 12 位 → `8501 2345 6789`；11 号（PANGU）与 ≤4 位号码原样显示。
 pub fn group_digits(s: &str) -> String {
     let d: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
     if d.len() <= 4 {
@@ -857,6 +901,61 @@ mod tests {
     use crate::util::hash_password;
 
     #[test]
+    fn flow_db_is_single_table_with_five_columns_and_old_main_stays() {
+        let dir = std::env::temp_dir().join(format!(
+            "a11_flow_db_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join(DB_PATH);
+        let mut ids = crate::model::SystemTimeId::new(0);
+        let conn = create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
+
+        // 独立流程库：恰好一张 flows 表、5 列、顺序固定。
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM flow.sqlite_master WHERE type='table' ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(tables, vec!["flows".to_string()], "流程库只一张表");
+        let cols: Vec<String> = conn
+            .prepare("PRAGMA flow.table_info(flows)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            cols,
+            vec![
+                "owner_id".to_string(),
+                "id".to_string(),
+                "type_id".to_string(),
+                "to_id".to_string(),
+                "payload".to_string(),
+            ],
+            "5 列顺序：owner_id/id/type_id/to_id/payload"
+        );
+        // 过渡双轨：调度库 main 内旧的 12 列 flows 原状保留给老代码。
+        let main_cols: Vec<String> = conn
+            .prepare("PRAGMA main.table_info(flows)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(main_cols.len(), 12, "老 main.flows 保持 12 列原状");
+        drop(conn);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn department_schema_default_uses_department_kind() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(&identity_schema()).unwrap();
@@ -871,7 +970,7 @@ mod tests {
         assert_ne!(default, "0", "根的高位必须是 Department=0x0004");
     }
 
-    /// 建库播种的账号：0 号盘古 + 1 号资产工具匿名用户（密码 1 可校验）。
+    /// 建库播种的账号：11 号盘古 + 1 号资产工具匿名用户（密码 1 可校验）。
     #[test]
     fn db_create_seeds_pangu_and_asset_anonymous_user() {
         use crate::util::verify_password;
@@ -898,11 +997,12 @@ mod tests {
             .collect::<std::result::Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(rows.len(), 2, "创世账号 + 资产匿名账号");
-        assert_eq!(rows[0].0, PANGU_ID);
-        assert_eq!(rows[1].0, ASSET_ANON_ID);
-        assert_eq!(rows[1].2, "资产工具匿名用户");
+        // PANGU(11) 与资产匿名(1) 按 id 排序：1 在前、11 在后
+        assert_eq!(rows[0].0, ASSET_ANON_ID);
+        assert_eq!(rows[1].0, PANGU_ID);
+        assert_eq!(rows[0].2, "资产工具匿名用户");
         assert!(
-            verify_password(ASSET_ANON_PASSWORD, &rows[1].1),
+            verify_password(ASSET_ANON_PASSWORD, &rows[0].1),
             "1 号初始密码应为 1（argon2 校验）"
         );
         assert!(!verify_password("wrong", &rows[1].1));
@@ -965,20 +1065,21 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM main.block_readers", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 0, "读者表初始无 own 行（归属在 resources.owner_id）");
-        // 四个锚点资源行随开天播种，owner 全为 0。
+        // 四个锚点资源行随开天播种，owner 全为 PANGU_ID。
         let n: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM main.resources WHERE id IN (?1,?2,?3,?4) AND owner_id=0",
+                "SELECT COUNT(*) FROM main.resources WHERE id IN (?1,?2,?3,?4) AND owner_id=?5",
                 params![
                     crate::model::RESOURCE_ID_INFO.as_i64(),
                     crate::model::RESOURCE_ID_SCHEDULE.as_i64(),
                     crate::model::RESOURCE_ID_HR.as_i64(),
                     crate::model::RESOURCE_ID_IT.as_i64(),
+                    PANGU_ID,
                 ],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(n, 4, "四个锚点资源行都应 owner=0 开天代持");
+        assert_eq!(n, 4, "四个锚点资源行都应 owner=PANGU_ID 开天代持");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1300,7 +1401,7 @@ mod tests {
         {
             let conn = create_db_at(&path_s, &mut ids).unwrap();
             let pangu: i64 = conn
-                .query_row("SELECT COUNT(*) FROM users WHERE id=0", [], |r| r.get(0))
+                .query_row("SELECT COUNT(*) FROM users WHERE id=?1", params![PANGU_ID], |r| r.get(0))
                 .unwrap();
             assert_eq!(pangu, 1, "PANGU 应由盘古注入");
             let fallback: i64 = conn
@@ -1446,8 +1547,12 @@ mod tests {
             .unwrap();
         assert!(!cols.iter().any(|c| c == "cpu_model"), "身份副本不应保留资产列");
         assert!(cols.iter().any(|c| c == "machine_guid"), "身份副本必须保留认定锚点");
-        // 种子 0/1 不被人事投影覆盖。
-        let n: i64 = conn.query_row("SELECT COUNT(*) FROM main.users WHERE id IN (0,1)", [], |r| r.get(0)).unwrap();
+        // 种子 1/PANGU(11) 不被人事投影覆盖。
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM main.users WHERE id IN (?1,?2)",
+            params![ASSET_ANON_ID, PANGU_ID],
+            |r| r.get(0),
+        ).unwrap();
         assert_eq!(n, 2);
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1526,14 +1631,14 @@ mod tests {
         let e = find_login(&conn, &NUMBER_LIMIT.to_string()).unwrap_err();
         assert!(e.to_string().contains("工号不存在"));
 
-        // PANGU 0 号走号码登录（此处手工建表，创世种子由盘古注入）
+        // PANGU 11 号走号码登录（此处手工建表，创世种子由盘古注入）
         let pangu_hash = hash_password("pangu-test").unwrap();
         conn.execute(
-            "INSERT INTO users (id,password,name) VALUES (0,?1,'盘古')",
-            rusqlite::params![pangu_hash],
+            "INSERT INTO users (id,password,name) VALUES (?1,?2,'盘古')",
+            rusqlite::params![PANGU_ID, pangu_hash],
         )
         .unwrap();
-        let p = find_login(&conn, "0").unwrap();
+        let p = find_login(&conn, "11").unwrap();
         assert_eq!(p.0, PANGU_ID);
     }
 }

@@ -139,8 +139,8 @@ impl<'de> Deserialize<'de> for Id {
 pub use crate::system::SystemId;
 
 impl Id {
-    /// PANGU（raw = 0，kind = User，time = 0）
-    pub const PANGU: Self = Self::from_raw(0);
+    /// PANGU（raw = 11，kind = User，time = 11）
+    pub const PANGU: Self = Self::from_raw(11);
 
     /// 从原始 i64 构造（不校验）
     pub const fn from_raw(raw: i64) -> Self {
@@ -207,14 +207,16 @@ impl Id {
     // 粗分类判断
     // ============================================================
 
-    /// 是否 PANGU（kind = User 且 time = 0）
+    /// 是否 PANGU（kind = User 且 time = 11）
     pub fn is_pangu(self) -> bool {
-        self.kind_bits() == IdKind::User.to_u16() && self.time_bits() == 0
+        self.kind_bits() == IdKind::User.to_u16() && self.time_bits() == 11
     }
 
-    /// 是否普通用户（kind = User 且 time > 0）
+    /// 是否普通用户（kind = User 且 time 不是内置号 0/1/11）。
+    /// 0 = 无资源哨兵、1 = 资产匿名号、11 = PANGU，都不是真人用户。
     pub fn is_user(self) -> bool {
-        self.kind_bits() == IdKind::User.to_u16() && self.time_bits() > 0
+        self.kind_bits() == IdKind::User.to_u16()
+            && !matches!(self.time_bits(), 0 | 1 | 11)
     }
 
     /// 是否 User 类（PANGU 或普通用户）
@@ -407,9 +409,12 @@ mod tests {
         assert!(p.is_pangu());
         assert!(!p.is_user());
         assert!(p.is_user_kind());
-        assert_eq!(p.as_i64(), 0);
+        assert_eq!(p.as_i64(), 11);
         assert_eq!(p.kind_bits(), IdKind::User.to_u16());
-        assert_eq!(p.time_bits(), 0);
+        assert_eq!(p.time_bits(), 11);
+        // 内置 User 号 0/1/11 都不是普通用户
+        assert!(!TestId::from_raw(0).is_user());
+        assert!(!TestId::from_raw(1).is_user());
     }
 
     #[test]

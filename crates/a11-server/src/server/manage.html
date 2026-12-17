@@ -111,8 +111,8 @@
     <h2><span class="dot"></span>PANGU 登录</h2>
     <div class="msg" id="login-msg"></div>
     <div class="field">
-      <label>工号（管理口固定为 PANGU 0）</label>
-      <input id="id" value="0" readonly style="background:#eef1f7;color:#6b7488">
+      <label>工号（管理口固定为 PANGU 11）</label>
+      <input id="id" value="11" readonly style="background:#eef1f7;color:#6b7488">
     </div>
     <div class="field">
       <label>密码</label>
@@ -190,7 +190,7 @@
         <div class="msg" id="id-msg"></div>
         <div class="btn-row"><button class="btn btn-ghost" id="btn-id-refresh">刷新总览</button></div>
         <div class="id-grid" id="id-overview" style="margin-top:14px"></div>
-        <div class="note">这里展示的是服务端<b>实际打开</b>的资源调度中心 / 会话库 / 人事源 / IT 源 / 信息中心 / 增量链库文件与运行状态，任何视图均<b>不含密码哈希</b>。仅本机回环可读，每次阅读都写审计日志。</div>
+        <div class="note">这里展示的是服务端<b>实际打开</b>的资源调度中心 / 会话库 / 人事源 / IT 源 / 信息中心 / 增量链库 / 独立流程库文件与运行状态，任何视图均<b>不含密码哈希</b>。仅本机回环可读，每次阅读都写审计日志。</div>
       </div>
 
       <div class="card">
@@ -393,7 +393,6 @@ async function loadIdentityOverview() {
     const pairs = [
       ['资源调度中心路径', id.db + (id.db_exists ? '  ✓' : '  ✗')],
       ['会话库路径', id.message_db + (id.message_exists ? '  ✓' : '  ✗')],
-      ['IT 资产副本', '已废除，只有 it_chain 增量链' + (id.chain_exists ? '  ✓' : '  ✗')],
       ['审计日志', id.audit_log + '（' + id.audit_bytes + ' 字节）'],
       ['PANGU 创世账号', id.pangu_seed ? '已注入 ✓' : '缺失 ✗'],
       ['兜底终端 Terminal:0', id.fallback_terminal ? '已注入 ✓' : '缺失 ✗'],
@@ -404,6 +403,8 @@ async function loadIdentityOverview() {
       ['信息中心表', (v.info_tables || []).join('、')],
       ['增量链库路径', id.chain_db + (id.chain_exists ? '  ✓' : '  ✗')],
       ['增量链库表', (v.chain_tables || []).join('、')],
+      ['流程库路径', id.flow_db + (id.flow_exists ? '  ✓' : '  ✗')],
+      ['流程库表', (v.flow_tables || []).join('、')],
     ];
     $('id-overview').innerHTML = pairs.map(([k, val]) =>
       '<div class="kv"><span class="k">' + escHtml(k) + '</span><span class="v">' + escHtml(val) + '</span></div>'

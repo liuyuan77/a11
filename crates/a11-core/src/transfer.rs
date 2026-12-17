@@ -28,6 +28,7 @@
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection};
 
+use crate::db::PANGU_ID;
 use crate::model::{
     IdKind, SystemTimeId, RESOURCE_ID_HR, RESOURCE_ID_IT, RESOURCE_ID_SCHEDULE,
 };
@@ -69,7 +70,7 @@ pub fn next_server_id(ids: &mut SystemTimeId) -> i64 {
     ids.next_id(IdKind::Server).as_i64()
 }
 
-/// 移交一份锚点资源的 own：0 号 → `new_owner`。返回受影响行数（恒为 1，成功时）。
+/// 移交一份锚点资源的 own：PANGU（11 号）→ `new_owner`。返回受影响行数（恒为 1，成功时）。
 ///
 /// 归属唯一真源是 `resources.owner_id`：`resources` 行 id 即锚点完整 i64
 /// （开天时按 id=锚点写入），这里直接改它的 owner_id。
@@ -84,16 +85,16 @@ pub fn transfer_own(conn: &Connection, resource_id: i64, new_owner: i64) -> Resu
     if new_owner < 0 {
         bail!("移交目标拥有人 id 非法：{new_owner}");
     }
-    // 幂等防重：只改仍由 0 号代持的行；已移交（owner≠0）影响 0 行 → 报错。
+    // 幂等防重：只改仍由 PANGU 代持的行；已移交（owner≠PANGU）影响 0 行 → 报错。
     let updated = conn
         .execute(
             "UPDATE main.resources SET owner_id=?1, terminal_id=0 \
-             WHERE id=?2 AND owner_id=0",
-            params![new_owner, resource_id],
+             WHERE id=?2 AND owner_id=?3",
+            params![new_owner, resource_id, PANGU_ID],
         )
         .with_context(|| format!("移交 {label} own 失败"))?;
     if updated == 0 {
-        bail!("{label}（id={resource_id}）无 own=0 行：已移交过或锚点未开天");
+        bail!("{label}（id={resource_id}）无 own={PANGU_ID} 行：已移交过或锚点未开天");
     }
     Ok(updated)
 }
@@ -139,7 +140,7 @@ pub fn transfer_all(
     Ok(TransferReport { server_id, hr_owner, it_owner })
 }
 
-/// 读回某锚点资源的当前 own（`resources.owner_id`，0 = 仍是初始代持）。
+/// 读回某锚点资源的当前 own（`resources.owner_id`，PANGU_ID = 仍是初始代持）。
 pub fn current_owner(conn: &Connection, resource_id: i64) -> Result<i64> {
     let n: i64 = conn
         .query_row(
@@ -156,7 +157,7 @@ fn write_transfer_audit(conn: &Connection, rep: &TransferReport) -> Result<()> {
     let mut ids = SystemTimeId::new(0);
     let id = ids.next_id(IdKind::LogAudit).as_i64();
     let detail = format!(
-        "盘古移交模块：own 从 0 号传承——身份库→Server:{}、HR→{}、IT→{}",
+        "盘古移交模块：own 从 PANGU 传承——身份库→Server:{}、HR→{}、IT→{}",
         rep.server_id, rep.hr_owner, rep.it_owner
     );
     conn.execute(
@@ -250,8 +251,8 @@ mod tests {
         // 第二次移交：调度中心 owner 已非 0 号，必须报错而非静默覆盖。
         let err = transfer_all(&conn, &mut ids, 101, 102).unwrap_err();
         assert!(
-            format!("{err:#}").contains("无 own=0 行"),
-            "应报无 own=0 行：{err:#}"
+            format!("{err:#}").contains("无 own=11 行"),
+            "应报无 own=11 行：{err:#}"
         );
         // 首次结果未被第二次破坏。
         assert_eq!(current_owner(&conn, RESOURCE_ID_HR.as_i64()).unwrap(), 101);
@@ -271,8 +272,8 @@ mod tests {
         // 拥有人 id 非法。
         let e3 = transfer_own(&conn, RESOURCE_ID_IT.as_i64(), -1).unwrap_err();
         assert!(e3.to_string().contains("非法"), "{e3:#}");
-        // 失败路径未污染：调度中心仍由 0 号代持（require_user 在生成 Server:id 前中止）。
-        assert_eq!(current_owner(&conn, RESOURCE_ID_SCHEDULE.as_i64()).unwrap(), 0);
+        // 失败路径未污染：调度中心仍由 PANGU 代持（require_user 在生成 Server:id 前中止）。
+        assert_eq!(current_owner(&conn, RESOURCE_ID_SCHEDULE.as_i64()).unwrap(), PANGU_ID);
     }
 
     #[test]
@@ -296,7 +297,7 @@ mod tests {
             let owner: i64 = conn
                 .query_row("SELECT owner_id FROM main.resources WHERE id=?1", params![id], |r| r.get(0))
                 .unwrap();
-            assert_eq!(owner, 0, "锚点 {id} 初始 owner 应为 0");
+            assert_eq!(owner, PANGU_ID, "锚点 {id} 初始 owner 应为 PANGU");
         }
     }
 }

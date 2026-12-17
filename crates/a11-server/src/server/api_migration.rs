@@ -205,7 +205,7 @@ fn current_terminal(state: &AppState, resource_id: i64, owner: i64, explicit: i6
 /// 目标必须是真实用户（0/1 是占位符），且至少有一台**已确认**的终端能接收。
 fn require_receiver(state: &AppState, to_owner: i64, want_terminal: i64) -> Result<()> {
     if to_owner == a11::db::PANGU_ID || to_owner == a11::db::ASSET_ANON_ID {
-        return Err(anyhow!("0 号与 1 号是系统占位账号，不能作为资源接收人"));
+        return Err(anyhow!("1 号与 PANGU（11 号）是系统占位账号，不能作为资源接收人"));
     }
     let db = state.db.lock().unwrap();
     let exists: i64 = db.query_row(
@@ -538,7 +538,7 @@ fn propose_to_server(
 
 /// 第 0 步 提出：盘古选中接收人，棒交给对方，**资源不动、不冻结**。
 ///
-/// 发起人必须是资源拥有者本人；两条通道——盘古（0 号 + 无设备会话，本地起源工具）
+/// 发起人必须是资源拥有者本人；两条通道——盘古（11 号 + 无设备会话，本地起源工具）
 /// 或拥有者的修改终端（换机/换人不经盘古）。
 pub(crate) fn propose_migration(
     state: &AppState,
@@ -584,7 +584,7 @@ pub(crate) fn propose_migration(
     }
     // 盘古通道不做设备准入；客户端发起则必须来自该资源的修改终端。
     let pangu = me_raw == a11::db::PANGU_ID && session.current_device().is_none();
-    // 0 号本人没有真实终端（盘古/服务器本机）：from_terminal = 0，封存也走盘古通道。
+    // PANGU（11 号）本人没有真实终端（盘古/服务器本机）：from_terminal = 0，封存也走盘古通道。
     let from_term = match current_terminal(state, res_raw, from_owner, explicit) {
         Ok(t) => t,
         Err(_) if pangu => 0,
@@ -831,7 +831,7 @@ pub(crate) fn seal_migration(
         ));
     }
     // 封存的判权是「老终端」，但**盘古工具不保存终端信息**（用户 2026-12-07 定调）：
-    // 0 号从盘古通道登录、没有设备身份时一律按起源通道放行，不要求
+    // PANGU 从盘古通道登录、没有设备身份时一律按起源通道放行，不要求
     // `from_terminal` 命中某台设备——终端信息只作记录，不作必要条件。
     // 反过来，非盘古通道且单据没记老终端时不能瞎封存，必须补终端再走。
     let pangu = session.current_device().is_none() && to_raw(&me)? == a11::db::PANGU_ID;
@@ -1465,8 +1465,8 @@ mod tests {
         db.execute(
             "INSERT INTO main.resources \
              (id,name,kind_id,ref_id,owner_id,terminal_id,state,created_at) \
-             VALUES (?1,'测试资源',?2,0,0,0,1,0)",
-            params![id, kind],
+             VALUES (?1,'测试资源',?2,0,?3,0,1,0)",
+            params![id, kind, a11::db::PANGU_ID],
         )
         .unwrap();
     }
@@ -1480,7 +1480,7 @@ mod tests {
     fn block(end: &str) -> Delta {
         let end_raw = end.parse::<i64>().unwrap_or(0);
         Delta::from_value(
-            a11::model::ResourceId::new(a11::model::Id::from_raw(1)),
+            a11::model::Id::from_raw(1),
             SystemTimeId::new(200).to_id(IdKind::Delta),
             SystemTimeId::new(end_raw).to_id(IdKind::Delta),
             &vec![RawChange::new(ChangeOp::Update, 1, b"{}".to_vec())],
@@ -1502,7 +1502,7 @@ mod tests {
         let (st, _dir) = slim_state("to_server");
         add_user(&st, 500, "IT管理员");
         add_resource(&st, 2002, "res_identity");
-        let pangu = session_of(&st, "0");
+        let pangu = session_of(&st, "11");
 
         // to_owner 为空 = 交给保存这份库的服务器。
         let out = propose_migration(&st, &pangu, &to_wire(2002), "", "", "", "").unwrap();
@@ -1550,7 +1550,7 @@ mod tests {
                 .unwrap()
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .unwrap();
-            assert!(read.contains(&0), "老拥有者应保留封存只读");
+            assert!(read.contains(&a11::db::PANGU_ID), "老拥有者 PANGU 应保留封存只读");
             assert!(read.contains(&500), "身份库读权限全体");
         }
 
@@ -1565,10 +1565,10 @@ mod tests {
     fn bilateral_six_steps() {
         let (st, dir) = slim_state("bilateral");
         add_user(&st, 500, "IT管理员");
-        add_terminal(&st, 1001, "11111111-1111-1111-1111-111111111111", 0);
+        add_terminal(&st, 1001, "11111111-1111-1111-1111-111111111111", a11::db::PANGU_ID);
         add_terminal(&st, 1002, "22222222-2222-2222-2222-222222222222", 500);
         add_resource(&st, 2001, "res_it");
-        let pangu = session_of(&st, "0");
+        let pangu = session_of(&st, "11");
 
         // 提出：盘古通道无设备；资源不动、不冻结
         let out = propose_migration(&st, &pangu, &to_wire(2001), "500", "", "", "").unwrap();
@@ -1624,7 +1624,7 @@ mod tests {
                     r.get(0)
                 })
                 .unwrap();
-            assert_eq!(o, 0, "提交前不得改归属");
+            assert_eq!(o, a11::db::PANGU_ID, "提交前不得改归属");
         }
 
         let out = commit_migration(&st, &receiver, &to_wire(mig), guid).unwrap();
@@ -1663,8 +1663,8 @@ mod tests {
             let read: i64 = db
                 .query_row(
                     "SELECT COUNT(*) FROM main.block_readers \
-                     WHERE resource_id=?1 AND principal_id=0 AND role=?2",
-                    params![anchor, crate::api_resource::ROLE_READ],
+                     WHERE resource_id=?1 AND principal_id=?2 AND role=?3",
+                    params![anchor, a11::db::PANGU_ID, crate::api_resource::ROLE_READ],
                     |r| r.get(0),
                 )
                 .unwrap();
@@ -1702,7 +1702,7 @@ mod tests {
                     r.get(0)
                 })
                 .unwrap();
-            assert_eq!(o, 0, "复活后应回到老拥有者");
+            assert_eq!(o, a11::db::PANGU_ID, "复活后应回到老拥有者");
             let revive_count: i64 = db
                 .query_row(
                     "SELECT revive_count FROM main.resource_migrations WHERE id=?1",
@@ -1716,18 +1716,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 盘古工具**不保存终端信息**（用户 2026-12-07 定调）：即使 0 号名下恰好
+    /// 盘古工具**不保存终端信息**（用户 2026-12-07 定调）：即使 PANGU 名下恰好
     /// 记了终端、`from_terminal` 非 0，盘古通道（无设备身份）也要能封存——
     /// 终端信息只作记录，不作封存的必要条件。
     #[test]
     fn pangu_seal_ignores_terminal_info() {
         let (st, dir) = slim_state("pangu_no_term");
         add_user(&st, 500, "IT管理员");
-        // 0 号名下登记一台终端，让 `from_terminal` 真的非 0（复现「有终端信息」的情形）。
-        add_terminal(&st, 1001, "11111111-1111-1111-1111-111111111111", 0);
+        // PANGU 名下登记一台终端，让 `from_terminal` 真的非 0（复现「有终端信息」的情形）。
+        add_terminal(&st, 1001, "11111111-1111-1111-1111-111111111111", a11::db::PANGU_ID);
         add_terminal(&st, 1002, "22222222-2222-2222-2222-222222222222", 500);
         add_resource(&st, 2003, "res_it");
-        let pangu = session_of(&st, "0");
+        let pangu = session_of(&st, "11");
 
         let out = propose_migration(&st, &pangu, &to_wire(2003), "500", "", "", "").unwrap();
         let mig = mig_id_of(&out);
@@ -1740,7 +1740,7 @@ mod tests {
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(from_term, 1001, "前置：应记录到 0 号名下终端，非 0");
+            assert_eq!(from_term, 1001, "前置：应记录到 PANGU 名下终端，非 0");
         }
 
         let receiver = session_of(&st, "500");
@@ -1779,10 +1779,10 @@ mod tests {
     fn reject_leaves_resource_untouched() {
         let (st, dir) = slim_state("reject");
         add_user(&st, 500, "IT管理员");
-        add_terminal(&st, 1001, "11111111-1111-1111-1111-111111111111", 0);
+        add_terminal(&st, 1001, "11111111-1111-1111-1111-111111111111", a11::db::PANGU_ID);
         add_terminal(&st, 1002, "22222222-2222-2222-2222-222222222222", 500);
         add_resource(&st, 2002, "res_hr");
-        let pangu = session_of(&st, "0");
+        let pangu = session_of(&st, "11");
         let out =
             propose_migration(&st, &pangu, &to_wire(2002), "500", "", "", "不需要").unwrap();
         let mig = mig_id_of(&out);
@@ -1799,7 +1799,7 @@ mod tests {
                     r.get(0)
                 })
                 .unwrap();
-            assert_eq!(o, 0, "拒收后归属不得变化");
+            assert_eq!(o, a11::db::PANGU_ID, "拒收后归属不得变化");
             let fstate: i64 = db
                 .query_row(
                     "SELECT state FROM main.flows WHERE id=?1",
@@ -1821,7 +1821,7 @@ mod tests {
         let (st, dir) = slim_state("guards");
         add_user(&st, 500, "IT管理员");
         add_user(&st, 501, "无设备的人");
-        add_terminal(&st, 1001, "11111111-1111-1111-1111-111111111111", 0);
+        add_terminal(&st, 1001, "11111111-1111-1111-1111-111111111111", a11::db::PANGU_ID);
         add_terminal(&st, 1002, "22222222-2222-2222-2222-222222222222", 500);
         add_resource(&st, 2003, "res_it");
 
@@ -1830,8 +1830,8 @@ mod tests {
             .unwrap_err();
         assert!(format!("{err:#}").contains("只有资源拥有者"), "{err:#}");
 
-        let pangu = session_of(&st, "0");
-        for bad in ["0", "1"] {
+        let pangu = session_of(&st, "11");
+        for bad in ["1", "11"] {
             let err = propose_migration(&st, &pangu, &to_wire(2003), bad, "", "", "")
                 .unwrap_err();
             assert!(format!("{err:#}").contains("占位"), "{err:#}");

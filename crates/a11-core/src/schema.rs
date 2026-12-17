@@ -670,3 +670,28 @@ pub const CHAIN_SCHEMA: &str = "
 pub fn chain_schema() -> String {
     qualify_create(CHAIN_SCHEMA, "chain")
 }
+
+/// 流程库建库 SQL（12-17 定调：流程独立成库，且只一张表）。
+///
+/// 取代调度库 `main` 里的 12 列 `flows` / `flow_steps`；字段顺序按定调：
+/// `owner_id`（拥有人，置顶） / `id`（建单生成、自带创建时间 = 序号） /
+/// `type_id`（插件 id） / `to_id`（下一棒接棒人，可为组） / `payload`（关键内容）。
+/// 五字段与领域载体 [`crate::model::Flow`] 的线上形状一一对应；`id` 是完整
+/// Id（kind = Flow 0x0011），其余 id 亦为完整 Id，payload 为 UTF-8 文本。
+/// 传棒不留痕，无 state / seq / outcome / 时间轴表——闭环=to_id 回到 owner，
+/// 终局=拥有人删单，回程/撤销都写进 payload。
+pub const FLOW_SCHEMA: &str = "
+         CREATE TABLE IF NOT EXISTS flows (
+             owner_id INTEGER NOT NULL,         -- 拥有人（原 initiator_id 改名，置顶）
+             id INTEGER PRIMARY KEY,            -- 建单生成（kind=Flow 0x0011），自带创建时间=序号
+             type_id INTEGER NOT NULL,          -- 插件 id（同资源类型作用）
+             to_id INTEGER NOT NULL,            -- 下一棒接棒人（不再唯一，可为组）
+             payload TEXT NOT NULL DEFAULT ''   -- 关键内容（UTF-8 文本）
+         );
+         CREATE INDEX IF NOT EXISTS idx_flows_to ON flows(to_id);
+         CREATE INDEX IF NOT EXISTS idx_flows_owner ON flows(owner_id);";
+
+/// 流程库建库 SQL（限定到 `flow` schema，单表 `flows`）。
+pub fn flow_schema() -> String {
+    qualify_create(FLOW_SCHEMA, "flow")
+}

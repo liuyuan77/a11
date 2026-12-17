@@ -100,7 +100,7 @@ def main():
 
         # 1. 业务口：PANGU 登录并单人录入一个带身份证的用户
         biz = new_opener()
-        r = biz_cmd(biz, "login", id="0", password="admin123")
+        r = biz_cmd(biz, "login", id="11", password="admin123")
         assert any(x.get("evt") == "ready" for x in r["responses"]), r
         r = biz_cmd(biz, "create_user", name="张三", phone="13800000001",
                     email="zhangsan@edri.cn", id_card=CARD)
@@ -120,7 +120,7 @@ def main():
 
         mgmt = new_opener()
         code, obj = req(mgmt, MB + "/api/login", "POST",
-                        {"id": "0", "password": "admin123"}, expect=200)
+                        {"id": "11", "password": "admin123"}, expect=200)
         assert obj.get("ok"), obj
 
         # 3. 总览：路径/结构/创世种子/资源库表
@@ -130,9 +130,7 @@ def main():
         assert os.path.normcase(ident["db"]) == os.path.normcase(db), ident
         assert os.path.normcase(ident["message_db"]) == os.path.normcase(
             os.path.join(tmp, "a11_message.db")), ident
-        assert os.path.normcase(ident["resource_db"]) == os.path.normcase(
-            os.path.join(tmp, "a11_resource.db")), ident
-        assert ident["db_exists"] and ident["message_exists"] and ident["resource_exists"], ident
+        assert ident["db_exists"] and ident["message_exists"], ident
         assert os.path.normcase(ident["audit_log"]) == os.path.normcase(audit), ident
         assert ident["pangu_seed"] and ident["fallback_terminal"], ident
         assert set(d["message_tables"]) == {"groups", "relations", "messages", "offline_queue"}, d["message_tables"]

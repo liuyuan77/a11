@@ -196,7 +196,7 @@ pub(crate) fn handle_msg(
         }
         ClientMsg::ListDeviceUsers {} => api_device::list_device_users(state, session),
 
-        // 盘古定向分发（0 号通道）：内容定向给某人，等其设备出现再下传。
+        // 盘古定向分发（PANGU 通道）：内容定向给某人，等其设备出现再下传。
         ClientMsg::DispatchContent {
             resource_id,
             target,

@@ -389,8 +389,8 @@ fn decide_owner(
             ))
         }
     };
-    if owner == 0 {
-        return Err(anyhow!("拥有者不能是 0 号（盘古是万物起源，不是设备主人）"));
+    if owner == 0 || owner == a11::db::PANGU_ID {
+        return Err(anyhow!("拥有者不能是 0 号（无资源）或 PANGU（万物起源，不是设备主人）"));
     }
     // 1 号是 asset 报送的占位账号（用户 2026-12-07 定调）：
     // 没有客户端登录权，也就不能成为任何设备的拥有者。
@@ -641,7 +641,7 @@ mod tests {
 
     fn sample_block() -> Delta {
         Delta::from_value(
-            a11::model::ResourceId::new(a11::model::Id::from_raw(1)),
+            a11::model::Id::from_raw(1),
             SystemTimeId::new(100).to_id(IdKind::Delta),
             SystemTimeId::new(101).to_id(IdKind::Delta),
             &vec![RawChange::new(ChangeOp::Update, 1, b"{}".to_vec())],
@@ -946,8 +946,9 @@ mod tests {
         let e = decide_owner(&db, Some(a11::db::ASSET_ANON_ID), &payload, a11::db::ASSET_ANON_ID)
             .unwrap_err();
         assert!(e.to_string().contains("占位"), "{e}");
-        // 0 号（盘古）同样不行
+        // 0 号（无资源）与 PANGU（11 号）同样不行
         assert!(decide_owner(&db, Some(0), &payload, 0).is_err());
+        assert!(decide_owner(&db, Some(a11::db::PANGU_ID), &payload, 0).is_err());
         // 真实用户可以
         assert_eq!(decide_owner(&db, Some(100), &payload, 0).unwrap(), 100);
         drop(db);

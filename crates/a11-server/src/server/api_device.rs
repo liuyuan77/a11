@@ -21,7 +21,7 @@
 use anyhow::{anyhow, bail, Result};
 use rusqlite::params;
 
-use a11::db::ASSET_ANON_ID;
+use a11::db::{ASSET_ANON_ID, PANGU_ID};
 use a11::model::{DeviceInfo, DeviceUserView, ServerMsg};
 use a11::terminal::STATE_ABNORMAL;
 use a11::util::{guid_text_to_blob, to_raw, to_wire};
@@ -258,8 +258,8 @@ pub(crate) fn grant_device_user(
         .trim()
         .parse::<i64>()
         .map_err(|_| anyhow!("用户 id 非法：{user_id}"))?;
-    if target == 0 || target == ASSET_ANON_ID {
-        bail!("0 号（盘古）与 1 号（占位）不参与设备使用授权");
+    if target == 0 || target == ASSET_ANON_ID || target == PANGU_ID {
+        bail!("0 号（无资源）、1 号（占位）、11 号（PANGU）不参与设备使用授权");
     }
     if target == me {
         bail!("你已经是本机拥有人，不需要授权自己");

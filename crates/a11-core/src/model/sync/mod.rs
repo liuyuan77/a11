@@ -21,6 +21,7 @@
 //!
 //! - `raw_change`：`RawChange`（变更原子）+ `normalize_changes` 集合工具
 //! - `delta`：顶层增量 [`Delta`]（区间 + 归属 + 不透明字节负载）+ 手写 serde 直出 4 字段线上 JSON
+//! - `flow`：流转单 [`Flow`]（拥有人 / id / 插件 / 持有者 / 不透明负载），仿 Delta 的手写 serde
 //!
 //! 负载编解码直接用 serde：`Delta::from_value` / `into_value` 泛型约束是
 //! `Serialize` / `DeserializeOwned`，**serde 的 trait 就是接口**，不自造编解码 trait。
@@ -28,7 +29,9 @@
 //! `Delta` 不认识 `RawChange`，结构化视图由调用方显式 `into_value::<Vec<RawChange>>()` 取得。
 
 mod delta;
+mod flow;
 mod raw_change;
 
 pub use delta::Delta;
+pub use flow::Flow;
 pub use raw_change::{normalize_changes, RawChange, ROW_ID_KEY};

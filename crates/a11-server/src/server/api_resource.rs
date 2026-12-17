@@ -2,8 +2,8 @@
 //!
 //! # 定位（知识库《IT资源库与服务器身份设计定稿说明》）
 //!
-//! - 三类资源（人事 / IT / 身份库）**初始拥有人都是 0 号（PANGU，万物起源）**；
-//!   移交模块实现后，own 从 0 号移交给真实拥有人（身份库→Server、IT→IT管理员）。
+//! - 三类资源（人事 / IT / 身份库）**初始拥有人都是 11 号（PANGU，万物起源）**；
+//!   移交模块实现后，own 从 11 号移交给真实拥有人（身份库→Server、IT→IT管理员）。
 //! - 服务器对 `hr` / `it` / `info` 是读者（read），读增量后提取有用部分投影进资源调度中心；
 //!   中心由服务器拥有（own），生成全量身份增量供全体拉取。
 //! - 架构定调（2026-12-14）：增量的唯一真源是 `chain` 库（a11_chain.db）的三条链；
@@ -15,20 +15,20 @@
 //! # 读者表
 //!
 //! `main.block_readers(scope, resource_id, principal_id, role)` 统一表达 own/read，
-//! 服务器用独立 `Server:id`，不复用 PANGU（`User:0`）。
+//! 服务器用独立 `Server:id`，不复用 PANGU（`User:11`）。
 
 use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
 use rusqlite::params;
 
+use a11::db::PANGU_ID;
 use a11::model::{
     block_id_to_wire, ResourceTypeView, ResourceView, ServerMsg, Delta,
     RESOURCE_ID_HR, RESOURCE_ID_IDENTITY, RESOURCE_ID_INFO, RESOURCE_ID_IT,
     RESOURCE_ID_SCHEDULE,
 };
 use a11::util::{to_raw, to_wire};
-use a11::model::ChangeOp;
 
 use crate::state::{AppState, Session};
 
@@ -43,9 +43,6 @@ pub(crate) const RES_HR: i64 = RESOURCE_ID_HR.as_i64();
 pub(crate) const RES_IT: i64 = RESOURCE_ID_IT.as_i64();
 pub(crate) const RES_SCHEDULE: i64 = RESOURCE_ID_SCHEDULE.as_i64();
 pub(crate) const RES_INFO: i64 = RESOURCE_ID_INFO.as_i64();
-
-/// PANGU（万物起源 / 初始拥有人）。
-const PANGU_ID: i64 = 0;
 
 /// 增量链单表名（2026-12-15 四链合并，原 `{scope}_chain` 已废除）。
 /// 逻辑分区用 `deltas.scope` 列；结构唯一真源在 `a11::schema::chain_schema()`。
@@ -152,9 +149,23 @@ pub(crate) fn pull_scope_blocks(
     Ok(vec![ServerMsg::HrDeltas { deltas, has_more, cursor }])
 }
 
+/// 由全量快照构造身份增量：payload 直接是快照 JSON 文本，不套 RawChange/op 标记。
+fn identity_snapshot_delta(snapshot: &serde_json::Value, now: i64) -> Result<a11::model::Delta> {
+    // 包级 resource_id = 身份库固定资源锚点（这是谁的货）。
+    Ok(a11::model::Delta::from_value(
+        RESOURCE_ID_IDENTITY,
+        a11::model::SystemTimeId::new(0).to_id(a11::model::IdKind::Delta),
+        a11::model::SystemTimeId::new(now).to_id(a11::model::IdKind::Delta),
+        snapshot,
+    )?)
+}
+
 /// 生成并写入一份身份库全量副本增量（服务器投影产物，移交后 own=Server）。
 ///
 /// - 内容 = users + departments 视图 JSON（身份库默认协议，见定稿 6.7）；
+/// - 传输 = 通讯录体积有限，按**全增量**传整份快照，不带修改标记（不做逐条
+///   Insert/Update/Delete 的 `ChangeOp` 净变化）——payload 直接就是
+///   `{"users":[...],"departments":[...]}` 文本，收方整份替换；
 /// - 形态 = 全量包（`start=0`），写 chain.deltas 前先把当前链整表转入历史表，
 ///   因此链上恒 1 增量（与人事链全量包同规律，见定稿 4.5）；
 /// - 幂等：同一毫秒内重复生成只保留最新一条增量。
@@ -163,21 +174,9 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     let users = crate::query::users_snapshot(state)?;
     let departments = crate::query::departments_snapshot(state)?;
     let snapshot = serde_json::json!({ "users": users, "departments": departments });
-    let payload = serde_json::to_vec(&snapshot)?;
 
-    // 包级 resource_id = 身份库固定资源锚点（这是谁的货）。
-    // 快照 JSON 作为一个 Insert 变更的负载，wire 上即 changes[0].payload（前端直读）。
     let now = a11::util::datetime_i64();
-    let change = a11::model::RawChange {
-        op: ChangeOp::Insert,
-        payload,
-    };
-    let block = a11::model::Delta::from_value(
-        RESOURCE_ID_IDENTITY,
-        a11::model::SystemTimeId::new(0).to_id(a11::model::IdKind::Delta),
-        a11::model::SystemTimeId::new(now).to_id(a11::model::IdKind::Delta),
-        &vec![change],
-    )?;
+    let block = identity_snapshot_delta(&snapshot, now)?;
     let block_json = serde_json::to_string(&block)?;
     let next_id_wire = block_id_to_wire(block.next_id.time_bits());
 
@@ -210,7 +209,8 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
 
 /// 拉取当前身份库全量副本增量（读者=全体；网页/女娲本地副本）。
 ///
-/// 身份链恒 1 增量，无需 since 分页；返回 `Blocks` 变体，前端按 resource kind 解码。
+/// 身份链恒 1 增量，无需 since 分页；payload 直接是 `{"users","departments"}` 快照文本，
+/// 收方整份替换（通讯录全增量，不带修改标记）。
 pub(crate) fn pull_identity_block(state: &AppState) -> Result<Vec<ServerMsg>> {
     ensure_tables(state)?;
     let rid_wire = block_id_to_wire(RESOURCE_ID_IDENTITY.as_i64());
@@ -623,11 +623,34 @@ mod tests {
         assert_eq!(DELTAS_HISTORY_TABLE, "deltas_history");
     }
 
+    /// 通讯录全增量：payload 直接是 {users,departments} 快照文本，不带修改标记。
+    #[test]
+    fn identity_snapshot_payload_is_plain_snapshot_not_change_list() {
+        let snapshot = serde_json::json!({
+            "users": [{"id": "100", "name": "张三"}],
+            "departments": [{"id": "5", "name": "IT部", "parent_id": "0"}],
+        });
+        let delta = identity_snapshot_delta(&snapshot, 123).unwrap();
+
+        // id=0 全量包，resource_id = 身份锚点
+        assert_eq!(delta.id.time_bits(), 0);
+        assert_eq!(delta.next_id.time_bits(), 123);
+        assert_eq!(delta.resource_id, RESOURCE_ID_IDENTITY);
+
+        // wire payload 就是快照文本本身（不是 [{"op":1,"payload":...}]）
+        assert_eq!(delta.as_bytes(), serde_json::to_string(&snapshot).unwrap().as_bytes());
+        // 整份替换：解回 serde_json::Value 即快照，不再解成 Vec<RawChange>
+        let back: serde_json::Value = delta.into_value().unwrap();
+        assert_eq!(back, snapshot);
+        assert!(delta.into_value::<Vec<a11::model::RawChange>>().is_err(),
+            "通讯录快照不应被当成变更列表（无 op 标记）");
+    }
+
     #[test]
     fn roles_and_scopes() {
         assert_eq!(ROLE_OWN, 1);
         assert_eq!(ROLE_READ, 2);
-        assert_eq!(PANGU_ID, 0);
+        assert_eq!(PANGU_ID, 11);
     }
 
     /// 建一个挂了 res 库的临时连接（含建表 SQL + terminals 骨架）。

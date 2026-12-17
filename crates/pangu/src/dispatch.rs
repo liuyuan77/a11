@@ -14,7 +14,7 @@
 //!
 //! # 上传
 //!
-//! 走业务口 `/api/cmd`：0 号 + **空 device_id**（盘古通道，不参与设备准入），
+//! 走业务口 `/api/cmd`：PANGU + **空 device_id**（盘古通道，不参与设备准入），
 //! 登录后发 `dispatch_content`。服务器把增量存进对应链（只投给目标人）并建流程。
 
 use anyhow::{anyhow, Context, Result};
@@ -235,7 +235,7 @@ fn change_of(resource: i64, mut payload: serde_json::Value) -> RawChange {
 }
 
 fn block_of(
-    resource_id: a11::DefaultResourceId,
+    resource_id: a11::DefaultId,
     changes: Vec<RawChange>,
     now: i64,
 ) -> Delta {
@@ -250,7 +250,7 @@ fn block_of(
     .expect("分发增量负载编码不应失败")
 }
 
-/// 上传一次分发：0 号无设备登录（盘古通道）→ `dispatch_content`。
+/// 上传一次分发：PANGU 无设备登录（盘古通道）→ `dispatch_content`。
 ///
 /// 返回流程 id（线上十进制串）；失败带人话原因（GUI 日志直接展示）。
 pub fn upload_dispatch(
@@ -273,18 +273,18 @@ pub fn upload_dispatch(
         .context("构建 HTTP 客户端失败")?;
     let url = format!("{base}/api/cmd");
 
-    // ① 0 号登录：device_id 为空 = 盘古通道（服务器据此放行，不做设备准入）。
+    // ① PANGU 登录：device_id 为空 = 盘古通道（服务器据此放行，不做设备准入）。
     let v: serde_json::Value = client
         .post(&url)
         .json(&serde_json::json!({
-            "cmd": "login", "id": "0", "password": password, "device_id": ""
+            "cmd": "login", "id": a11::db::PANGU_ID.to_string(), "password": password, "device_id": ""
         }))
         .send()
         .with_context(|| format!("连接服务器失败：{base}"))?
         .error_for_status()?
         .json()
         .context("登录回执不是 JSON")?;
-    ensure_ok(&v).context("0 号登录失败（请确认盘古口令）")?;
+    ensure_ok(&v).context("PANGU 登录失败（请确认盘古口令）")?;
 
     // ② 分发：增量进链（只投给目标）+ 建流程（holder=目标）。
     let body = serde_json::json!({

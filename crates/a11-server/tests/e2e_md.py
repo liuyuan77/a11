@@ -59,7 +59,7 @@ def main():
     print("[ok] 未登录 md_list 被拒")
 
     # 用创世账号登录
-    ready = c.call("login", id="0", password="admin123")
+    ready = c.call("login", id="11", password="admin123")
     assert any(e.get("evt") == "ready" for e in ready), ready
     print("[ok] 登录")
 

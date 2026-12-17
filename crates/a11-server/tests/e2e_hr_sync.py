@@ -44,7 +44,7 @@ def block(start, end, changes):
 
 def main():
     admin = Client("hr-admin")
-    login_resp(admin, "0", "admin123")
+    login_resp(admin, "11", "admin123")
     print("[0] HR（PANGU）登录成功")
 
     # 两个不同资源；同资源两条动作在客户端已压缩为最终一条（这里直接给净结果）
@@ -98,7 +98,7 @@ def main():
     print("[4] 未登录读写均被拒绝")
 
     # ---------- 5) 写权校验：空 device_id 拒绝；普通用户 + 未登记设备拒绝 ----------
-    # PANGU（0 号，万物起源 / 移交前初始拥有人）放行——上面的 1/3 已覆盖。
+    # PANGU（11 号，万物起源 / 移交前初始拥有人）放行——上面的 1/3 已覆盖。
     err_empty = admin.call_err("push_hr_block", device_id="   ", block=incr)
     assert "设备未认可" in err_empty, err_empty
     print("[5a] 空 device_id 被拒绝")

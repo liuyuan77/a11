@@ -6,7 +6,7 @@
      业务口 / 管理口都起在配置指定的端口，状态接口回显实际监听地址；
   2. 管理口只绑 127.0.0.1：局域网地址连不上；
   3. 管理口鉴权：未登录访问状态被拒；非 PANGU 工号登录被拒；PANGU 密码错误被拒；
-     PANGU（工号 0）正确密码登录成功；
+     PANGU（工号 11）正确密码登录成功；
   4. 端口配置校验：非法地址、非法端口、两口同端口均拒绝；合法值落盘 server.json；
   5. 环境变量覆盖优先级：A11_ADDR / A11_MANAGE_PORT 高于 server.json，且不改文件；
   6. 优雅关停：点关停后进程在宽限期内以 0 退出，数据库完好可打开、表齐全。
@@ -99,7 +99,7 @@ def write_cfg(path, addr, mport):
 def pangu_login(manage_base):
     mgmt = new_opener()
     code, obj = req(mgmt, manage_base + "/api/login", "POST",
-                    {"id": "0", "password": "admin123"}, expect=200)
+                    {"id": "11", "password": "admin123"}, expect=200)
     assert obj.get("ok") is True, obj
     return mgmt
 
@@ -156,7 +156,7 @@ def main():
                         {"id": "8501", "password": "admin123"}, expect=403)
         assert not obj.get("ok"), obj
         code, obj = req(anon, MB + "/api/login", "POST",
-                        {"id": "0", "password": "wrong"}, expect=401)
+                        {"id": "11", "password": "wrong"}, expect=401)
         assert not obj.get("ok"), obj
 
         mgmt = pangu_login(MB)
