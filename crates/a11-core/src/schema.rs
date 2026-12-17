@@ -289,9 +289,8 @@ pub const INDEX_SCHEMA: &str = "
 /// 保留此别名仅为兼容既有调用点，真源只有 [`INDEX_SCHEMA`] 一处。
 pub const INDEX_SCHEMA_SLIM: &str = INDEX_SCHEMA;
 
-/// 瘦身版附加建表（2026-12-14 收口）：显示器 `monitors` 已作为 IT 资产副本废除，
-/// 资产信息随 0 包进 `chain.deltas`；认定锚点表 macs / disks 由 [`IT_SOURCE_SCHEMA`] 建。
-/// 保留空常量兼容 `init_db_at` 的 `res_extra` 参数。
+/// 瘦身版历史空常量：`init_db_at` 的 `res_extra` 已改为传 [`it_source_schema`]
+/// （IT 源库 full 结构），本常量仅为兼容保留，不再作为建库参数。
 pub const RESOURCE_SCHEMA_SLIM: &str = "";
 
 /// 资源模型表（建在身份库 `main`，full / slim 两版共用）。
@@ -578,9 +577,16 @@ pub fn hr_schema() -> String {
     qualify_create(&raw, "hr")
 }
 
-/// IT 源库建库 SQL（限定到 `res` schema，服务端以 res 别名访问）。
+/// IT 源库建库 SQL（限定到 `res` schema）。
+///
+/// `a11_it.db` 是**盘古本地 IT 源库**：开天抓本机设备写这里的完整 terminals；
+/// 它不移交给服务器（服务器侧 IT 资源只有 chain 增量链，故 `open_db_at` 不挂 res）。
+/// 结构 = 完整 25 列 terminals + 认定锚点 macs/disks，必须用 full 版——
+/// `a11_terminal::seed_local_terminal` 写的是 cpu_model/brand_model/memory 等全部资产列，
+/// slim 11 列副本装不下（slim 版只用于中心库，不影响本源库）。
 pub fn it_source_schema() -> String {
-    qualify_create(IT_SOURCE_SCHEMA, "res")
+    // 复用 full 版身份结构（压缩前），把建表/索引全部限定到 res schema。
+    qualify_create(&identity_schema(), "res")
 }
 
 // ============================================================

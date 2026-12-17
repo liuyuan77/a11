@@ -4,11 +4,11 @@
 //! - **建库能力只在盘古工具**（[`create_db_at`]：建表 + 注入 PANGU + 兜底终端）；
 //!   服务端只调 [`open_db`]（打开既有库并校验结构，不新建、不迁移、不注入），
 //!   避免任何"服务端自动生成身份"的逻辑形成后门（2026-11-29 定调）。
-//! - 单连接 ATTACH 三库：`main` = 身份库副本（人/部门/设备锚点 + 运行日志 app_log + 资源模型），
-//!   `msg` = 会话库（groups/relations/messages/msg_cursors），`res` = IT 源库/资源库
-//!   （完整 terminals 与资产附表 + 增量链）。盘古建库时写第一条审计，服务端日志是它的延续，
-//!   两者共用 main.app_log。所有 app_log SQL 显式写 `main.` 限定，避免 SQLite 按
-//!   temp→main→attached 顺序误路由到资源库。
+//! - 盘古建库单连接 ATTACH：`main` = 资源调度中心（人/部门/设备锚点 + app_log + 资源模型），
+//!   `msg` = 会话库，`hr` = 人事源库，`info` = 信息中心，`chain` = 增量链，`flow` = 独立流程库，
+//!   `res` = IT 源库 a11_it.db（完整 terminals + macs/disks，盘古抓本机设备写这里）。
+//!   `res` 只在盘古建库时挂；服务端 `open_db_at` 不挂它（IT 源库不移交服务器，服务端 IT 资源走 chain）。
+//!   服务端日志接续盘古的第一条审计，共用 main.app_log；app_log SQL 一律显式 `main.` 限定。
 //! - 所有建表 SQL 的唯一真源在 [`crate::schema`]；本模块只负责建库/开库/校验/查询逻辑。
 //! - 开发初期无历史包袱：不做旧库迁移/补列，结构不符直接报错，由盘古重建。
 
@@ -82,7 +82,7 @@ pub fn identity_db_path() -> String {
     std::env::var("A11_DB").unwrap_or_else(|_| DB_PATH.to_string())
 }
 
-/// 由身份库路径推导同目录分库文件（固定文件名，不另设环境变量）。
+/// 由中心库路径推导同目录分库文件（固定文件名，不另设环境变量）。
 /// 公开给管理口展示实际路径；推导规则仍只此一份。
 fn sibling_db_path(identity_path: &str, file: &str) -> std::path::PathBuf {
     let p = std::path::Path::new(identity_path);
@@ -92,19 +92,42 @@ fn sibling_db_path(identity_path: &str, file: &str) -> std::path::PathBuf {
     }
 }
 
+/// 独立资源区根目录：安装目录（中心库所在目录）同级的 `<安装目录名>-resources`。
+/// IT/HR 是可移交资源，与服务端程序文件分离存放；每个安装实例各自独立、可整体拷贝移交。
+/// 例：安装目录 `D:\Program Files\a11` → 资源区 `D:\Program Files\a11-resources`。
+fn resources_root(identity_path: &str) -> std::path::PathBuf {
+    let p = std::path::Path::new(identity_path);
+    match p.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => {
+            let name = parent
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "a11".to_string());
+            let grand = parent.parent().unwrap_or(std::path::Path::new("."));
+            grand.join(format!("{name}-resources"))
+        }
+        _ => std::path::PathBuf::from("a11-resources"),
+    }
+}
+
+/// 由中心库路径推导独立资源区的分库文件：`a11-resources/it/a11_it.db`、`.../hr/a11_hr.db`。
+fn resource_area_path(identity_path: &str, dir: &str, file: &str) -> std::path::PathBuf {
+    resources_root(identity_path).join(dir).join(file)
+}
+
 /// 会话库路径 = 中心库同目录 `a11_message.db`。
 pub fn message_db_path(identity_path: &str) -> std::path::PathBuf {
     sibling_db_path(identity_path, MESSAGE_DB_FILE)
 }
 
-/// IT 源库路径 = 中心库同目录 `a11_it.db`（服务端 `res` 别名指向它）。
+/// IT 源库路径 = 独立资源区 `a11-resources/it/a11_it.db`（盘古本地 IT 资源，可移交）。
 pub fn resource_db_path(identity_path: &str) -> std::path::PathBuf {
-    sibling_db_path(identity_path, IT_DB_FILE)
+    resource_area_path(identity_path, "it", IT_DB_FILE)
 }
 
-/// 人事源库路径 = 中心库同目录 `a11_hr.db`。
+/// 人事源库路径 = 独立资源区 `a11-resources/hr/a11_hr.db`（可移交）。
 pub fn hr_db_path(identity_path: &str) -> std::path::PathBuf {
-    sibling_db_path(identity_path, HR_DB_FILE)
+    resource_area_path(identity_path, "hr", HR_DB_FILE)
 }
 
 /// 信息中心源库路径 = 中心库同目录 `a11_info.db`（服务端 `info` 别名）。
@@ -428,7 +451,9 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
 /// - 注入 PANGU 创世账号与兜底终端 Terminal:0（仅此路径有写身份数据能力）。
 /// `ids` 保留在签名里供调用方在返回的连接上继续分配领域 id（批量导入）。
 pub fn create_db_at(db_path: &str, _ids: &mut SystemTimeId) -> Result<Connection> {
-    init_db_at(db_path, &identity_schema(), INDEX_SCHEMA, "", false)
+    // a11_it.db 是盘古本地 IT 源库（抓本机设备写这里），不移交服务器；
+    // 建库时就要建出完整结构，否则盘古补录会 open 出 0 字节空壳、报 no such table。
+    init_db_at(db_path, &identity_schema(), INDEX_SCHEMA, &it_source_schema(), false)
 }
 
 /// 盘古工具专用（阶段二瘦身版）：建瘦身份库（terminals 11 列、monitors 外迁资源库）。
@@ -441,7 +466,7 @@ pub fn create_db_at_slim(db_path: &str, _ids: &mut SystemTimeId) -> Result<Conne
         db_path,
         &identity_schema_slim(),
         INDEX_SCHEMA_SLIM,
-        RESOURCE_SCHEMA_SLIM,
+        &it_source_schema(),
         true,
     )
 }
@@ -487,8 +512,11 @@ fn init_db_at(
     conn.execute_batch(MESSAGE_SCHEMA)
         .context("创建会话库表失败")?;
 
-    // 人事源库（独立文件）：先 ATTACH 再建表；花名册写这里，身份库的人/部门从它投影。
+    // 人事源库（hr/a11_hr.db）：先建目录再 ATTACH；花名册写这里，中心库的人/部门从它投影。
     let hr_path = hr_db_path(db_path);
+    if let Some(dir) = hr_path.parent() {
+        std::fs::create_dir_all(dir).context("创建 hr 目录失败")?;
+    }
     conn.execute(
         "ATTACH DATABASE ?1 AS hr",
         params![hr_path.to_string_lossy().as_ref()],
@@ -507,9 +535,22 @@ fn init_db_at(
     // it_terminals / it_assets / monitors 已废除。main 只建认定锚点 macs / disks。
     conn.execute_batch(&it_ledger_schema())
         .context("创建认定锚点表失败")?;
+    // IT 源库 a11_it.db（盘古本地资源，抓本机设备写这里；不移交服务器）：
+    // ATTACH 后按 res schema 建完整 terminals + macs/disks。服务端 open_db_at 不挂 res。
     if !res_extra.is_empty() {
+        let it_path = resource_db_path(db_path);
+        if let Some(dir) = it_path.parent() {
+            std::fs::create_dir_all(dir).context("创建 it 目录失败")?;
+        }
+        conn.execute(
+            "ATTACH DATABASE ?1 AS res",
+            params![it_path.to_string_lossy().as_ref()],
+        )
+        .context("ATTACH IT 源库失败")?;
+        conn.execute_batch("PRAGMA res.journal_mode=WAL;")
+            .context("IT 源库开启 WAL 失败")?;
         conn.execute_batch(res_extra)
-            .context("创建附加表失败")?;
+            .context("创建 IT 源库表失败")?;
     }
 
     // 信息中心源库（独立文件 a11_info.db，别名 info）：架构定调 2026-12-14，原日志源改名。
@@ -732,8 +773,8 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
     .context("ATTACH 人事库失败")?;
     conn.execute_batch("PRAGMA hr.journal_mode=WAL;")?;
 
-    // IT 源库不再挂载：台账副本已在中心库 main，链在 chain。旧 a11_it.db 文件
-    // 存在与否都不再影响开库（历史库归档保留，不参与运行）。
+    // IT 源库 a11_it.db 不挂载：它是盘古本地资源（抓本机设备），不移交服务器；
+    // 服务器侧 IT 资源只有 chain 增量链。该文件存在与否都不影响开库。
 
     // 信息中心源库（架构定调 2026-12-14，原日志源改名）：第一批先挂载、建结构，
     // 中心库内同名运行副本继续服务；下一批 SQL 前缀迁到 info.。
@@ -1102,17 +1143,26 @@ mod tests {
         let mut ids = crate::model::SystemTimeId::new(0);
         let conn = create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
 
-        // 人事源 + 信息中心 + 链库 + 会话库物理文件存在；IT 台账副本已并入中心 main，
-        // 不再创建 a11_it.db（中心库自身即 db_path）。
+        // 三源（人事 / IT / 信息中心）+ 链库 + 会话库物理文件均存在。
+        // a11_it.db 是盘古本地 IT 源库（抓本机设备），要建；只是不移交服务器（服务端不挂 res）。
         for p in [
             hr_db_path(db_path.to_str().unwrap()),
+            resource_db_path(db_path.to_str().unwrap()),
             info_db_path(db_path.to_str().unwrap()),
             chain_db_path(db_path.to_str().unwrap()),
             message_db_path(db_path.to_str().unwrap()),
         ] {
             assert!(p.exists(), "库文件缺失：{}", p.display());
         }
-        assert!(!resource_db_path(db_path.to_str().unwrap()).exists(), "不应再建 a11_it.db");
+        // IT 源库必须是完整 25 列 terminals（补录函数写全部资产列），不是 slim 11 列。
+        let it_cols: Vec<String> = conn
+            .prepare("PRAGMA res.table_info(terminals)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .filter_map(|r| r.ok())
+            .collect();
+        assert_eq!(it_cols.len(), 25, "IT 源库 terminals 应为 full 25 列：{it_cols:?}");
         // 旧四源库文件不再创建（资源管理源已并入中心、日志源改名信息中心）。
         assert!(!db_path.with_file_name("a11_resource.db").exists(), "不应再建 a11_resource.db");
         assert!(!db_path.with_file_name("a11_log.db").exists(), "不应再建 a11_log.db");
@@ -1157,18 +1207,26 @@ mod tests {
         let dir = std::env::temp_dir().join("a11_path_helper_test");
         let id = dir.join(DB_PATH);
         assert_eq!(message_db_path(id.to_str().unwrap()), dir.join(MESSAGE_DB_FILE));
-        assert_eq!(resource_db_path(id.to_str().unwrap()), dir.join(RESOURCE_DB_FILE));
-        assert_eq!(hr_db_path(id.to_str().unwrap()), dir.join(HR_DB_FILE));
+        // IT/HR 源库在独立资源区（安装目录同级的 <name>-resources）。
+        let area = std::env::temp_dir().join("a11_path_helper_test-resources");
+        assert_eq!(
+            resource_db_path(id.to_str().unwrap()),
+            area.join("it").join(RESOURCE_DB_FILE)
+        );
+        assert_eq!(
+            hr_db_path(id.to_str().unwrap()),
+            area.join("hr").join(HR_DB_FILE)
+        );
         assert_eq!(info_db_path(id.to_str().unwrap()), dir.join(INFO_DB_FILE));
         assert_eq!(chain_db_path(id.to_str().unwrap()), dir.join(CHAIN_DB_FILE));
-        // 相对路径（无父目录）时回落为当前目录的文件名。
+        // 相对路径（无父目录）时回落为当前目录的资源区。
         assert_eq!(
             message_db_path(DB_PATH),
             std::path::PathBuf::from(MESSAGE_DB_FILE)
         );
         assert_eq!(
             resource_db_path(DB_PATH),
-            std::path::PathBuf::from(RESOURCE_DB_FILE)
+            std::path::PathBuf::from("a11-resources").join("it").join(RESOURCE_DB_FILE)
         );
     }
 

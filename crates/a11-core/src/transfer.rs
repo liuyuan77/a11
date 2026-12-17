@@ -218,8 +218,9 @@ mod tests {
     fn transfer_all_moves_own_off_pangu_and_audits() {
         let tmp = TempDb::new("all");
         let conn = crate::db::open_db_at(&tmp.path()).unwrap();
-        // IT 台账副本已并入中心 main，不再有独立 a11_it.db 文件。
-        assert!(!resource_db_path(&tmp.path()).exists(), "不应再建 a11_it.db");
+        // a11_it.db 是盘古本地 IT 源库（抓本机设备），会建；但不移交服务器，
+        // 故服务端 open_db_at 不挂 res，transfer 也只在中心库 main 上改归属。
+        assert!(resource_db_path(&tmp.path()).exists(), "盘古应建 a11_it.db");
 
         let mut ids = SystemTimeId::new(0);
         let rep = transfer_all(&conn, &mut ids, 101, 102).unwrap();

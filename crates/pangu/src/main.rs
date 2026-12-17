@@ -29,6 +29,12 @@
 use std::sync::mpsc::{channel, Receiver};
 use std::thread;
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+// 无窗口启动服务端/女娲：GUI 工具双击时不闪控制台。
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 use anyhow::Context as _;
 use eframe::egui;
 use rfd::FileDialog;
@@ -58,6 +64,98 @@ fn install_dir_of(db_path: &str) -> std::path::PathBuf {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
         _ => std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
     }
+}
+
+/// 本机设备补录双写：IT 源库（盘古本地 IT 资源，不移交服务器）+ 中心库（服务端终端表）。
+///
+/// 服务端 `terminal_hello` 靠 `main.terminals` 的 MachineGuid 认定设备是否已入库，
+/// 而 `project_sources` 只投影人/部门、不投影终端——所以中心库必须在这里直接补录，
+/// 否则服务端终端表永远只有兜底 Terminal:0、设备登录被拦为「尚未登记」。
+/// `center` 为 Some 写中心库（full 25 列）；slim 中心库仅 11 列装不下补录字段，传 None。
+fn seed_local_terminals(
+    db_path: &str,
+    center: Option<&a11::rusqlite::Connection>,
+    ids: &mut SystemTimeId,
+    source: &str,
+    log: impl Fn(String),
+) {
+    let it_path = a11::db::resource_db_path(db_path);
+    if let Ok(it_conn) = a11::rusqlite::Connection::open(&it_path) {
+        match a11_terminal::seed_local_terminal(&it_conn, ids, source) {
+            Ok(Some(msg)) => log(format!("[设备/IT源库] {msg}")),
+            Ok(None) => log("[设备/IT源库] 未补录（已存在或无 MachineGuid）".to_string()),
+            Err(e) => log(format!("[设备/IT源库] 补录失败（不影响建库）：{e:#}")),
+        }
+    }
+    if let Some(conn) = center {
+        match a11_terminal::seed_local_terminal(conn, ids, source) {
+            Ok(Some(msg)) => log(format!("[设备/中心库] {msg}")),
+            Ok(None) => log("[设备/中心库] 未补录（已存在或无 MachineGuid）".to_string()),
+            Err(e) => log(format!("[设备/中心库] 补录失败（不影响建库）：{e:#}")),
+        }
+    }
+}
+
+/// 停掉正在运行的服务端（建库前必须先停，否则库文件被占用/覆盖）。
+/// 探测业务口/管理口，在监听则用 taskkill 结束 server.exe；返回是否实际停了。
+fn stop_server_if_running(log: &impl Fn(String)) -> bool {
+    if !port_listening(42024) && !port_listening(42025) {
+        return false;
+    }
+    log("[检查] 检测到服务端正在运行，先停服再建库…".to_string());
+    #[cfg(windows)]
+    {
+        match std::process::Command::new("taskkill")
+            .args(["/F", "/IM", "server.exe"])
+            .output()
+        {
+            Ok(o) if o.status.success() => log("[检查] 服务端已停止".to_string()),
+            Ok(o) => log(format!(
+                "[检查] 停服命令未成功：{}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            )),
+            Err(e) => log(format!("[检查] 停服失败：{e}")),
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    true
+}
+
+/// 建库前的覆盖保护：停服 + 把已存在的库改名备份（带时间戳），绝不覆盖原内容。
+/// 返回提示列表（含每个旧库的备份路径与迁移提示）。
+fn prepare_for_create(db_path: &str, log: &impl Fn(String)) -> anyhow::Result<Vec<String>> {
+    let mut notes = Vec::new();
+    stop_server_if_running(log);
+
+    let stamp = a11::util::datetime_i64();
+    let targets = [
+        std::path::PathBuf::from(db_path),
+        a11::db::chain_db_path(db_path),
+        a11::db::flow_db_path(db_path),
+        a11::db::info_db_path(db_path),
+        a11::db::message_db_path(db_path),
+        a11::db::hr_db_path(db_path),
+        a11::db::resource_db_path(db_path),
+    ];
+    for path in targets {
+        if !path.is_file() {
+            continue;
+        }
+        let mut backup = path.clone().into_os_string();
+        backup.push(format!(".bak.{stamp}"));
+        let backup = std::path::PathBuf::from(backup);
+        std::fs::rename(&path, &backup)
+            .with_context(|| format!("备份旧库失败：{} → {}", path.display(), backup.display()))?;
+        notes.push(format!(
+            "[保护] 旧库已备份：{} → {}（如含他人资源，请把备份整体迁移到目标设备）",
+            path.display(),
+            backup.display()
+        ));
+    }
+    if notes.is_empty() {
+        notes.push("[保护] 未发现同名库，直接新建".to_string());
+    }
+    Ok(notes)
 }
 
 /// 释放内嵌的运行时程序到安装目录，使整目录可直接作为安装包拷贝部署。
@@ -91,6 +189,57 @@ fn release_runtime(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
         notes.push("[安装] server.json 已存在，保留现场配置".to_string());
     }
     Ok(notes)
+}
+
+/// 探测本机端口是否已监听（避免与登录自启的计划任务重复起服务）。
+fn port_listening(port: u16) -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+    let addr = ("127.0.0.1", port).to_socket_addrs().ok().and_then(|mut a| a.next());
+    match addr {
+        Some(a) => TcpStream::connect_timeout(&a, std::time::Duration::from_millis(300)).is_ok(),
+        None => false,
+    }
+}
+
+/// 一键拉起服务端：设好库/证书环境变量，无窗口脱离启动 server.exe。
+///
+/// 业务口 42024 已监听（服务在跑）则跳过，避免与登录自启计划任务双开抢端口。
+/// 返回一句说明供 GUI 日志 / CLI 输出。
+fn launch_server(dir: &std::path::Path, center_db: &str) -> anyhow::Result<String> {
+    let exe = dir.join("server.exe");
+    if !exe.is_file() {
+        anyhow::bail!("安装目录缺少 server.exe：{}（发布包未打包该资源？）", exe.display());
+    }
+    if port_listening(42024) {
+        return Ok("[服务] 业务口 42024 已在监听，服务运行中，跳过拉起".to_string());
+    }
+    // 子进程的 stdout/stderr/stdin 不继承父进程：CLI 调用时若继承会挂住调用方管道
+    // （server 生命周期长于 pangu）。stdout 追加到 server.log，stderr 到独立文件。
+    use std::fs::OpenOptions;
+    use std::process::Stdio;
+    let out = OpenOptions::new()
+        .create(true).append(true).open(dir.join("server.log"))
+        .context("打开 server.log 失败")?;
+    let err = OpenOptions::new()
+        .create(true).append(true).open(dir.join("server.err.log"))
+        .context("打开 server.err.log 失败")?;
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.arg("0.0.0.0:42024")
+        .current_dir(dir)
+        .env("A11_TLS", "1")
+        .env("A11_DB", center_db)
+        .env("A11_AUDIT_LOG", dir.join("a11_audit.log"))
+        .env("A11_TLS_CERT", dir.join("tls").join("a11_cert.pem"))
+        .env("A11_TLS_KEY", dir.join("tls").join("a11_key.pem"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err));
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let child = cmd
+        .spawn()
+        .with_context(|| format!("启动 server.exe 失败：{}", exe.display()))?;
+    Ok(format!("[服务] server.exe 已拉起（PID {}），监听 0.0.0.0:42024", child.id()))
 }
 
 /// 启动安装目录里的女娲（工作目录设为安装目录，它据此找中心库与设置）。
@@ -172,6 +321,11 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         }
     }
 
+    // 覆盖保护：停服 + 同名库改名备份（CLI 调用 --init 即视为确认）。
+    match prepare_for_create(db_path, &|s| println!("[pangu] {s}")) {
+        Ok(notes) => for n in notes { println!("[pangu] {n}"); },
+        Err(e) => anyhow::bail!("建库前保护失败（未动任何库）：{e:#}"),
+    }
     let mut ids = SystemTimeId::new(0);
     let conn = a11::db::create_db_at(db_path, &mut ids).context("建库失败")?;
     println!("[pangu] 三源 + 资源调度中心 + 增量链 + 会话库 + 独立流程库就绪：{db_path}");
@@ -198,17 +352,8 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         }
         Err(e) => eprintln!("[pangu] 资源类型清单读取失败（不影响建库）：{e:#}"),
     }
-    // 本机设备补录写 IT 源库（完整字段），再随投影进入中心副本。
-    let it_path = a11::db::resource_db_path(db_path);
-    if let Ok(it_conn) = a11::rusqlite::Connection::open(&it_path) {
-        match a11_terminal::seed_local_terminal(&it_conn, &mut ids, "pangu") {
-            Ok(Some(msg)) => println!("[pangu] {msg}"),
-            Ok(None) => println!(
-                "[pangu] 本机设备未补录（已存在或无 MachineGuid）；不影响移交——盘古通道不依赖终端信息"
-            ),
-            Err(e) => eprintln!("[pangu] 本机设备补录失败（不影响建库）：{e:#}"),
-        }
-    }
+    // 本机设备双写：IT 源库（盘古本地源）+ 中心库（服务端握手认定表）。
+    seed_local_terminals(db_path, Some(&conn), &mut ids, "pangu", |s| println!("[pangu] {s}"));
 
     if let Some(path) = roster_path {
         let bytes = std::fs::read(&path)
@@ -239,14 +384,21 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         }
     }
     // 人事 / IT 源库导入完成后，统一投影刷新中心副本。
+    // 链库全量包不在建库期写：人事/IT 资源由女娲/asset 启动后上传全增量（0 包自动清旧包）。
     a11::db::project_sources(&conn)?;
     drop(conn);
     // 释放运行时三件套到中心库同目录：整目录拷到服务端即为安装包。
-    match release_runtime(&install_dir_of(db_path)) {
+    let install_dir = install_dir_of(db_path);
+    match release_runtime(&install_dir) {
         Ok(notes) => for n in notes { println!("[pangu] {n}"); },
         Err(e) => eprintln!("[pangu] 释放运行时程序失败（不影响建库）：{e:#}"),
     }
-    println!("[pangu] 安装目录已就绪，整目录拷贝即可部署服务端/启动女娲。");
+    // 一键拉起服务端（端口已监听则跳过）。
+    match launch_server(&install_dir, db_path) {
+        Ok(msg) => println!("[pangu] {msg}"),
+        Err(e) => eprintln!("[pangu] 拉起服务端失败（可双击 _run_server_hidden.vbs 手动起）：{e:#}"),
+    }
+    println!("[pangu] 安装目录已就绪。");
     Ok(())
 }
 
@@ -264,19 +416,9 @@ fn cli_init_slim(args: &[String]) -> anyhow::Result<()> {
     let mut ids = SystemTimeId::new(0);
     let conn = a11::db::create_db_at_slim(db_path, &mut ids)
         .with_context(|| format!("瘦身建库失败：{db_path}"))?;
-    // 终端信息非必需：采得到就登记给 PANGU（11 号），采不到（无 MachineGuid/WMI）
-    // 不影响建库与移交，盘古通道按「无终端」处理（from_terminal=0）。
-    let it_path = a11::db::resource_db_path(db_path);
-    if let Ok(it_conn) = a11::rusqlite::Connection::open(&it_path) {
-        match a11_terminal::seed_local_terminal(&it_conn, &mut ids, "pangu") {
-            Ok(Some(msg)) => println!("[pangu] {msg}"),
-            Ok(None) => println!(
-                "[pangu] 本机设备未补录（未取到 MachineGuid）；不影响移交——盘古通道不依赖终端信息"
-            ),
-            Err(e) => eprintln!("[pangu] 本机设备补录失败（不影响建库）：{e:#}"),
-        }
-        let _ = it_conn.close();
-    }
+    // 瘦库中心库 terminals 仅 11 列、装不下补录字段，只写 IT 源库（完整字段）。
+    // 终端信息非必需：采不到（无 MachineGuid/WMI）不影响建库与移交。
+    seed_local_terminals(db_path, None, &mut ids, "pangu", |s| println!("[pangu] {s}"));
     a11::db::project_sources(&conn).context("本机终端投影进身份副本失败")?;
     // 移交前置：读者表就绪（三类 own 挂 PANGU，幂等；见 a11::transfer）。
     a11::transfer::ensure_block_readers(&conn)?;
@@ -686,22 +828,17 @@ impl PanguApp {
                 let _ = tx.send(m);
             };
             let run = || -> anyhow::Result<CreateResult> {
-                if std::path::Path::new(&db_path).exists() {
-                    send(Progress::Log(format!("[警告] 目标库已存在，将被打开复用（不删除已有数据）：{db_path}")));
-                }
+                // 覆盖保护：停服 + 同名库改名备份（确认已由 UI 二次点击完成）。
+                let notes = prepare_for_create(&db_path, &|s| send(Progress::Log(s)))?;
+                for n in notes { send(Progress::Log(n)); }
                 let mut ids = SystemTimeId::new(0);
                 let conn = a11::db::create_db_at(&db_path, &mut ids)
                     .context("建库失败")?;
                 send(Progress::Log("[建库] 完成：人事库 / IT 源库 / 身份副本就绪，创世账号 PANGU 已注入".to_string()));
-                // 本机设备补录写 IT 源库（完整字段），再随投影进入中心副本。
-                let it_path = a11::db::resource_db_path(&db_path);
-                if let Ok(it_conn) = a11::rusqlite::Connection::open(&it_path) {
-                    match a11_terminal::seed_local_terminal(&it_conn, &mut ids, "pangu") {
-                        Ok(Some(msg)) => send(Progress::Log(format!("[设备] {msg}"))),
-                        Ok(None) => send(Progress::Log("[设备] 本机设备未补录（已存在或无 MachineGuid）；不影响移交——盘古通道不依赖终端信息".to_string())),
-                        Err(e) => send(Progress::Log(format!("[设备] 本机设备补录失败（不影响建库）：{e:#}"))),
-                    }
-                }
+                // 本机设备双写：IT 源库（盘古本地源）+ 中心库（服务端握手认定表）。
+                seed_local_terminals(&db_path, Some(&conn), &mut ids, "pangu", |s| {
+                    send(Progress::Log(s));
+                });
                 // 花名册写人事源库（独立文件），不直接写中心副本。
                 let hr_path = a11::db::hr_db_path(&db_path);
                 let hr_conn = a11::rusqlite::Connection::open(&hr_path)
@@ -728,6 +865,7 @@ impl PanguApp {
                 }
                 drop(hr_conn);
                 // 人事 / IT 源库导入完成后，统一投影刷新中心副本。
+                // 链库全量包不在建库期写：人事/IT 资源由女娲/asset 启动后上传全增量（0 包自动清旧包）。
                 a11::db::project_sources(&conn)?;
                 // 导出「姓名-号码」对照 CSV（供打印 / 工牌，登录改号码直登后的配套）
                 let csv = if created > 0 {
@@ -753,7 +891,12 @@ impl PanguApp {
                         "[安装] 释放运行时程序失败（不影响建库）：{e:#}"
                     ))),
                 }
-                send(Progress::Log("[安装] 安装目录已就绪：整目录拷贝即可部署服务端或直接启动女娲".to_string()));
+                // 一键拉起服务端（端口已监听则跳过）。
+                match launch_server(&dir, &db_path) {
+                    Ok(msg) => send(Progress::Log(msg)),
+                    Err(e) => send(Progress::Log(format!("[服务] 拉起失败：{e:#}"))),
+                }
+                send(Progress::Log("[安装] 安装目录已就绪。".to_string()));
                 Ok((created, skipped.len(), csv, dir.to_string_lossy().into_owned()))
             };
             match run() {
@@ -1419,7 +1562,7 @@ impl eframe::App for PanguApp {
             ui.horizontal(|ui| {
                 let target_exists = std::path::Path::new(&self.db_path).exists();
                 let label = if self.confirm_overwrite {
-                    "⚠ 目标库已存在，再次点击确认继续（不删除已有数据）"
+                    "⚠ 目标库已存在，再次点击确认（将停服并备份旧库，不覆盖）"
                 } else if self.users.is_empty() {
                     "③ 开天（建空库，之后在网页逐人录入）"
                 } else {
