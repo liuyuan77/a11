@@ -319,6 +319,114 @@ pub fn upload_dispatch(
     Ok(flow_id)
 }
 
+/// 装机上传固定打本机回环：服务器就是本次 `launch_server` 刚在本机拉起的那个。
+pub const LOCAL_SERVER: &str = "https://127.0.0.1:42024";
+
+/// 全量包（start=0）：`id=0` 哨兵，服务端据此把旧链整表转历史、以此为新起点。
+/// `next_id` 取当前时间（>0），满足 `Delta` 的 `next_id > id` 不变量。
+fn full_block_of(resource_id: a11::DefaultId, changes: Vec<RawChange>, now: i64) -> Delta {
+    Delta::from_value(
+        resource_id,
+        SystemTimeId::new(0).to_id(IdKind::Delta),
+        SystemTimeId::new(now.max(1)).to_id(IdKind::Delta),
+        &changes,
+    )
+    .expect("全量包编码不应失败")
+}
+
+/// 人事源库整库 → 一条全量包（每条含完整记录：部门链 + 档案全列）。
+pub fn build_hr_full(hr_db: &str, now: i64) -> Result<Delta> {
+    let conn = Connection::open(hr_db).with_context(|| format!("打开人事库失败：{hr_db}"))?;
+    let ids: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT id FROM users WHERE id NOT IN (0,1) ORDER BY id")?;
+        stmt.query_map([], |r| r.get::<_, i64>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let mut changes = Vec::new();
+    for id in ids {
+        let payload = hr_payload(&conn, id)?;
+        changes.push(change_of(id, payload));
+    }
+    Ok(full_block_of(RESOURCE_ID_HR, changes, now))
+}
+
+/// IT 源库整库 → 一条全量包（每台含终端台账 + 资产明细）。
+pub fn build_it_full(it_db: &str, now: i64) -> Result<Delta> {
+    let conn = Connection::open(it_db).with_context(|| format!("打开 IT 库失败：{it_db}"))?;
+    let ids: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT id FROM terminals ORDER BY id")?;
+        stmt.query_map([], |r| r.get::<_, i64>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let mut changes = Vec::new();
+    for id in ids {
+        let payload = it_payload(&conn, id)?;
+        changes.push(change_of(id, payload));
+    }
+    Ok(full_block_of(RESOURCE_ID_IT, changes, now))
+}
+
+/// 安装态首次全量上传（12-18 定调）：PANGU **带本机设备**登录（与普通客户端
+/// 同一套 `check_write_auth` 判权，**无特殊通道**），依次发人事 / IT 全量包
+/// （`start=0`）。服务器把旧链整表转历史、以此为新起点；同时完成首次数据落地，
+/// 女娲起来即可直接增量拉取。口令用建库 seed 的同一初始口令（`PANGU_INITIAL_PASSWORD`）。
+pub fn upload_full_blocks(
+    device_id: &str,
+    password: &str,
+    hr_block: &Delta,
+    it_block: &Delta,
+    log: impl Fn(String),
+) -> Result<()> {
+    let client = reqwest::blocking::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .no_proxy() // 本机回环不走系统代理（代理会把 127.0.0.1 请求打成 502）
+        .cookie_store(true)
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .context("构建 HTTP 客户端失败")?;
+    let url = format!("{LOCAL_SERVER}/api/cmd");
+
+    // ① PANGU 带设备登录：device_id 非空 → resolve_device 命中 owner 分支，
+    //    与日常客户端同一身份链路；空 device_id 的"盘古通道"只用于定向分发，不走这里。
+    let v: serde_json::Value = client
+        .post(&url)
+        .json(&serde_json::json!({
+            "cmd": "login",
+            "id": a11::db::PANGU_ID.to_string(),
+            "password": password,
+            "device_id": device_id,
+        }))
+        .send()
+        .with_context(|| format!("连接服务器失败：{LOCAL_SERVER}"))?
+        .error_for_status()?
+        .json()
+        .context("登录回执不是 JSON")?;
+    ensure_ok(&v).context("PANGU 带设备登录失败（首次全量包上传中止）")?;
+    log("[全量包] PANGU 已带本机设备登录".to_string());
+
+    // ② 全量包上传：人事 → IT，各自走 push_*_delta，写权校验同源。
+    for (cmd, block, name) in [
+        ("push_hr_delta", hr_block, "人事"),
+        ("push_it_delta", it_block, "IT"),
+    ] {
+        let v: serde_json::Value = client
+            .post(&url)
+            .json(&serde_json::json!({
+                "cmd": cmd,
+                "device_id": device_id,
+                "delta": block,
+            }))
+            .send()?
+            .error_for_status()?
+            .json()
+            .context("上传回执不是 JSON")?;
+        ensure_ok(&v).with_context(|| format!("{name}全量包上传失败"))?;
+        let count = block.into_value::<Vec<RawChange>>().map(|v| v.len()).unwrap_or(0);
+        log(format!("[全量包] {name}全量包已上传（{count} 条，start=0）"));
+    }
+    Ok(())
+}
+
 /// `ok=false` 时把服务端的 error 原样抛出来（GUI 直接显示）。
 fn ensure_ok(v: &serde_json::Value) -> Result<()> {
     if v.get("ok") == Some(&serde_json::Value::Bool(false)) {
@@ -384,6 +492,21 @@ mod tests {
         assert_eq!(v["user"]["name"], "张三");
         assert_eq!(v["departments"][0]["name"], "IT部");
         assert_eq!(v["staff"]["position"], "工程师");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hr_full_block_uses_zero_start_and_carries_all() {
+        let (db, dir) = temp_hr("full");
+        let b = build_hr_full(&db, 1_700_000_000_000).unwrap();
+        // 全量包哨兵：id 裸时间为 0，服务端据此把旧链转历史。
+        assert_eq!(b.id.time_bits(), 0);
+        assert_eq!(b.next_id.time_bits(), 1_700_000_000_000);
+        assert_eq!(b.resource_id, RESOURCE_ID_HR);
+        let changes: Vec<RawChange> = b.into_value().unwrap();
+        assert_eq!(changes.len(), 1); // 仅用户 100，0/1 占位号排除
+        let v: serde_json::Value = serde_json::from_slice(&changes[0].payload).unwrap();
+        assert_eq!(v["user"]["name"], "张三");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

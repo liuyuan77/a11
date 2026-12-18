@@ -12,12 +12,16 @@
 //! 以及增量链 `a11_chain.db`、会话库 `a11_message.db`、独立流程库 `a11_flow.db`。
 //!
 //! GUI 三页签：
-//! - 开天：选花名册 → 预览 → 选库位置 → 建库 + 写人事源库 + 投影 + 释放运行时；
+//! - 开天：选花名册 → 预览 → 选库位置 → 建库 → 起服务器 → 注入通讯录 → 盘古发首次全量包 → 起女娲 → 提示保留/删除盘古；
 //! - 分发：勾选人事/设备 → 填目标工号 → 上传挂流程，等设备上线再下发；
 //! - 移交：中心库交本机服务器（自持），HR/IT 交具体人（对方在女娲确认）。
 //!
+//! 装机顺序（12-18 定调，CLI 与 GUI 一致）：建库（含双写/锚点绑机）→ 起服务器 →
+//! 注入通讯录（花名册 Excel）→ 盘古带设备发 start=0 全量包（按普通判权、无特殊通道）→
+//! 起女娲桌面 → 完成后提示保留/删除盘古 exe。口令取建库 seed 同一常量。
+//!
 //! CLI（供 e2e 等自动化使用，不开窗口）：
-//! - `--init <库路径> [--roster <花名册.xlsx>]`    完整建库；
+//! - `--init <库路径> [--roster <花名册.xlsx>]`    完整建库 + 上述装机链路；
 //! - `--init-slim <库路径>`                       瘦身建库（重建，不在线迁移）；
 //! - `--transfer <库路径> --hr <工号> --it <工号>`  移交（须停服）。
 //!
@@ -303,6 +307,85 @@ fn launch_nvwa(dir: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// 等待服务端业务口就绪：`launch_server` 是异步拉起，上传前要等端口真正监听。
+/// 端口本已在监听（服务在跑）则立即返回 true。超时只警告不致命。
+fn wait_for_server_ready(log: &impl Fn(String)) -> bool {
+    for _ in 0..30 {
+        if port_listening(42024) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    log("[服务] 等待 15 秒后业务口 42024 仍未监听，跳过首次全量包上传".to_string());
+    false
+}
+
+/// 装机后半段（12-18 定调顺序）：等服务器就绪 → 盘古带设备登录发首次全量包 →
+/// 启动女娲桌面。口令取建库 seed 同一初始口令（`PANGU_INITIAL_PASSWORD`），
+/// 设备取本机 MachineGuid（与双写/锚点补绑同一台），全部按普通客户端规则、无特殊通道。
+fn upload_full_and_launch_nvwa(
+    db_path: &str,
+    install_dir: &std::path::Path,
+    log: &impl Fn(String),
+) -> anyhow::Result<()> {
+    if !wait_for_server_ready(log) {
+        return Ok(()); // 库已建好、服务可能由计划任务稍后拉起；不阻断装机
+    }
+    let device_id = a11_terminal::collect().machine_guid.trim().to_string();
+    if device_id.is_empty() {
+        log("[全量包] 未取到本机 MachineGuid，跳过首次全量包上传".to_string());
+    } else {
+        let now = a11::util::datetime_i64();
+        let hr_db = a11::db::hr_db_path(db_path).to_string_lossy().into_owned();
+        let it_db = a11::db::resource_db_path(db_path).to_string_lossy().into_owned();
+        let hr_block = dispatch::build_hr_full(&hr_db, now)?;
+        let it_block = dispatch::build_it_full(&it_db, now)?;
+        dispatch::upload_full_blocks(
+            &device_id,
+            a11::db::PANGU_INITIAL_PASSWORD,
+            &hr_block,
+            &it_block,
+            log,
+        )?;
+    }
+    match launch_nvwa(install_dir) {
+        Ok(()) => log("[安装] 女娲桌面已启动".to_string()),
+        Err(e) => log(format!("[安装] 启动女娲失败（可手动运行 nvwa.exe）：{e:#}")),
+    }
+    Ok(())
+}
+
+/// 安排盘古工具延迟自删：Windows 运行中的 exe 不能直接删自己，写一个延迟脚本
+/// （只删盘古自身 exe，严格限定路径），启动后退出；下一轮盘古进程已结束即可删净。
+#[cfg(windows)]
+fn schedule_pangu_self_delete(log: &impl Fn(String)) -> anyhow::Result<()> {
+    let exe = std::env::current_exe()
+        .with_context(|| "取当前盘古 exe 路径失败")?;
+    let script = std::env::temp_dir().join(format!(
+        "a11_pangu_selfdel_{}.bat",
+        std::process::id()
+    ));
+    // ping 做约 3 秒延迟（timeout 在非交互会话可能失败）；只删盘古本体与脚本自身。
+    let body = format!(
+        "@echo off\r\nping -n 4 127.0.0.1 >nul\r\ndel /F /Q \"{}\"\r\ndel /F /Q \"%~f0\"\r\n",
+        exe.display()
+    );
+    std::fs::write(&script, body).with_context(|| "写自删脚本失败")?;
+    let mut cmd = std::process::Command::new("cmd");
+    cmd.args(["/c", "start", "", "/min"])
+        .arg(&script)
+        .creation_flags(CREATE_NO_WINDOW);
+    cmd.spawn().with_context(|| "启动自删脚本失败")?;
+    log(format!("[收尾] 已安排删除盘古工具：{}", exe.display()));
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn schedule_pangu_self_delete(log: &impl Fn(String)) -> anyhow::Result<()> {
+    log("[收尾] 非 Windows 平台，请手动删除盘古工具".to_string());
+    Ok(())
+}
+
 fn main() -> eframe::Result {
     // 无界面建库：pangu.exe --init <中心库路径> [--roster <花名册.xlsx>]
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -403,18 +486,34 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
     // 本机设备双写：IT 源库（盘古本地源）+ 中心库（服务端握手认定表）。
     seed_local_terminals(db_path, Some(&conn), &mut ids, "pangu", |s| println!("[pangu] {s}"));
 
+    // 人事 / IT 源库投影刷新中心副本（建库骨架：创世账号/本机设备进派生库）。
+    // 注意：花名册"注入通讯录"按 12-18 定调挪到服务器启动之后，以便导入后直接上传。
+    // 链库全量包不在建库期离线写；由盘古在服务器起来后走普通上传接口发 start=0 全量包。
+    a11::db::project_sources(&conn)?;
+    drop(conn);
+    // 释放运行时三件套到中心库同目录：整目录拷到服务端即为安装包。
+    let install_dir = install_dir_of(db_path);
+    match release_runtime(&install_dir) {
+        Ok(notes) => for n in notes { println!("[pangu] {n}"); },
+        Err(e) => eprintln!("[pangu] 释放运行时程序失败（不影响建库）：{e:#}"),
+    }
+    // ① 一键拉起服务端（端口已监听则跳过）。
+    match launch_server(&install_dir, db_path) {
+        Ok(msg) => println!("[pangu] {msg}"),
+        Err(e) => eprintln!("[pangu] 拉起服务端失败（可双击 _run_server_hidden.vbs 手动起）：{e:#}"),
+    }
+    // ② 注入通讯录（服务器启动之后）：花名册写人事源库 + 人事表导入 + 投影 + 号码表。
+    //    导入写本地库不依赖服务器；放在起服后是为了导入完可直接上传。
     if let Some(path) = roster_path {
         let bytes = std::fs::read(&path)
             .with_context(|| format!("读取花名册失败：{path}"))?;
         let (users, skipped) = parse_roster(&bytes).context("花名册解析失败")?;
-        // 花名册写人事源库（独立文件），不直接写中心副本。
         let hr_path = a11::db::hr_db_path(db_path);
         let hr_conn = a11::rusqlite::Connection::open(&hr_path)
             .context("打开人事源库失败")?;
         a11::hr_views::register_hr_functions(&hr_conn)?;
         let (created, _skipped) = write_users(&hr_conn, &mut ids, &users)?;
         println!("[pangu] 花名册写入人事库 {created} 人，落选 {} 行", skipped.len());
-        // 人事表导入（导入归盘古）：8 工作表 → hr_* 表 + 离职归档，均在人事源库。
         match a11::hr_xlsx::import_hr(&hr_conn, &mut ids, &bytes) {
             Ok(rep) => println!(
                 "[pangu] 人事表导入：hr_staff {} / 变动 {} / 履历 {} / 合同 {} / 证书 {} / 离职归档 {} / 籍贯待确认 {}",
@@ -425,28 +524,21 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         }
         drop(hr_conn);
         if created > 0 {
+            let conn = a11::db::open_db_at(db_path)?;
             match export_number_csv(&conn, db_path) {
                 Ok(p) => println!("[pangu] 姓名-号码对照表：{p}"),
                 Err(e) => eprintln!("[pangu] 对照表导出失败：{e:#}"),
             }
         }
+        // 注入后刷新中心副本，使上传前派生库与人事源库一致。
+        let conn = a11::db::open_db_at(db_path)?;
+        a11::db::project_sources(&conn)?;
     }
-    // 人事 / IT 源库导入完成后，统一投影刷新中心副本。
-    // 链库全量包不在建库期写：人事/IT 资源由女娲/asset 启动后上传全增量（0 包自动清旧包）。
-    a11::db::project_sources(&conn)?;
-    drop(conn);
-    // 释放运行时三件套到中心库同目录：整目录拷到服务端即为安装包。
-    let install_dir = install_dir_of(db_path);
-    match release_runtime(&install_dir) {
-        Ok(notes) => for n in notes { println!("[pangu] {n}"); },
-        Err(e) => eprintln!("[pangu] 释放运行时程序失败（不影响建库）：{e:#}"),
-    }
-    // 一键拉起服务端（端口已监听则跳过）。
-    match launch_server(&install_dir, db_path) {
-        Ok(msg) => println!("[pangu] {msg}"),
-        Err(e) => eprintln!("[pangu] 拉起服务端失败（可双击 _run_server_hidden.vbs 手动起）：{e:#}"),
-    }
+    // ③ 盘古发首次全量包（start=0，带设备、普通判权）→ 启动女娲桌面。
+    let log = |s: String| println!("[pangu] {s}");
+    upload_full_and_launch_nvwa(db_path, &install_dir, &log)?;
     println!("[pangu] 安装目录已就绪。");
+    println!("[pangu] 盘古工具保留供日后「库盘古重开」；如需清除请手动删除 pangu.exe。");
     Ok(())
 }
 
@@ -779,6 +871,8 @@ struct PanguApp {
     done: Option<CreateResult>,
     /// 启动女娲失败提示
     launch_error: Option<String>,
+    /// 收尾：删除盘古 exe 的二次确认（防误删重建工具）
+    confirm_delete_pangu: bool,
     /// 中心库结构与表内容只读预览
     preview: DbPreview,
     /// 当前页签
@@ -887,7 +981,25 @@ impl PanguApp {
                 seed_local_terminals(&db_path, Some(&conn), &mut ids, "pangu", |s| {
                     send(Progress::Log(s));
                 });
-                // 花名册写人事源库（独立文件），不直接写中心副本。
+                // 建库骨架投影（创世账号 / 本机设备进派生中心副本）。
+                // 花名册"注入通讯录"按 12-18 定调挪到服务器启动之后。
+                a11::db::project_sources(&conn)?;
+                drop(conn);
+                // 释放运行时三件套到中心库同目录：整目录拷到服务端即为安装包。
+                let dir = install_dir_of(&db_path);
+                match release_runtime(&dir) {
+                    Ok(notes) => for n in notes { send(Progress::Log(n)); },
+                    Err(e) => send(Progress::Log(format!(
+                        "[安装] 释放运行时程序失败（不影响建库）：{e:#}"
+                    ))),
+                }
+                // ① 一键拉起服务端（端口已监听则跳过）。
+                match launch_server(&dir, &db_path) {
+                    Ok(msg) => send(Progress::Log(msg)),
+                    Err(e) => send(Progress::Log(format!("[服务] 拉起失败：{e:#}"))),
+                }
+                // ② 注入通讯录（服务器启动之后）：花名册写人事源库 + 8 工作表导入。
+                //    导入写本地库不依赖服务器；放在起服后是为了导入完可直接上传。
                 let hr_path = a11::db::hr_db_path(&db_path);
                 let hr_conn = a11::rusqlite::Connection::open(&hr_path)
                     .context("打开人事源库失败")?;
@@ -897,7 +1009,6 @@ impl PanguApp {
                     "[写入] 人事库成功 {created} 人，落选 {} 行（原因见预览表）",
                     skipped.len()
                 )));
-                // 人事表导入（导入归盘古）：8 工作表 → hr_* 表 + 离职归档，均在人事源库。
                 if !roster_path.is_empty() {
                     match std::fs::read(&roster_path)
                         .context("重读花名册失败（人事表导入需要原始 xlsx）")
@@ -912,12 +1023,11 @@ impl PanguApp {
                     }
                 }
                 drop(hr_conn);
-                // 人事 / IT 源库导入完成后，统一投影刷新中心副本。
-                // 链库全量包不在建库期写：人事/IT 资源由女娲/asset 启动后上传全增量（0 包自动清旧包）。
-                a11::db::project_sources(&conn)?;
-                // 导出「姓名-号码」对照 CSV（供打印 / 工牌，登录改号码直登后的配套）
+                // 注入后刷新中心副本 + 导出「姓名-号码」对照 CSV。
+                let conn2 = a11::db::open_db_at(&db_path)?;
+                a11::db::project_sources(&conn2)?;
                 let csv = if created > 0 {
-                    match export_number_csv(&conn, &db_path) {
+                    match export_number_csv(&conn2, &db_path) {
                         Ok(p) => {
                             send(Progress::Log(format!("[导出] 姓名-号码对照表：{p}")));
                             Some(p)
@@ -930,21 +1040,10 @@ impl PanguApp {
                 } else {
                     None
                 };
-                drop(conn);
-                // 释放运行时三件套到中心库同目录：整目录拷到服务端即为安装包。
-                let dir = install_dir_of(&db_path);
-                match release_runtime(&dir) {
-                    Ok(notes) => for n in notes { send(Progress::Log(n)); },
-                    Err(e) => send(Progress::Log(format!(
-                        "[安装] 释放运行时程序失败（不影响建库）：{e:#}"
-                    ))),
-                }
-                // 一键拉起服务端（端口已监听则跳过）。
-                match launch_server(&dir, &db_path) {
-                    Ok(msg) => send(Progress::Log(msg)),
-                    Err(e) => send(Progress::Log(format!("[服务] 拉起失败：{e:#}"))),
-                }
-                send(Progress::Log("[安装] 安装目录已就绪。".to_string()));
+                drop(conn2);
+                // ③ 盘古发首次全量包（start=0，带设备、普通判权）→ 启动女娲桌面。
+                upload_full_and_launch_nvwa(&db_path, &dir, &|s| send(Progress::Log(s)))?;
+                send(Progress::Log("[安装] 安装目录已就绪（含首次全量包上传 + 女娲启动）。".to_string()));
                 Ok((created, skipped.len(), csv, dir.to_string_lossy().into_owned()))
             };
             match run() {
@@ -1648,12 +1747,12 @@ impl eframe::App for PanguApp {
                 }
                 ui.label(format!("📦 安装目录：{install_dir}（含身份库 + server/nvwa/asset.exe + server.json）"));
                 ui.label(
-                    "整目录拷到服务端预定位置即可部署；本机可直接启动女娲做人事录入。",
+                    "已完成：起服务器 → 注入通讯录 → 盘古首次全量包 → 启动女娲桌面。整目录可拷到服务端部署。",
                 );
                 ui.horizontal(|ui| {
-                    if ui.button("🚀 启动女娲并退出盘古").clicked() {
+                    if ui.button("🚀 重新启动女娲").clicked() {
                         match launch_nvwa(std::path::Path::new(&install_dir)) {
-                            Ok(()) => std::process::exit(0),
+                            Ok(()) => self.launch_error = None,
                             Err(e) => self.launch_error = Some(format!("{e:#}")),
                         }
                     }
@@ -1663,8 +1762,34 @@ impl eframe::App for PanguApp {
                     }
                 });
                 if let Some(e) = &self.launch_error {
-                    ui.colored_label(egui::Color32::RED, format!("启动失败：{e}"));
+                    ui.colored_label(egui::Color32::RED, format!("女娲启动失败：{e}"));
                 }
+                // 收尾（12-18 定调）：完成后提示保留 / 删除盘古 exe，不自动删也不默认留。
+                ui.add_space(6.0);
+                ui.separator();
+                ui.label(egui::RichText::new("盘古工具如何处理？").strong());
+                ui.label(
+                    "保留：日后可用「库盘古重开」就地重建/恢复；删除：清掉可停服清库的工具本体。",
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("✅ 保留盘古并退出").clicked() {
+                        std::process::exit(0);
+                    }
+                    if self.confirm_delete_pangu {
+                        if ui.button(egui::RichText::new("⚠ 确认删除盘古并退出").color(egui::Color32::RED)).clicked() {
+                            let no_log = |_s: String| {};
+                            match schedule_pangu_self_delete(&no_log) {
+                                Ok(()) => std::process::exit(0),
+                                Err(e) => self.launch_error = Some(format!("自删失败：{e:#}")),
+                            }
+                        }
+                        if ui.button("取消").clicked() {
+                            self.confirm_delete_pangu = false;
+                        }
+                    } else if ui.button("🗑 删除盘古").clicked() {
+                        self.confirm_delete_pangu = true;
+                    }
+                });
             }
             ui.add_space(10.0);
             let preview_path = self.db_path.clone();

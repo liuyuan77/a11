@@ -58,21 +58,15 @@ pub const APP_LOG_TABLE: &str = "app_log";
 /// 2026-12-17 由 0 改为 11：裸 0 让给"无资源"哨兵，PANGU 的聊天资源
 /// （人 id 换 kind → Resource:11）也不再与固定锚点 1/2/3/4 相邻。
 pub const PANGU_ID: i64 = 11;
+/// 创世账号 PANGU 的初始口令（建库播种与盘古上传登录共用同一真源）。
+pub const PANGU_INITIAL_PASSWORD: &str = "admin123";
+
 /// 资产工具匿名用户（id=1）：资产工具上传数据的专用账号，密码固定 "1"。
 /// 这是"匿名用户"的具象化——不需要真人员工身份，仅用于把本机采集数据交给 IT 确认；
 /// 与 11 号（盘古，万物起源）的创世/救世写权分开（见定稿说明决定项 14）。
 pub const ASSET_ANON_ID: i64 = 1;
 /// 资产工具匿名用户初始密码（固定弱口令，专用于匿名上传，非个人账号）。
 pub const ASSET_ANON_PASSWORD: &str = "1";
-
-
-
-
-
-
-
-
-
 
 /// 身份库实际路径：环境变量 `A11_DB` 优先，否则当前目录默认文件。
 ///
@@ -602,7 +596,7 @@ fn init_db_at(
         |r| r.get(0),
     )?;
     if has_pangu == 0 {
-        let hash = hash_password("admin123")?;
+        let hash = hash_password(PANGU_INITIAL_PASSWORD)?;
         conn.execute(
             "INSERT INTO main.users (id,password,name) VALUES (?1,?2,'PANGU')",
             params![PANGU_ID, hash],
