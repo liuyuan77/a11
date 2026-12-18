@@ -102,6 +102,35 @@ fn skip_of(row: &RawRow, reason: impl Into<String>) -> ImportSkipped {
     }
 }
 
+/// 清理幽灵账号：人事源库里 password 为空的 user 都是旧版 ensure_user 补建的
+/// （花名册主表写入的账号一律有密码哈希），连同其组织/档案子表引用一起删除。
+/// 盘古重开天在 write_users 之前调用，保证 users 只含花名册主表人员。
+/// 返回删除的 user 数。
+pub fn purge_ghost_users(conn: &rusqlite::Connection) -> Result<usize> {
+    let ids: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT id FROM users WHERE password=''")?;
+        let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    for id in &ids {
+        for sql in [
+            "DELETE FROM department_members WHERE user_id=?1",
+            "DELETE FROM hr_staff WHERE user_id=?1",
+            "DELETE FROM hr_leave WHERE user_id=?1",
+            "DELETE FROM hr_change WHERE user_id=?1",
+            "DELETE FROM hr_position WHERE user_id=?1",
+            "DELETE FROM hr_contract WHERE user_id=?1",
+            "DELETE FROM hr_certificate WHERE user_id=?1",
+        ] {
+            conn.execute(sql, rusqlite::params![id])?;
+        }
+    }
+    for id in &ids {
+        conn.execute("DELETE FROM users WHERE id=?1", rusqlite::params![id])?;
+    }
+    Ok(ids.len())
+}
+
 /// 解析 xlsx 字节，返回 (用户清单, 未导入清单)
 pub fn parse_roster(bytes: &[u8]) -> Result<(Vec<RosterUser>, Vec<ImportSkipped>)> {
     let mut wb: Xlsx<Cursor<Vec<u8>>> = open_workbook_from_rs(Cursor::new(bytes.to_vec()))?;
@@ -509,6 +538,50 @@ pub fn write_users(
 #[cfg(test)]
 mod dept_tests {
     use super::*;
+
+    #[test]
+    fn purge_ghost_users_removes_only_empty_password_accounts() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, password TEXT NOT NULL,
+                 name TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', email TEXT DEFAULT '');
+             CREATE TABLE department_members (user_id INTEGER, dept_id INTEGER);
+             CREATE TABLE hr_staff (user_id INTEGER);
+             CREATE TABLE hr_leave (user_id INTEGER);
+             CREATE TABLE hr_change (user_id INTEGER);
+             CREATE TABLE hr_position (user_id INTEGER);
+             CREATE TABLE hr_contract (user_id INTEGER);
+             CREATE TABLE hr_certificate (user_id INTEGER);",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO users VALUES (11,'hash','PANGU','','')", []).unwrap();
+        conn.execute("INSERT INTO users VALUES (12,'','余慧慧','','')", []).unwrap();
+        conn.execute("INSERT INTO hr_staff VALUES (12)", []).unwrap();
+        conn.execute("INSERT INTO department_members VALUES (12,1)", []).unwrap();
+
+        let removed = purge_ghost_users(&conn).unwrap();
+        assert_eq!(removed, 1);
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row("SELECT name FROM users", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "PANGU"
+        );
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM hr_staff", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM department_members", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
 
     #[test]
     fn write_users_builds_department_tree_and_members() {

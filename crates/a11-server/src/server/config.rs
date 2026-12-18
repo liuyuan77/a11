@@ -25,14 +25,15 @@
 //! | `A11_IP_LOGIN_MAX_FAIL` | 20 | IP 层全局失败阈值：防换号扫号（同一 IP 累计所有登录失败） |
 //! | `A11_LOGIN_LOCK_MINUTES` | 15 | 触发限流后的锁定时长（分钟） |
 //! | `A11_AUDIT_LOG` | `a11_audit.log` | 审计日志文件路径 |
-//! | `A11_MANAGE_PORT` | 42025 | 回环管理口端口（只绑 127.0.0.1，局域网访问不到） |
+//! | `A11_MANAGE_PORT` | 42025 | 管理口端口（绑 0.0.0.0，局域网可访问，须 PANGU 登录） |
 //!
 //! # 端口配置
 //!
 //! 业务口与管理口都可在管理页或 server.json 里改，优先级：
 //! **命令行位置参数 > `A11_ADDR` / `A11_MANAGE_PORT` > server.json > 内置默认**。
-//! 管理口永远绑 `127.0.0.1`，只有业务口可绑 `0.0.0.0` 对局域网开放；
-//! 两口端口不能相同，否则启动直接报错，避免回环口被业务口的通配绑定抢走。
+//! 管理口与业务口都绑 `0.0.0.0` 对局域网开放（2026-12-18 用户定调）；
+//! 管理口的访问保护靠 PANGU 工号+密码登录，不靠网络隔离。
+//! 两口端口不能相同，否则启动直接报错。
 
 use std::fs;
 use std::net::SocketAddr;
@@ -42,7 +43,7 @@ use serde::{Deserialize, Serialize};
 
 /// 业务口默认监听地址：对局域网开放（HTTPS 由 rustls 在进程内终结）。
 pub(crate) const DEFAULT_ADDR: &str = "0.0.0.0:42024";
-/// 回环管理口默认端口：只绑 127.0.0.1。
+/// 管理口默认端口：绑 0.0.0.0，局域网可访问（须 PANGU 登录）。
 pub(crate) const DEFAULT_MANAGE_PORT: u16 = 42025;
 
 /// 合法监听地址：必须是 `host:port` 且端口 > 0。
@@ -105,7 +106,7 @@ pub(crate) struct ConfigFile {
     /// 业务口监听地址（host:port），如 0.0.0.0:42024
     #[serde(default)]
     pub addr: Option<String>,
-    /// 回环管理口端口（只绑 127.0.0.1）
+    /// 管理口端口（绑 0.0.0.0，局域网可访问，须 PANGU 登录）
     #[serde(default)]
     pub manage_port: Option<u16>,
     #[serde(default)]

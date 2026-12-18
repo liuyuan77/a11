@@ -1,11 +1,11 @@
-//! 回环管理口：运行状态、配置查看/落盘、优雅关停。
+//! 管理口：运行状态、配置查看/落盘、优雅关停（局域网可访问，须 PANGU 登录）。
 //!
 //! # 为什么单独开一个端口
 //!
 //! 业务口（默认 42024，端口可配）对局域网开放，任何操作都带业务会话；
-//! 管理动作（尤其关停与改配置）不能混在里面。管理口只绑 `127.0.0.1`
-//! （默认 42025，端口可配），局域网设备连不上，且必须用 **PANGU 工号 0 + 密码**
-//! 登录，与管理会话完全隔离。
+//! 管理动作（尤其关停与改配置）不能混在里面。管理口同样绑 `0.0.0.0`
+//! （默认 42025，端口可配），局域网可访问；访问保护不靠网络隔离，而靠
+//! **PANGU 工号 11 + 密码**登录，与管理会话完全隔离（2026-12-18 用户定调）。
 //!
 //! # 优雅关停
 //!
@@ -43,7 +43,7 @@ use crate::state::AppState;
 use crate::util::{to_wire, verify_password};
 use a11::util::{datetime_i64_from_text, datetime_of_id, datetime_text};
 
-/// 管理会话 cookie（与业务 `a11_sid` 完全隔离；本机回环，不加 Secure）。
+/// 管理会话 cookie（与业务 `a11_sid` 完全隔离；局域网可访问，HTTPS 时加 Secure）。
 const MGMT_COOKIE: &str = "a11_mgmt";
 
 /// 关停动作：管理口发 Stop 或 Restart，main 在双服务优雅退出后据此决定是否拉起新进程。
@@ -180,8 +180,9 @@ async fn login(
     st.tokens.lock().unwrap().insert(token.clone());
     st.app.audit("mgmt_login_ok", "0", "管理口登录成功");
     let mut res = json_ok(json!({"ok": true})).into_response();
+    let secure = if st.app.config.public_https { "; Secure" } else { "" };
     if let Ok(v) = HeaderValue::from_str(&format!(
-        "{MGMT_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict"
+        "{MGMT_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict{secure}"
     )) {
         res.headers_mut().insert(SET_COOKIE, v);
     }
@@ -846,12 +847,9 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
     }
 
     let pangu_seed: i64 = db
-        .query_row("SELECT COUNT(*) FROM users WHERE id=0", [], |r| r.get(0))
-        .unwrap_or(0);
-    let fallback: i64 = db
         .query_row(
-            "SELECT COUNT(*) FROM terminals WHERE id=?1",
-            params![a11::terminal::TERMINAL_FALLBACK_ID],
+            "SELECT COUNT(*) FROM users WHERE id=?1",
+            params![a11::db::PANGU_ID],
             |r| r.get(0),
         )
         .unwrap_or(0);
@@ -880,8 +878,7 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
             "flow_exists": std::path::Path::new(&flow_path).exists(),
             "audit_log": audit_path,
             "audit_bytes": audit_bytes,
-            "pangu_seed": pangu_seed == 1,
-            "fallback_terminal": fallback >= 1,
+            "pangu_seed": pangu_seed >= 1,
         },
         "schema": schema_view,
         "main_tables": main_tables,

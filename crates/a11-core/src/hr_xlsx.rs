@@ -28,6 +28,8 @@ pub struct HrImportReport {
     pub contract: usize,
     pub certificate: usize,
     pub native_unresolved: usize,
+    /// 其它工作表出现但花名册主表没有的姓名：跳过，不建 user（2026-12-18 定调）。
+    pub unknown_user: usize,
 }
 
 /// 按表格绝对坐标读单元格（复用 roster 口径：相对坐标换算）。
@@ -57,18 +59,16 @@ fn name_to_uid(conn: &Connection) -> Result<HashMap<String, i64>> {
     Ok(map)
 }
 
-/// 姓名找不到 user 时补建一个不可登录的 user（离职档案也需要 user_id 锚点）。
-fn ensure_user(conn: &Connection, ids: &mut SystemTimeId, name: &str, map: &mut HashMap<String, i64>) -> Result<i64> {
-    if let Some(&id) = map.get(name) {
-        return Ok(id);
+/// 只查花名册主表已建的 user，绝不补建账号（2026-12-18 用户定调：
+/// 账号唯一来源是「花名册」主表，其它工作表出现陌生姓名一律跳过并计数）。
+fn lookup_user(name: &str, map: &HashMap<String, i64>, report: &mut HrImportReport) -> Option<i64> {
+    match map.get(name) {
+        Some(&id) => Some(id),
+        None => {
+            report.unknown_user += 1;
+            None
+        }
     }
-    let id = ids.next_id(IdKind::User).as_i64();
-    conn.execute(
-        "INSERT INTO users (id,password,name,phone,email) VALUES (?1,'',?2,'','')",
-        params![id, name],
-    )?;
-    map.insert(name.to_string(), id);
-    Ok(id)
 }
 
 /// 取用户末端部门 id（write_users 建的 department_members；一人可能多部门取最小）。
@@ -192,8 +192,8 @@ fn import_staff(
 fn import_retire(
     wb: &mut Xlsx<Cursor<Vec<u8>>>,
     conn: &Connection,
-    ids: &mut SystemTimeId,
-    uid_map: &mut HashMap<String, i64>,
+    _ids: &mut SystemTimeId,
+    uid_map: &HashMap<String, i64>,
     report: &mut HrImportReport,
 ) -> Result<()> {
     let range = wb.worksheet_range("离职人员").map_err(|e| anyhow!("离职人员 sheet: {e}"))?;
@@ -203,10 +203,12 @@ fn import_retire(
             continue;
         }
         let leave = normalize_date(&cell(&range, row, 2)).unwrap_or(0); // C 离职日期
-        let uid = ensure_user(conn, ids, &name, uid_map)?;
         if leave == 0 {
             continue;
         }
+        let Some(uid) = lookup_user(&name, uid_map, report) else {
+            continue;
+        };
         let in_staff: i64 = conn
             .query_row("SELECT COUNT(*) FROM hr_staff WHERE user_id=?1", params![uid], |r| r.get(0))
             .unwrap_or(0);
@@ -318,7 +320,7 @@ fn import_contract(
     wb: &mut Xlsx<Cursor<Vec<u8>>>,
     conn: &Connection,
     ids: &mut SystemTimeId,
-    uid_map: &mut HashMap<String, i64>,
+    uid_map: &HashMap<String, i64>,
     formal: bool,
     report: &mut HrImportReport,
 ) -> Result<()> {
@@ -345,17 +347,16 @@ fn import_contract(
         let uid = if formal {
             match uid_map.get(&name) { Some(&u) => u, None => continue }
         } else {
-            // 协议人员可能不在花名册，按身份证匹配或补建
-            let id_card = cell(&range, row, 3);
-            let by_card: Option<i64> = if !id_card.is_empty() {
-                let v = idcard_i64(&id_card);
-                if v != 0 {
-                    conn.query_row("SELECT id FROM users WHERE name=?1", params![name], |r| r.get(0)).ok()
-                } else { None }
-            } else { None };
-            match by_card {
+            // 协议人员按姓名查花名册已建账号；查不到跳过，不补建（账号唯一来源）。
+            let known = conn
+                .query_row("SELECT id FROM users WHERE name=?1", params![name], |r| r.get::<_, i64>(0))
+                .ok();
+            match known {
                 Some(u) => u,
-                None => ensure_user(conn, ids, &name, uid_map)?,
+                None => {
+                    report.unknown_user += 1;
+                    continue;
+                }
             }
         };
         let project = cell(&range, row, 16);

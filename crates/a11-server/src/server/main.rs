@@ -25,7 +25,7 @@
 //! 8. [`api_admin`]—— 身份证查阅 / 单人录入
 //! 9. [`http`]     —— Axum 路由与中间件（CORS / 安全头 / 会话 Cookie）
 //! 10. [`util`]    —— 通用工具（re-export 自 a11-core::util）
-//! 11. [`manage`]  —— 回环管理口（状态 / 配置 / 优雅关停，仅 127.0.0.1）
+//! 11. [`manage`]  —— 管理口（状态 / 配置 / 优雅关停，局域网可访问，须 PANGU 登录）
 //!
 //! # 领域模型约定
 //!
@@ -166,7 +166,7 @@ async fn main() {
 async fn run() -> Result<()> {
     let started = Instant::now();
     // 端口：命令行位置参数 > A11_ADDR/A11_MANAGE_PORT > server.json > 默认。
-    // 默认绑 0.0.0.0 让局域网可访问；管理口永远只绑回环，且两口不能同端口。
+    // 两口都绑 0.0.0.0 让局域网可访问；管理口仍须 PANGU 工号+密码登录，且两口不能同端口。
     let addr = config::resolve_addr(std::env::args().nth(1).as_deref());
     let manage_port = config::resolve_manage_port();
     if config::addr_port(&addr) == Some(manage_port) {
@@ -174,7 +174,9 @@ async fn run() -> Result<()> {
             "业务口与管理口不能用同一端口 {manage_port}：请改 server.json 的 addr / manage_port，或设 A11_ADDR / A11_MANAGE_PORT"
         );
     }
-    let manage_addr = format!("127.0.0.1:{manage_port}");
+    let manage_addr = format!("0.0.0.0:{manage_port}");
+    // 自动打开配置页用回环地址（0.0.0.0 不是可访问的主机地址）。
+    let manage_local = format!("127.0.0.1:{manage_port}");
 
     // 时间 id 生成器：next_id 每次读时钟并保证单调，初始值 0 即可
     let ids = SystemTimeId::new(0);
@@ -236,8 +238,8 @@ async fn run() -> Result<()> {
     );
     let app = http::build_router(state.clone());
 
-    // 管理口只绑回环；TLS 开启时与业务口共用同一套 rustls 配置（同一张自签证书，
-    // SAN 含 127.0.0.1），也走 HTTPS，避免「明文不安全」；两服务共享关停信号。
+    // 管理口对局域网开放（仍须 PANGU 登录）；TLS 开启时与业务口共用同一套 rustls
+    // 配置（同一张自签证书，SAN 含本机全部 IP），也走 HTTPS；两服务共享关停信号。
     let manage_state = ManageState::new(
         state,
         shutdown_tx,
@@ -258,10 +260,10 @@ async fn run() -> Result<()> {
         bootlog::log_line(&format!("[a11 服务端] 已启动（HTTPS），浏览器访问 https://{addr}"));
         bootlog::log_line("[提示] 自签证书首次访问会有“不安全”警告，选“高级 → 继续前往”即可");
         bootlog::log_line(&format!(
-            "[a11 管理口] 已启动（仅本机 · HTTPS）：https://{manage_addr}"
+            "[a11 管理口] 已启动（局域网可访问 · HTTPS）：https://{manage_local}（管理口监听 {manage_addr}）"
         ));
-        bootlog::log_line("[提示] 配置修改与优雅关停请访问管理口，业务口不提供这些能力");
-        open_manage_page(&manage_addr, "https");
+        bootlog::log_line("[提示] 配置修改与优雅关停请访问管理口，须 PANGU 工号+密码登录；业务口不提供这些能力");
+        open_manage_page(&manage_local, "https");
 
         let handle = axum_server::Handle::new();
         let h2 = handle.clone();
@@ -296,8 +298,10 @@ async fn run() -> Result<()> {
     } else {
         let listener = TcpListener::bind(&addr).await.context("绑定端口失败")?;
         bootlog::log_line(&format!("[a11 服务端] 已启动，浏览器访问 http://{addr}"));
-        bootlog::log_line(&format!("[a11 管理口] 已启动（仅本机）：http://{manage_addr}"));
-        open_manage_page(&manage_addr, "http");
+        bootlog::log_line(&format!(
+            "[a11 管理口] 已启动（局域网可访问）：http://{manage_local}（管理口监听 {manage_addr}）"
+        ));
+        open_manage_page(&manage_local, "http");
 
         let manage_rx = shutdown_rx.clone();
         let manage_task = tokio::spawn(async move {

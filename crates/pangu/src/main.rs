@@ -74,7 +74,7 @@ fn install_dir_of(db_path: &str) -> std::path::PathBuf {
 ///
 /// 服务端 `terminal_hello` 靠 `main.terminals` 的 MachineGuid 认定设备是否已入库，
 /// 而 `project_sources` 只投影人/部门、不投影终端——所以中心库必须在这里直接补录，
-/// 否则服务端终端表永远只有兜底 Terminal:0、设备登录被拦为「尚未登记」。
+/// 否则服务端终端表为空、设备登录被拦为「尚未登记」（Terminal:0 只是协议哨兵、不落库）。
 /// `center` 为 Some 写中心库（full 25 列）；slim 中心库仅 11 列装不下补录字段，传 None。
 fn seed_local_terminals(
     db_path: &str,
@@ -512,13 +512,19 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         let hr_conn = a11::rusqlite::Connection::open(&hr_path)
             .context("打开人事源库失败")?;
         a11::hr_views::register_hr_functions(&hr_conn)?;
+        // 打开已有库复用时，先清掉旧版补建的幽灵 user（password 空），避免残留。
+        match a11::roster::purge_ghost_users(&hr_conn) {
+            Ok(n) if n > 0 => println!("[pangu] 已清理幽灵账号 {n} 个（非花名册主表人员）"),
+            Ok(_) => {}
+            Err(e) => eprintln!("[pangu] 清理幽灵账号失败：{e:#}"),
+        }
         let (created, _skipped) = write_users(&hr_conn, &mut ids, &users)?;
         println!("[pangu] 花名册写入人事库 {created} 人，落选 {} 行", skipped.len());
         match a11::hr_xlsx::import_hr(&hr_conn, &mut ids, &bytes) {
             Ok(rep) => println!(
-                "[pangu] 人事表导入：hr_staff {} / 变动 {} / 履历 {} / 合同 {} / 证书 {} / 离职归档 {} / 籍贯待确认 {}",
+                "[pangu] 人事表导入：hr_staff {} / 变动 {} / 履历 {} / 合同 {} / 证书 {} / 离职归档 {} / 籍贯待确认 {} / 跳过无账号 {}",
                 rep.staff, rep.change, rep.position, rep.contract, rep.certificate,
-                rep.retire_archived, rep.native_unresolved
+                rep.retire_archived, rep.native_unresolved, rep.unknown_user
             ),
             Err(e) => eprintln!("[pangu] 人事表导入失败（不影响账号建库）：{e:#}"),
         }
@@ -1004,6 +1010,13 @@ impl PanguApp {
                 let hr_conn = a11::rusqlite::Connection::open(&hr_path)
                     .context("打开人事源库失败")?;
                 a11::hr_views::register_hr_functions(&hr_conn)?;
+                match a11::roster::purge_ghost_users(&hr_conn) {
+                    Ok(n) if n > 0 => send(Progress::Log(format!(
+                        "[清理] 幽灵账号 {n} 个（非花名册主表人员）"
+                    ))),
+                    Ok(_) => {}
+                    Err(e) => send(Progress::Log(format!("[清理] 幽灵账号失败：{e:#}"))),
+                }
                 let (created, skipped) = write_users(&hr_conn, &mut ids, &users)?;
                 send(Progress::Log(format!(
                     "[写入] 人事库成功 {created} 人，落选 {} 行（原因见预览表）",
@@ -1015,9 +1028,9 @@ impl PanguApp {
                         .and_then(|bytes| a11::hr_xlsx::import_hr(&hr_conn, &mut ids, &bytes))
                     {
                         Ok(rep) => send(Progress::Log(format!(
-                            "[人事] hr_staff {} / 变动 {} / 履历 {} / 合同 {} / 证书 {} / 离职归档 {} / 籍贯待确认 {}",
+                            "[人事] hr_staff {} / 变动 {} / 履历 {} / 合同 {} / 证书 {} / 离职归档 {} / 籍贯待确认 {} / 跳过无账号 {}",
                             rep.staff, rep.change, rep.position, rep.contract, rep.certificate,
-                            rep.retire_archived, rep.native_unresolved
+                            rep.retire_archived, rep.native_unresolved, rep.unknown_user
                         ))),
                         Err(e) => send(Progress::Log(format!("[人事] 导入失败（不影响账号建库）：{e:#}"))),
                     }

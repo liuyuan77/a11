@@ -102,7 +102,7 @@
     <div class="logo">A11</div>
     <div>
       <h1>服务端管理口</h1>
-      <div class="sub">仅本机可访问（127.0.0.1）· 配置与关停</div>
+      <div class="sub">局域网可访问 · 须 PANGU 工号+密码登录 · 配置与关停</div>
     </div>
   </div>
 
@@ -149,7 +149,7 @@
       <div class="msg" id="cfg-msg"></div>
       <div class="two-col">
         <div class="field"><label>业务口监听地址（host:port，改后需重启）</label><input id="c-addr" type="text" placeholder="0.0.0.0:42024"></div>
-        <div class="field"><label>管理口端口（只绑 127.0.0.1，改后需重启）</label><input id="c-mport" type="number" min="1" max="65535"></div>
+        <div class="field"><label>管理口端口（局域网可访问，改后需重启）</label><input id="c-mport" type="number" min="1" max="65535"></div>
         <div class="field"><label>会话空闲过期（小时）</label><input id="c-session" type="number" min="1"></div>
         <div class="field"><label>普通工号失败阈值</label><input id="c-login" type="number" min="1"></div>
         <div class="field"><label>PANGU 失败阈值</label><input id="c-pangu" type="number" min="1"></div>
@@ -395,7 +395,6 @@ async function loadIdentityOverview() {
       ['会话库路径', id.message_db + (id.message_exists ? '  ✓' : '  ✗')],
       ['审计日志', id.audit_log + '（' + id.audit_bytes + ' 字节）'],
       ['PANGU 创世账号', id.pangu_seed ? '已注入 ✓' : '缺失 ✗'],
-      ['兜底终端 Terminal:0', id.fallback_terminal ? '已注入 ✓' : '缺失 ✗'],
       ['中心库表', (v.main_tables || []).join('、')],
       ['会话库表', (v.message_tables || []).join('、')],
       ['认定锚点表', (v.resource_tables || []).join('、')],

@@ -1,7 +1,7 @@
 //! 数据库层：身份库/消息库/资源库结构、建库（仅盘古）、开库校验（服务端）、工号登录查找。
 //!
 //! - 所有主键都是领域 `Id`（kind + time 位编码），数据库以 INTEGER 存储。
-//! - **建库能力只在盘古工具**（[`create_db_at`]：建表 + 注入 PANGU + 兜底终端）；
+//! - **建库能力只在盘古工具**（[`create_db_at`]：建表 + 注入 PANGU；终端表只存真实设备）；
 //!   服务端只调 [`open_db`]（打开既有库并校验结构，不新建、不迁移、不注入），
 //!   避免任何"服务端自动生成身份"的逻辑形成后门（2026-11-29 定调）。
 //! - 盘古建库单连接 ATTACH：`main` = 资源调度中心（人/部门/设备锚点 + app_log + 资源模型），
@@ -442,7 +442,9 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
 
 /// 盘古工具专用：在指定路径创建身份库 + 同目录资源库。
 /// - 已存在库：打开复用（不删数据），仅补建缺失的表/索引；
-/// - 注入 PANGU 创世账号与兜底终端 Terminal:0（仅此路径有写身份数据能力）。
+/// - 只注入 PANGU 创世账号（仅此路径有写身份数据能力）。`Terminal:0` 是协议
+///   内置哨兵，不落库：缺 MachineGuid 时由服务端直接返回常量、拒绝离线，
+///   IT 资源表只存真实设备。
 /// `ids` 保留在签名里供调用方在返回的连接上继续分配领域 id（批量导入）。
 pub fn create_db_at(db_path: &str, _ids: &mut SystemTimeId) -> Result<Connection> {
     // a11_it.db 是盘古本地 IT 源库（抓本机设备写这里），不移交服务器；
@@ -631,12 +633,10 @@ fn init_db_at(
     // 判权据此查 owner_id、移交据此改 own——resource_id 与 resources.id 从此同一维度。
     seed_anchor_resources(&conn)?;
 
-    // 兜底设备 Terminal:0 直接注入 11 列身份副本（服务器拥有）；it_terminals 已废除，
-    // 不再经 IT 资产副本回投影。资产信息只在 chain.deltas。
+    // Terminal:0 是协议内置哨兵（缺 MachineGuid 时直接返回、拒绝离线），不落库。
+    // 旧库若残留该行，随盘古开天/补建清除；it_terminals 已废除，资产信息只在 chain.deltas。
     conn.execute(
-        "INSERT OR IGNORE INTO main.terminals \
-         (id,machine_guid,system_uuid,cpu,department,owner,owner_suffix,state,edit_mask,last_hello,audit) \
-         VALUES (?1,x'','',0,0,0,'',0,0,0,'[]')",
+        "DELETE FROM main.terminals WHERE id=?1",
         params![crate::terminal::TERMINAL_FALLBACK_ID],
     )?;
     project_sources(&conn)?;
@@ -1435,6 +1435,43 @@ mod tests {
     }
 
     #[test]
+    fn pangu_reopens_db_and_removes_legacy_fallback_terminal() {
+        let dir = std::env::temp_dir().join(format!(
+            "a11_fallback_cleanup_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path_s = dir.join(DB_PATH).to_string_lossy().to_string();
+        let mut ids = SystemTimeId::new(1);
+        {
+            let conn = create_db_at(&path_s, &mut ids).unwrap();
+            conn.execute(
+                "INSERT INTO main.terminals \
+                 (id,machine_guid,system_uuid,cpu,department,owner,owner_suffix,state,edit_mask,last_hello,audit) \
+                 VALUES (?1,x'','',0,0,0,'',0,0,0,'[]')",
+                params![crate::terminal::TERMINAL_FALLBACK_ID],
+            )
+            .unwrap();
+        }
+        {
+            let conn = create_db_at(&path_s, &mut ids).unwrap();
+            let n: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM terminals WHERE id=?1",
+                    params![crate::terminal::TERMINAL_FALLBACK_ID],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 0, "旧库残留兜底行应由盘古重开清除");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn pangu_creates_three_dbs_and_server_only_opens() {
         let dir = std::env::temp_dir().join(format!(
             "a11_pangu_test_{}_{}",
@@ -1448,7 +1485,7 @@ mod tests {
         let id_path = dir.join("a11_center.db");
         let path_s = id_path.to_string_lossy().to_string();
 
-        // 只有盘古能建库：身份库 5 表（无会话表）+ 会话库 4 表，PANGU 与兜底终端已注入。
+        // 只有盘古能建库：身份库 5 表（无会话表）+ 会话库 4 表，PANGU 已注入、终端表无兜底行。
         let mut ids = SystemTimeId::new(1);
         {
             let conn = create_db_at(&path_s, &mut ids).unwrap();
@@ -1463,7 +1500,7 @@ mod tests {
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(fallback, 1, "兜底终端应由盘古注入");
+            assert_eq!(fallback, 0, "兜底终端只作协议常量，不应落库");
             for table in ["groups", "relations"] {
                 assert_eq!(count_table(&conn, "main", table).unwrap(), 0);
                 assert_eq!(count_table(&conn, "msg", table).unwrap(), 1);

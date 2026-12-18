@@ -532,7 +532,7 @@ pub fn seed_local_terminal_with(
     }
 
     // ---- 路径二：MachineGuid 不中但锚点吻合 = 同机重装，沿用记录 ----
-    // 仅遍历真实终端（排除兜底 id）；mac/disk 从独立表读。
+    // 终端表只存真实设备；仍排除协议哨兵 Terminal:0（兼容旧库残留），mac/disk 从独立表读。
     let mut stmt = conn.prepare(
         "SELECT id, machine_guid, system_uuid, cpu, state, audit \
          FROM terminals WHERE id<>?1",
