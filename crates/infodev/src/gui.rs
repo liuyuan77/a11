@@ -382,8 +382,32 @@ fn run_gui_with(initial: GuiApp) -> eframe::Result {
     )
 }
 
+/// 打开 GUI（阻塞至窗口关闭）。--standalone 与 --managed 共用的入口。
+fn open_window(input: Option<String>, model_dir: Option<String>) -> Result<(), String> {
+    let auto_in = input.map(PathBuf::from);
+    let auto_model = model_dir.map(PathBuf::from);
+    let initial = match auto_in {
+        Some(p) => GuiApp::with_auto(p, auto_model.unwrap_or_else(|| PathBuf::from(DEFAULT_MODEL))),
+        None => GuiApp::default(),
+    };
+    run_gui_with(initial).map_err(|e| format!("GUI 启动失败：{e}"))
+}
+
 fn main() -> eframe::Result {
-    // 演示模式：infodev-gui --in <台账.xlsx> [--model <目录>] 自动加载并对齐
+    // 受管模式：infodev-gui --managed —— 被女娲拉起，走 stdio 协议循环。
+    // 注意：协议循环返回 io::Result，与 GUI 的 eframe::Result 不同，此处就地处理退出。
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.iter().any(|a| a == "--managed") {
+        match infodev::serve_managed(open_window) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                eprintln!("[infodev managed] 协议循环异常：{e}");
+                return Ok(());
+            }
+        }
+    }
+
+    // 独立模式：infodev-gui [--in <台账.xlsx>] [--model <目录>] 双击即用
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut auto_in: Option<PathBuf> = None;
     let mut auto_model: Option<PathBuf> = None;

@@ -26,6 +26,7 @@ name = "infodev-gui"
 path = "src/gui.rs"
 
 [dependencies]
+a11-plugin.workspace = true
 a11-semantic.workspace = true
 anyhow.workspace = true
 calamine.workspace = true

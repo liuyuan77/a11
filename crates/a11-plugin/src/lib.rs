@@ -19,6 +19,12 @@
 //! 现在两个外挂（信息设备工具等）仍可独立双击运行；待 IPC 阶段再统一为
 //! `--managed` / `--standalone` 双模式。
 
+pub mod external;
+pub mod ipc;
+
+pub use external::{ExternalPlugin, INFODEV_CAPABILITIES, RES_IT_TYPE_ID};
+pub use ipc::{HostMsg, PluginMsg};
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;

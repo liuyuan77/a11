@@ -205,10 +205,17 @@ pub struct AppRuntime {
 
 impl AppRuntime {
     pub fn new() -> Self {
+        let host = crate::plugin::PluginHost::new();
+        // 开天登记 res_it(id=2) 的进程外插件：infodev 信息设备台账工具。
+        // exe 默认取同目录 infodev.exe，可用 A11_INFODEV_EXE 覆盖（测试/自定义部署）。
+        let exe = std::env::var("A11_INFODEV_EXE").unwrap_or_else(|_| "infodev.exe".into());
+        if let Err(e) = host.register(std::sync::Arc::new(a11_plugin::ExternalPlugin::infodev(exe))) {
+            eprintln!("[nvwa] 注册 infodev 插件失败：{e}");
+        }
         Self {
             bridge: Mutex::new(None),
             verdict: Mutex::new(None),
-            plugin_host: crate::plugin::PluginHost::new(),
+            plugin_host: host,
         }
     }
 
