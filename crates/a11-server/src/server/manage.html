@@ -196,7 +196,7 @@
       <div class="card">
         <h2><span class="dot"></span>结构核对（实行情况）</h2>
         <div id="id-schema"></div>
-        <div class="note">打勾表示表存在、必需列齐全且无废弃列；这与服务端开库校验用的是同一套清单。会话库 a11_message.db 放 groups/relations/messages/msg_cursors；运行日志真源在信息中心 a11_info.db 的 app_log（启动诊断 + 业务审计），资源调度中心 main.app_log 为运行副本；中心不放会话数据。</div>
+        <div class="note">打勾表示表存在、必需列齐全且无废弃列；这与服务端开库校验用的是同一套清单。会话库 a11_message.db 已废除（2026-12-18）：groups/relations 作为 principal 迁入中心库 main，正文改由流程库在途流转、闭环即清，服务器不留聊天正文；运行日志真源在信息中心 a11_info.db 的 app_log（启动诊断 + 业务审计），资源调度中心 main.app_log 为运行副本。</div>
       </div>
 
       <div class="card">
@@ -392,11 +392,11 @@ async function loadIdentityOverview() {
     const v = d.data, id = v.identity;
     const pairs = [
       ['资源调度中心路径', id.db + (id.db_exists ? '  ✓' : '  ✗')],
-      ['会话库路径', id.message_db + (id.message_exists ? '  ✓' : '  ✗')],
+      ['会话库（已废除）', id.message_db],
       ['审计日志', id.audit_log + '（' + id.audit_bytes + ' 字节）'],
       ['PANGU 创世账号', id.pangu_seed ? '已注入 ✓' : '缺失 ✗'],
       ['中心库表', (v.main_tables || []).join('、')],
-      ['会话库表', (v.message_tables || []).join('、')],
+      ['principal 表（中心库）', (v.principal_tables || []).join('、')],
       ['认定锚点表', (v.resource_tables || []).join('、')],
       ['信息中心路径', id.info_db + (id.info_exists ? '  ✓' : '  ✗')],
       ['信息中心表', (v.info_tables || []).join('、')],

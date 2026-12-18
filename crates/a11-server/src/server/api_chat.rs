@@ -42,34 +42,26 @@ const TIME_MASK_48: i64 = (1i64 << 48) - 1;
 const MSG_OK: i64 = 0;
 const MSG_RECALLED: i64 = 2;
 
-/// 校验聊天侧表结构就绪（**只校验、不建表**）。
+/// 校验聊天所依赖的 principal 表结构就绪（**只校验、不建表**）。
 ///
-/// `messages.state` 与 `msg_cursors` 都已写进 `a11::db` 的 `MESSAGE_SCHEMA`，
-/// 由盘古建库：服务端不再 ALTER、不再 `CREATE IF NOT EXISTS`，缺结构直接报错
-/// 要求重建库（2026-12-06 统一建表权）。进程内缓存标记避免每次请求都查 PRAGMA。
+/// 会话库 a11_message.db 已于 2026-12-18 废除：正文随流程单在途流转、闭环即清，
+/// 群成员 principal（groups/relations）迁入中心库 main，由盘古建库。服务端不再
+/// ALTER、不再 CREATE，缺结构直接报错要求重建库。进程内缓存标记避免重复查 PRAGMA。
 pub(crate) fn ensure_chat_tables(state: &AppState) -> Result<()> {
     let mut ready = state.chat_ready.lock().unwrap();
     if *ready {
         return Ok(());
     }
     let db = state.db.lock().unwrap();
-    for table in ["messages", "msg_cursors"] {
+    for table in ["groups", "relations"] {
         let n: i64 = db.query_row(
-            "SELECT COUNT(*) FROM msg.sqlite_master WHERE type='table' AND name=?1",
+            "SELECT COUNT(*) FROM main.sqlite_master WHERE type='table' AND name=?1",
             params![table],
             |r| r.get(0),
         )?;
         if n == 0 {
-            return Err(anyhow!("会话库缺少表 msg.{table}；请用盘古工具重建库"));
+            return Err(anyhow!("中心库缺少 principal 表 main.{table}；请用盘古工具重建库"));
         }
-    }
-    let cols: Vec<String> = {
-        let mut stmt = db.prepare("PRAGMA msg.table_info(messages)")?;
-        stmt.query_map([], |r| r.get::<_, String>(1))?
-            .collect::<std::result::Result<Vec<_>, _>>()?
-    };
-    if !cols.iter().any(|c| c == "state") {
-        return Err(anyhow!("会话库 messages 缺少 state 列；请用盘古工具重建库"));
     }
     *ready = true;
     Ok(())

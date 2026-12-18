@@ -32,6 +32,17 @@ pub const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              dept_id INTEGER NOT NULL,
              PRIMARY KEY (user_id, dept_id)
          );
+         -- 组与成员（principal 存储）：2026-12-18 定调从聊天库重定位到中心库。
+         -- 组是 IdKind::Group(0x0012)，成员可为 user/部门/其它组；不是聊天专属。
+         CREATE TABLE IF NOT EXISTS groups (
+             id INTEGER PRIMARY KEY,                  -- 组 id（kind=Group）
+             name TEXT NOT NULL DEFAULT ''
+         );
+         CREATE TABLE IF NOT EXISTS relations (
+             id INTEGER NOT NULL,                     -- 成员 id（user/group）
+             parent INTEGER NOT NULL,                 -- 所属组 id
+             PRIMARY KEY (id, parent)
+         );
          CREATE TABLE IF NOT EXISTS terminals (
              -- 认定锚点（id 为第一锚点，其余验证 id 匹配性；机器产生、无人工干预）
              id INTEGER PRIMARY KEY,                  -- 领域 Id（kind=Terminal + 建档时间低 48 位）
@@ -239,42 +250,6 @@ pub const HR_SCHEMA: &str = "
          CREATE INDEX IF NOT EXISTS idx_hr_change_uid ON hr_change(user_id);
          CREATE INDEX IF NOT EXISTS idx_hr_certificate_uid ON hr_certificate(user_id);";
 
-/// 会话库表结构：groups/relations（会话与成员）+ messages（消息本体）+ msg_cursors（已读游标）。
-///
-/// **投递只有一个真相：`msg_cursors.last_id`**（2026-12-06 统一，删 `offline_queue`）。
-/// 旧表把「推过一次」当送达（推完即删、无 ack），与游标的「拉到过」是两个定义，
-/// 导致撤回判干净、下次登录却又推一遍。现在只在发送时向在线会话做实时推送，
-/// 离线者登录时按游标差集补发——队列语义自动由游标表达。
-///
-/// 建在 ATTACH 的 `msg` 库；索引名带 `msg.` 限定，表名用未限定名由 SQLite 路由。
-pub const MESSAGE_SCHEMA: &str = "
-         CREATE TABLE IF NOT EXISTS msg.groups (
-             id INTEGER PRIMARY KEY,
-             name TEXT NOT NULL DEFAULT ''
-         );
-         CREATE TABLE IF NOT EXISTS msg.relations (
-             id INTEGER NOT NULL,
-             parent INTEGER NOT NULL,
-             PRIMARY KEY (id, parent)
-         );
-         CREATE TABLE IF NOT EXISTS msg.messages (
-             id INTEGER PRIMARY KEY,
-             conv_id INTEGER NOT NULL,
-             sender_id INTEGER NOT NULL,
-             sender_name TEXT NOT NULL,
-             content TEXT NOT NULL,
-             created_at TEXT NOT NULL,
-             state INTEGER NOT NULL DEFAULT 0   -- 0 正常 / 1 已编辑 / 2 已撤回（增量不可变，只记作废事实）
-         );
-         CREATE TABLE IF NOT EXISTS msg.msg_cursors (
-             user_id INTEGER NOT NULL,
-             conv_id INTEGER NOT NULL,
-             last_id INTEGER NOT NULL,
-             updated_at INTEGER NOT NULL,
-             PRIMARY KEY (user_id, conv_id)
-         );
-         CREATE INDEX IF NOT EXISTS msg.idx_msg_conv ON messages(conv_id, created_at);";
-
 /// 架构定调（2026-12-14）：原独立资源管理源已并入资源调度中心（a11_center.db），
 /// 资源模型表（流程/授权/资源）建在中心 main；运行日志 app_log 的运行副本亦在 main，
 /// 真源迁往信息中心 a11_info.db（下一批切 SQL 前缀）。建表权始终在盘古。
@@ -462,6 +437,17 @@ pub const IDENTITY_SCHEMA_SLIM: &str = "PRAGMA journal_mode=WAL;
              user_id INTEGER NOT NULL,
              dept_id INTEGER NOT NULL,
              PRIMARY KEY (user_id, dept_id)
+         );
+         -- 组与成员（principal 存储）：2026-12-18 定调从聊天库重定位到中心库。
+         -- 组是 IdKind::Group(0x0012)，成员可为 user/部门/其它组；不是聊天专属。
+         CREATE TABLE IF NOT EXISTS groups (
+             id INTEGER PRIMARY KEY,                  -- 组 id（kind=Group）
+             name TEXT NOT NULL DEFAULT ''
+         );
+         CREATE TABLE IF NOT EXISTS relations (
+             id INTEGER NOT NULL,                     -- 成员 id（user/group）
+             parent INTEGER NOT NULL,                 -- 所属组 id
+             PRIMARY KEY (id, parent)
          );
          CREATE TABLE IF NOT EXISTS terminals (
              -- 认定锚点（id 为第一锚点，其余验证 id 匹配性；机器产生、无人工干预）

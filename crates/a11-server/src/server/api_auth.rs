@@ -13,7 +13,7 @@ use a11::model::{Message, ServerMsg, UserInfo};
 use crate::db::find_login;
 use crate::query::{conversations_snapshot, departments_snapshot, users_snapshot};
 use crate::state::{broadcast_users, AppState, Session};
-use crate::util::{hash_password, row_to_message, to_raw, to_wire, verify_password};
+use crate::util::{hash_password, to_raw, to_wire, verify_password};
 
 /// 登录：校验密码 → 绑定会话 → 下发 Ready（含用户/会话快照）+ 离线消息。
 ///
@@ -144,28 +144,11 @@ pub(crate) fn login(
         read_resources,
     });
 
-    // 未读补发：按**游标差集**取（不再有离线队列）。
-    // 判据只有一条：该会话里 id 大于我的已读游标、且不是我发的消息。
-    // 不删任何东西——补发只是把「你还没拉到」的东西先给你一份，
-    // 你渲染后推进游标，下次登录自然不会再拿到（送达真相 = msg_cursors）。
+    // 离线补发：会话库 a11_message.db 已废除（2026-12-18），正文不再存服务器。
+    // 已读/回程语义改由流程库在途流转、回程签收、闭环即清（批次3重写）。
+    // 中间态不补发历史正文，仅上报 0 条，保证登录链路可用。
     crate::api_chat::ensure_chat_tables(state)?;
-    let pending: Vec<Message> = {
-        let db = state.db.lock().unwrap();
-        let mut stmt = db.prepare(
-            "SELECT m.id, m.conv_id, m.sender_id, m.sender_name, m.content, m.created_at,
-                    COALESCE(m.state,0)
-             FROM msg.messages m
-             JOIN msg.relations r ON r.parent = m.conv_id AND r.id = ?1
-             LEFT JOIN msg.msg_cursors c ON c.user_id = ?1 AND c.conv_id = m.conv_id
-             WHERE m.sender_id <> ?1 AND m.id > COALESCE(c.last_id,0)
-             ORDER BY m.id LIMIT 200",
-        )?;
-        let rows = stmt.query_map(params![id_raw], row_to_message)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()?
-    };
-    for m in &pending {
-        out.push(ServerMsg::Message { message: m.clone() });
-    }
+    let pending: Vec<Message> = Vec::new();
     out.push(ServerMsg::OfflineDelivered {
         count: pending.len(),
     });

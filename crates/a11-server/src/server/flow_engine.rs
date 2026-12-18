@@ -240,10 +240,10 @@ pub(crate) fn ensure_conv_resource(state: &AppState, group_id: i64, name: &str) 
 fn sync_conv_readers(state: &AppState, resource_id: i64, group_id: i64) -> Result<()> {
     // 投递名单表在 res 库，服务端幂等追加（资源侧表建表权例外）。
     crate::api_resource::ensure_tables(state)?;
-    // 群成员真源在 msg.relations（parent=群 id）。
+    // 群成员真源在 main.relations（parent=群 id；2026-12-18 从会话库迁入中心库）。
     let members: Vec<i64> = {
         let db = state.db.lock().unwrap();
-        let mut stmt = db.prepare("SELECT id FROM msg.relations WHERE parent=?1")?;
+        let mut stmt = db.prepare("SELECT id FROM main.relations WHERE parent=?1")?;
         stmt.query_map(params![group_id], |r| r.get::<_, i64>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?
     };
@@ -679,13 +679,13 @@ mod tests {
         {
             let db = st.db.lock().unwrap();
             db.execute(
-                "INSERT INTO msg.groups (id,name) VALUES (?1,'测试群')",
+                "INSERT INTO main.groups (id,name) VALUES (?1,'测试群')",
                 params![group],
             )
             .unwrap();
             for m in members {
                 db.execute(
-                    "INSERT INTO msg.relations (id,parent) VALUES (?1,?2)",
+                    "INSERT INTO main.relations (id,parent) VALUES (?1,?2)",
                     params![m, group],
                 )
                 .unwrap();

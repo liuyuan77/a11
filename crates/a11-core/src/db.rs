@@ -4,9 +4,11 @@
 //! - **建库能力只在盘古工具**（[`create_db_at`]：建表 + 注入 PANGU；终端表只存真实设备）；
 //!   服务端只调 [`open_db`]（打开既有库并校验结构，不新建、不迁移、不注入），
 //!   避免任何"服务端自动生成身份"的逻辑形成后门（2026-11-29 定调）。
-//! - 盘古建库单连接 ATTACH：`main` = 资源调度中心（人/部门/设备锚点 + app_log + 资源模型），
-//!   `msg` = 会话库，`hr` = 人事源库，`info` = 信息中心，`chain` = 增量链，`flow` = 独立流程库，
+//! - 盘古建库单连接 ATTACH：`main` = 资源调度中心（人/部门/设备/组 principal 锚点 + app_log + 资源模型），
+//!   `hr` = 人事源库，`info` = 信息中心，`chain` = 增量链，`flow` = 独立流程库，
 //!   `res` = IT 源库 a11_it.db（完整 terminals + macs/disks，盘古抓本机设备写这里）。
+//!   会话库 `msg`（a11_message.db）已于 2026-12-18 废除：groups/relations 迁入 main，
+//!   messages/msg_cursors 删除，正文改由流程库在途流转。
 //!   `res` 只在盘古建库时挂；服务端 `open_db_at` 不挂它（IT 源库不移交服务器，服务端 IT 资源走 chain）。
 //!   服务端日志接续盘古的第一条审计，共用 main.app_log；app_log SQL 一律显式 `main.` 限定。
 //! - 所有建表 SQL 的唯一真源在 [`crate::schema`]；本模块只负责建库/开库/校验/查询逻辑。
@@ -332,6 +334,8 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
     let main_tables: &[&str] = &[
         "users", "terminals", "departments", "department_members", APP_LOG_TABLE,
         "terminal_macs", "terminal_disks",
+        // 组与成员（principal 存储）：2026-12-18 从会话库迁入中心库。
+        "groups", "relations",
         // 资源模型（owner / 流程）与 server_info：结构由盘古建，服务端只校验。
         "server_info", "resource_types", "resources", "flows", "flow_steps",
         "terminal_requests", "device_users",
@@ -352,12 +356,6 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
     for table in ["terminal_macs", "terminal_disks"] {
         if count_table(conn, "main", table)? == 0 {
             bail!("调度中心缺少认定锚点表 main.{table}；请先用盘古工具建库");
-        }
-    }
-    // 旧库把会话表留在身份库：明确拒绝，要求先迁移到 a11_message.db。
-    for table in ["groups", "relations"] {
-        if count_table(conn, "main", table)? > 0 {
-            bail!("身份库残留会话表 {table}，请先迁移到 {MESSAGE_DB_FILE}");
         }
     }
     let cols: Vec<String> = conn
@@ -490,23 +488,15 @@ fn init_db_at(
     conn.execute_batch(RESOURCE_MODEL_SCHEMA)
         .context("创建资源模型表失败")?;
 
-    // 身份库不得残留会话/资源表：有则拒绝，避免静默丢数据（开发初期无历史库需迁移）。
-    for table in ["groups", "relations", "messages", "msg_cursors"] {
+    // 身份库不得残留已废除的消息表（正文/游标）：有则拒绝，避免静默丢数据。
+    // groups/relations 已于 2026-12-18 合法迁入 main，不再拒绝。
+    for table in ["messages", "msg_cursors"] {
         if count_table(&conn, "main", table)? > 0 {
-            bail!("身份库内发现会话表 {table}，请先迁移到 {MESSAGE_DB_FILE} 再重建库");
+            bail!("身份库内发现已废除的消息表 main.{table}，请用盘古重建库");
         }
     }
 
-    let msg_path = message_db_path(db_path);
-    conn.execute(
-        "ATTACH DATABASE ?1 AS msg",
-        params![msg_path.to_string_lossy().as_ref()],
-    )
-    .context("ATTACH 会话库失败")?;
-    conn.execute_batch("PRAGMA msg.journal_mode=WAL;")
-        .context("会话库开启 WAL 失败")?;
-    conn.execute_batch(MESSAGE_SCHEMA)
-        .context("创建会话库表失败")?;
+    // 会话库 a11_message.db 已废除：不再 ATTACH、不再建表（2026-12-18 定调）。
 
     // 人事源库（hr/a11_hr.db）：先建目录再 ATTACH；花名册写这里，中心库的人/部门从它投影。
     let hr_path = hr_db_path(db_path);
@@ -733,24 +723,7 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .context("打开身份库失败（请用盘古工具建库）")?;
 
-    let msg_path = message_db_path(db_path);
-    if !msg_path.exists() {
-        bail!(
-            "会话库不存在：{}\n请迁移旧库的 groups/relations/messages 或用盘古重建",
-            msg_path.display()
-        );
-    }
-    conn.execute(
-        "ATTACH DATABASE ?1 AS msg",
-        params![msg_path.to_string_lossy().as_ref()],
-    )
-    .context("ATTACH 会话库失败")?;
-    conn.execute_batch("PRAGMA msg.journal_mode=WAL;")?;
-    for table in ["groups", "relations", "messages", "msg_cursors"] {
-        if count_table(&conn, "msg", table)? == 0 {
-            bail!("会话库缺少必需表 {table}；请迁移旧数据或用盘古重建库");
-        }
-    }
+    // 会话库 a11_message.db 已废除：open_db 不再要求/ATTACH 它（2026-12-18 定调）。
 
     // 人事源库必须已存在（由盘古建），服务端只读。
     let hr_path = hr_db_path(db_path);
@@ -1137,17 +1110,18 @@ mod tests {
         let mut ids = crate::model::SystemTimeId::new(0);
         let conn = create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
 
-        // 三源（人事 / IT / 信息中心）+ 链库 + 会话库物理文件均存在。
+        // 三源（人事 / IT / 信息中心）+ 链库物理文件均存在。
         // a11_it.db 是盘古本地 IT 源库（抓本机设备），要建；只是不移交服务器（服务端不挂 res）。
+        // 会话库 a11_message.db 已废除，不再建。
         for p in [
             hr_db_path(db_path.to_str().unwrap()),
             resource_db_path(db_path.to_str().unwrap()),
             info_db_path(db_path.to_str().unwrap()),
             chain_db_path(db_path.to_str().unwrap()),
-            message_db_path(db_path.to_str().unwrap()),
         ] {
             assert!(p.exists(), "库文件缺失：{}", p.display());
         }
+        assert!(!message_db_path(db_path.to_str().unwrap()).exists(), "会话库已废除，不应建");
         // IT 源库必须是完整 25 列 terminals（补录函数写全部资产列），不是 slim 11 列。
         let it_cols: Vec<String> = conn
             .prepare("PRAGMA res.table_info(terminals)")
@@ -1200,7 +1174,6 @@ mod tests {
     fn sibling_db_paths_are_next_to_identity_db() {
         let dir = std::env::temp_dir().join("a11_path_helper_test");
         let id = dir.join(DB_PATH);
-        assert_eq!(message_db_path(id.to_str().unwrap()), dir.join(MESSAGE_DB_FILE));
         // IT/HR 源库在独立资源区（安装目录同级的 <name>-resources）。
         let area = std::env::temp_dir().join("a11_path_helper_test-resources");
         assert_eq!(
@@ -1214,10 +1187,6 @@ mod tests {
         assert_eq!(info_db_path(id.to_str().unwrap()), dir.join(INFO_DB_FILE));
         assert_eq!(chain_db_path(id.to_str().unwrap()), dir.join(CHAIN_DB_FILE));
         // 相对路径（无父目录）时回落为当前目录的资源区。
-        assert_eq!(
-            message_db_path(DB_PATH),
-            std::path::PathBuf::from(MESSAGE_DB_FILE)
-        );
         assert_eq!(
             resource_db_path(DB_PATH),
             std::path::PathBuf::from("a11-resources").join("it").join(RESOURCE_DB_FILE)
@@ -1501,18 +1470,17 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(fallback, 0, "兜底终端只作协议常量，不应落库");
+            // groups/relations（principal）已从会话库迁入中心库 main（2026-12-18）。
             for table in ["groups", "relations"] {
-                assert_eq!(count_table(&conn, "main", table).unwrap(), 0);
-                assert_eq!(count_table(&conn, "msg", table).unwrap(), 1);
+                assert_eq!(count_table(&conn, "main", table).unwrap(), 1, "principal 表应在中心库");
             }
+            // messages/msg_cursors 随会话库废除：中心库与（不存在的）msg 库都不应有。
             for table in ["messages", "msg_cursors"] {
                 assert_eq!(count_table(&conn, "main", table).unwrap(), 0);
-                assert_eq!(count_table(&conn, "msg", table).unwrap(), 1);
             }
             // v3.7：app_log 真源在信息中心 info，中心 main 为运行副本。
             assert_eq!(count_table(&conn, "main", APP_LOG_TABLE).unwrap(), 1);
             assert_eq!(count_table(&conn, "info", APP_LOG_TABLE).unwrap(), 1);
-            assert_eq!(count_table(&conn, "msg", APP_LOG_TABLE).unwrap(), 0);
             // app_log 列：id 自带时间（无独立 ts 列），盘古写建库审计、服务端续写。
             let cols: Vec<String> = conn
                 .prepare("PRAGMA main.table_info(app_log)")

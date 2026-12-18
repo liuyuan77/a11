@@ -185,7 +185,7 @@ fn prepare_for_create(db_path: &str, log: &impl Fn(String)) -> anyhow::Result<Ve
         a11::db::chain_db_path(db_path),
         a11::db::flow_db_path(db_path),
         a11::db::info_db_path(db_path),
-        a11::db::message_db_path(db_path),
+        // 会话库 a11_message.db 已废除（2026-12-18）：如旧库残留，单独清理，不再纳入开天备份链。
         a11::db::hr_db_path(db_path),
         a11::db::resource_db_path(db_path),
     ];
@@ -459,7 +459,7 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
     }
     let mut ids = SystemTimeId::new(0);
     let conn = a11::db::create_db_at(db_path, &mut ids).context("建库失败")?;
-    println!("[pangu] 三源 + 资源调度中心 + 增量链 + 会话库 + 独立流程库就绪：{db_path}");
+    println!("[pangu] 三源 + 资源调度中心 + 增量链 + 独立流程库就绪：{db_path}");
     println!(
         "[pangu] 三源：人事 {} / IT {} / 信息中心 {}",
         a11::db::hr_db_path(db_path).display(),
@@ -467,9 +467,8 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         a11::db::info_db_path(db_path).display(),
     );
     println!(
-        "[pangu] 增量链 {} / 会话库 {} / 流程库 {}",
+        "[pangu] 增量链 {} / 流程库 {}",
         a11::db::chain_db_path(db_path).display(),
-        a11::db::message_db_path(db_path).display(),
         a11::db::flow_db_path(db_path).display(),
     );
     // 资源类型清单（资源类型是数据、id 即插件号）；内置 IdKind 不在此清单。

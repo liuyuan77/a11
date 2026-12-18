@@ -795,7 +795,12 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
             .collect::<std::result::Result<Vec<_>, _>>()?)
     };
     let main_tables = table_names("main")?;
-    let msg_tables = table_names("msg")?;
+    // principal 表（groups/relations）已从会话库迁入中心库 main，会话库整体废除。
+    let principal_tables: Vec<String> = ["groups", "relations"]
+        .iter()
+        .filter(|t| main_tables.contains(&t.to_string()))
+        .map(|t| t.to_string())
+        .collect();
     // IT 资产关系副本（it_terminals / it_assets / monitors）已全部废除：服务器 IT
     // 资源副本就是 chain.deltas 增量链（resource_id=IT 锚点）。中心 main 只保留两张认定锚点表（macs / disks），
     // 它们是设备重装/克隆识别的实时数据源，不是资产副本。
@@ -867,8 +872,8 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
     Ok(json!({
         "identity": {
             "db": db_path,
-            "message_db": msg_path,
-            "info_db": info_path,
+        "message_db": msg_path,  // 已废除，仅保留字段兼容前端
+        "info_db": info_path,
             "chain_db": chain_path,
             "flow_db": flow_path,
             "db_exists": std::path::Path::new(&db_path).exists(),
@@ -882,7 +887,7 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
         },
         "schema": schema_view,
         "main_tables": main_tables,
-        "message_tables": msg_tables,
+        "principal_tables": principal_tables,
         "resource_tables": it_ledger_tables,
         "info_tables": info_tables,
         "chain_tables": chain_tables,
