@@ -125,6 +125,7 @@ mod tests {
             name: "IT资源".into(),
             storage_mode: 1,
             schema_json: String::new(),
+            version: 2,
         }]);
         assert!(host.plugin_for_type(2).is_some());
         assert!(host.plugin_for_type(999).is_none());

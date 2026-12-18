@@ -52,6 +52,35 @@ pub struct ResourceTypeView {
     /// 结构 schema（JSON 串，可空）。
     #[serde(default)]
     pub schema_json: String,
+    /// 规则包版本（越大越高，缺省 = `id` 的数字部分）。女娲据此判断是否需要
+    /// 重新分发；版本变化走两阶段同步启用（见 `crate::sync`）。
+    #[serde(default)]
+    pub version: u64,
+}
+
+/// 客户端持有的插件版本（按插件号上报，服务端据此算差量分发）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginVersion {
+    /// 插件号 = `resource_types.id`。
+    pub type_id: String,
+    /// 本地已装载版本。
+    pub version: u64,
+}
+
+/// 服务端下发的插件全量修改包（按拥有者 / 读者权限过滤后可见）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginPackageView {
+    /// 插件号 = `resource_types.id`。
+    pub type_id: String,
+    /// 稳定代号（res_it / res_hr / …）。
+    pub code: String,
+    /// 展示名。
+    pub name: String,
+    /// 规则包版本（越大越高）。
+    pub version: u64,
+    /// 全量修改包载荷（schema_json，客户端据此装载规则）。
+    #[serde(default)]
+    pub payload: String,
 }
 
 /// 插件提供的一组能力（女娲据此决定菜单 / 面板 / 按钮是否可见）。
@@ -174,6 +203,7 @@ mod tests {
             name: "IT资源".into(),
             storage_mode: 1,
             schema_json: String::new(),
+            version: 1001,
         };
         let json = serde_json::to_string(&v).unwrap();
         let back: ResourceTypeView = serde_json::from_str(&json).unwrap();

@@ -14,7 +14,7 @@
 //! 注意"是否全量包"另由 `Delta.id == 0` 判定，与 storage_mode 无关。
 
 use anyhow::Result;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 /// 标准资源类型：开天播种的固定清单。
 ///
@@ -61,6 +61,34 @@ pub fn seed_resource_types(conn: &Connection) -> Result<usize> {
         n += changed;
     }
     Ok(n)
+}
+
+/// 插件版本号 KV 前缀：`server_info` 里 key = `plugin_version:<id>`，value = 版本号。
+/// 缺省（key 不存在）时版本号 = 资源类型 id 本身，满足"越大版本越高"且零迁移。
+pub const PLUGIN_VERSION_PREFIX: &str = "plugin_version:";
+
+/// 读某插件的规则包版本：`server_info(plugin_version:<id>)`，无则 None（调用方回落 = id）。
+pub fn plugin_version(conn: &Connection, id: i64) -> Result<Option<u64>> {
+    let key = format!("{PLUGIN_VERSION_PREFIX}{id}");
+    let v: Option<String> = conn
+        .query_row(
+            "SELECT v FROM main.server_info WHERE k=?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(v.and_then(|s| s.parse::<u64>().ok()))
+}
+
+/// 设置某插件的规则包版本（供管理口 / 盘古播种；版本更新走两阶段同步启用）。
+pub fn set_plugin_version(conn: &Connection, id: i64, version: u64) -> Result<()> {
+    let key = format!("{PLUGIN_VERSION_PREFIX}{id}");
+    conn.execute(
+        "INSERT INTO main.server_info (k,v) VALUES (?1,?2) \
+         ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+        params![key, version.to_string()],
+    )?;
+    Ok(())
 }
 
 /// 列出全部资源类型（按 id 升序），供服务端下发清单、女娲按类型装载插件。
@@ -127,6 +155,14 @@ mod tests {
         assert_eq!(changed, 0);
         let second = list_resource_types(&conn).unwrap();
         assert_eq!(second, first);
+
+        // 插件版本：缺省为 None（调用方回落 = id），设置后可读、可覆盖。
+        assert_eq!(plugin_version(&conn, 2).unwrap(), None);
+        set_plugin_version(&conn, 2, 9).unwrap();
+        assert_eq!(plugin_version(&conn, 2).unwrap(), Some(9));
+        set_plugin_version(&conn, 2, 12).unwrap(); // 覆盖（越大越高）
+        assert_eq!(plugin_version(&conn, 2).unwrap(), Some(12));
+        assert_eq!(plugin_version(&conn, 999).unwrap(), None);
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }

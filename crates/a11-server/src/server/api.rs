@@ -163,6 +163,10 @@ pub(crate) fn handle_msg(
 
         // 资源类型清单（女娲按 resource_types.id 装载插件；只读，无需写闸门）
         ClientMsg::ListResourceTypes {} => api_resource::list_resource_types(state),
+        // 插件全量修改包分发（按权限过滤 + 版本差量；供两阶段同步启用）
+        ClientMsg::PullPluginPackages { local } => {
+            api_resource::pull_plugin_packages(state, session, &local)
+        }
 
         // 终端确认流程（1 号发 / IT 拥有者拉 / 拥有者设备合并回写）；服务器只缓存转发
         ClientMsg::SubmitFlow { device_id, delta } => {

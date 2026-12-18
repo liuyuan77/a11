@@ -235,10 +235,14 @@ pub(crate) fn pull_identity_block(state: &AppState) -> Result<Vec<ServerMsg>> {
 /// 资源类型是数据、id 即插件号；内置 IdKind 不在此表。任何登录用户可读
 /// （清单只用于女娲按类型装载插件、决定界面入口，不含权限——写权仍服务端判）。
 pub(crate) fn list_resource_types(state: &AppState) -> Result<Vec<ServerMsg>> {
-    let rows = a11::resource_types::list_resource_types(&state.db.lock().unwrap())?;
+    let db = state.db.lock().unwrap();
+    let rows = a11::resource_types::list_resource_types(&db)?;
     let items = rows
         .into_iter()
         .map(|(id, code, name, storage_mode, schema_json)| ResourceTypeView {
+            version: a11::resource_types::plugin_version(&db, id)
+                .unwrap_or(None)
+                .unwrap_or(id as u64),
             id: id.to_string(),
             code,
             name,
@@ -247,6 +251,91 @@ pub(crate) fn list_resource_types(state: &AppState) -> Result<Vec<ServerMsg>> {
         })
         .collect();
     Ok(vec![ServerMsg::ResourceTypes { items }])
+}
+
+/// 拉取需更新的插件全量修改包（响应 `PullPluginPackages`）。
+///
+/// 权限口径（用户 2026-12-11 定稿）：按拥有者 / 读者权限分发——只对当前会话
+/// 可读的资源类型下发插件包；内置 IdKind 与 chat（代码内置，非插件）不分发。
+/// 版本口径：`server_info(plugin_version:<id>)` 优先，缺省 = id；**越大越高**。
+/// 只回本地版本落后的包（差量），载荷即 `schema_json` 全量修改包。
+pub(crate) fn pull_plugin_packages(
+    state: &AppState,
+    session: &Session,
+    local: &[a11::model::PluginVersion],
+) -> Result<Vec<ServerMsg>> {
+    session.current_uid()?;
+    // 客户端上报的本地版本：解析失败的项忽略（出错不阻断整批分发）。
+    let mut local_ver: std::collections::BTreeMap<i64, u64> = std::collections::BTreeMap::new();
+    for v in local {
+        if let Ok(id) = v.type_id.parse::<i64>() {
+            local_ver.insert(id, v.version);
+        }
+    }
+
+    // 先在持锁期读完类型行与版本，立即释放 db guard——权限判定（can_read_resource
+    // → is_reader）内部还要锁 db，持锁调用会自锁死。
+    let candidates: Vec<(i64, String, String, String, u64)> = {
+        let db = state.db.lock().unwrap();
+        a11::resource_types::list_resource_types(&db)?
+            .into_iter()
+            .map(|(id, code, name, _storage_mode, schema_json)| {
+                let version = a11::resource_types::plugin_version(&db, id)
+                    .unwrap_or(None)
+                    .unwrap_or(id as u64);
+                (id, code, name, schema_json, version)
+            })
+            .collect()
+    };
+
+    // 权限判定：保留会话可读的类型（can_read_resource 内部会锁 db，故在释放 guard 后）。
+    let mut visible = Vec::new();
+    for (id, code, name, schema_json, version) in candidates {
+        if code == "chat" {
+            continue; // 代码内置聊天类型，非插件，不分发
+        }
+        if let Some(res_id) = resource_anchor_for_code(&code) {
+            if !crate::api_device::can_read_resource(state, session, res_id)? {
+                continue;
+            }
+        }
+        visible.push((id, code, name, schema_json, version));
+    }
+    let items = select_plugin_updates(visible, &local_ver);
+    Ok(vec![ServerMsg::PluginPackages { items }])
+}
+
+/// 从可见类型里挑出本地版本落后的包（纯函数，便于单测差量与 chat 排除）。
+///
+/// 入参 `visible` 已排除 chat；这里再防一道（防御性），并按 `local` 比较版本。
+fn select_plugin_updates(
+    visible: Vec<(i64, String, String, String, u64)>,
+    local: &std::collections::BTreeMap<i64, u64>,
+) -> Vec<a11::model::PluginPackageView> {
+    visible
+        .into_iter()
+        .filter(|(id, code, _, _, version)| {
+            code != "chat" && *version > local.get(id).copied().unwrap_or(0)
+        })
+        .map(|(id, code, name, schema_json, version)| a11::model::PluginPackageView {
+            type_id: id.to_string(),
+            code,
+            name,
+            version,
+            payload: schema_json,
+        })
+        .collect()
+}
+
+/// 资源类型 code → 广义资源锚点 id（判可见权限用）。chat / 流程模板返回 None。
+fn resource_anchor_for_code(code: &str) -> Option<i64> {
+    match code {
+        "res_hr" => Some(RES_HR),
+        "res_it" => Some(RES_IT),
+        "res_identity" => Some(RES_SCHEDULE),
+        "res_info" => Some(RES_INFO),
+        _ => None,
+    }
 }
 
 /// 锚点资源的展示名（也是 resources 行的 name）。
@@ -715,5 +804,37 @@ mod tests {
             .unwrap();
         assert_eq!(owner(&c), 990);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 插件差量分发：只回版本更高的包，chat 与非可见无关；版本相等/更低跳过。
+    #[test]
+    fn plugin_updates_only_newer_versions() {
+        use std::collections::BTreeMap;
+        let candidates = vec![
+            (1, "res_hr".into(), "人事资源".into(), "{}".into(), 1u64),
+            (2, "res_it".into(), "IT资源".into(), "{\"v\":2}".into(), 2u64),
+            (5, "chat".into(), "通讯录聊天".into(), String::new(), 5u64),
+        ];
+        // 本地：hr 已是 v1（不回），it 无（回 v2），chat 装了（但也不该回）。
+        let mut local = BTreeMap::new();
+        local.insert(1i64, 1u64);
+        local.insert(5i64, 0u64);
+        let items = select_plugin_updates(candidates, &local);
+        assert_eq!(items.len(), 1, "只回 it 一个包");
+        assert_eq!(items[0].type_id, "2");
+        assert_eq!(items[0].version, 2);
+        assert_eq!(items[0].payload, "{\"v\":2}");
+    }
+
+    #[test]
+    fn plugin_updates_include_lower_local_version_when_server_bumped() {
+        use std::collections::BTreeMap;
+        // 服务端把 res_it 版本抬到 12（server_info 覆盖），本地停在 9 → 回 12。
+        let candidates = vec![(2, "res_it".into(), "IT资源".into(), "p".into(), 12u64)];
+        let mut local = BTreeMap::new();
+        local.insert(2i64, 9u64);
+        let items = select_plugin_updates(candidates, &local);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].version, 12);
     }
 }

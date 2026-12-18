@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use a11_plugin::ResourceTypeView;
+pub use a11_plugin::{PluginPackageView, PluginVersion, ResourceTypeView};
 
 use super::entities::{Message, ServerConversation};
 use super::sync::Delta;
@@ -323,6 +323,9 @@ pub enum ClientMsg {
     /// 拉取服务端全部资源类型。资源类型是数据（id 即插件号），不是内置 IdKind；
     /// 内置类型完全集成在代码里、不在此清单。登录可用。
     ListResourceTypes {},
+    /// 拉取需更新的插件全量修改包（按拥有者 / 读者权限过滤）。
+    /// `local` 是客户端各插件号当前版本；服务端只回版本更高的包，供两阶段同步启用。
+    PullPluginPackages { local: Vec<PluginVersion> },
     /// 设备握手（nvwa Rust 直连，设备线①）：上报资产指纹，服务端跑认定状态机。
     /// 免登录、免 Cookie；machine_guid 为空或 nil 时回落兜底设备 Terminal:0。
     /// 锚点：machine_guid / system_uuid / cpu / macs / disk_serials；设备 SN 已取消。
@@ -497,6 +500,8 @@ pub enum ServerMsg {
     FlowResolved { flow_id: String },
     /// 资源类型清单（响应 ListResourceTypes）。id 即插件号，女娲据此装载对应插件。
     ResourceTypes { items: Vec<ResourceTypeView> },
+    /// 需更新的插件包（响应 PullPluginPackages）。只含本地版本落后的包。
+    PluginPackages { items: Vec<PluginPackageView> },
     /// 待绑定资源列表（拥有人登录后勾选，绑到当前设备的「资源修改终端」）。
     UnboundResources { resources: Vec<ResourceView> },
     /// 资源绑定结果：resource_id 已绑到 device_id。
