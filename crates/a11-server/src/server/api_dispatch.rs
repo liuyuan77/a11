@@ -22,7 +22,7 @@
 use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use serde_json::json;
 
 use a11::model::{
@@ -192,34 +192,23 @@ pub(crate) fn list_dispatches(
     session: &Arc<Session>,
 ) -> Result<Vec<ServerMsg>> {
     let me = to_raw(&session.current_uid()?)?;
-    let rows: Vec<(i64, i64, String, i64, i64)> = {
-        let db = state.db.lock().unwrap();
-        let mut stmt = db.prepare(
-            "SELECT f.id, f.state, f.payload, f.created_at, f.initiator_id \
-             FROM main.flows f JOIN main.resource_types t ON t.id=f.type_id \
-             WHERE t.code=?1 AND f.holder_id=?2 ORDER BY f.created_at DESC LIMIT 100",
-        )?;
-        stmt.query_map(params![DISPATCH_TYPE, me], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?
-    };
+    let rows = flow_engine::flow_list_for_holder(state, DISPATCH_TYPE, me)?;
     let items = rows
         .into_iter()
-        .map(|(id, st, payload, created_at, initiator)| {
+        .map(|f| {
             let p: serde_json::Value =
-                serde_json::from_str(&payload).unwrap_or_else(|_| json!({}));
+                serde_json::from_str(&f.content).unwrap_or_else(|_| json!({}));
             DispatchView {
-                flow_id: to_wire(id),
+                flow_id: to_wire(f.id),
                 resource_id: p.get("resource_id").and_then(|v| v.as_i64()).unwrap_or(0),
                 summary: p
                     .get("summary")
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string(),
-                sender_id: to_wire(initiator),
-                state: flow_engine::state_text(st).to_string(),
-                created_at: to_wire(created_at),
+                sender_id: to_wire(f.owner_id),
+                state: flow_engine::state_text(f.state).to_string(),
+                created_at: to_wire(f.created_at),
             }
         })
         .collect();
@@ -234,17 +223,8 @@ pub(crate) fn ack_dispatch(
 ) -> Result<Vec<ServerMsg>> {
     let me = to_raw(&session.current_uid()?)?;
     let fid = to_raw(flow_id)?;
-    let (holder, st, initiator): (i64, i64, i64) = {
-        let db = state.db.lock().unwrap();
-        db.query_row(
-            "SELECT holder_id, state, initiator_id FROM main.flows \
-             WHERE id=?1 AND type_id=(SELECT id FROM main.resource_types WHERE code=?2)",
-            params![fid, DISPATCH_TYPE],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?
-        .ok_or_else(|| anyhow!("没有这条分发流程"))?
-    };
+    let (holder, st, initiator) = flow_engine::flow_meta(state, fid)?
+        .ok_or_else(|| anyhow!("没有这条分发流程"))?;
     if holder != me {
         return Err(anyhow!("这条分发不属于你（未到你的环节）"));
     }
@@ -360,8 +340,9 @@ mod tests {
                 .unwrap();
             assert_eq!(n, 1);
             assert_eq!(target, 100, "增量必须只投给目标人");
-            let holder: i64 = db
-                .query_row("SELECT holder_id FROM main.flows WHERE id=?1", params![to_raw(&flow_id).unwrap()], |r| r.get(0))
+            drop(db);
+            let (holder, _, _) = flow_engine::flow_meta(&st, to_raw(&flow_id).unwrap())
+                .unwrap()
                 .unwrap();
             assert_eq!(holder, 100, "流程持棒人 = 目标人");
         }
@@ -378,13 +359,8 @@ mod tests {
         let s100 = session(&st, "100");
         ack_dispatch(&st, &s100, &flow_id).unwrap();
         {
-            let db = st.db.lock().unwrap();
-            let (holder, state): (i64, i64) = db
-                .query_row(
-                    "SELECT holder_id, state FROM main.flows WHERE id=?1",
-                    params![to_raw(&flow_id).unwrap()],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
+            let (holder, state, _) = flow_engine::flow_meta(&st, to_raw(&flow_id).unwrap())
+                .unwrap()
                 .unwrap();
             assert_eq!(state, flow_engine::FLOW_CLOSED);
             assert_eq!(holder, a11::db::PANGU_ID, "办结后棒回发起人");

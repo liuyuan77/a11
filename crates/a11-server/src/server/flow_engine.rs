@@ -28,8 +28,9 @@
 
 use anyhow::{anyhow, Result};
 use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
 
-use a11::model::IdKind;
+use a11::model::{IdKind, Message};
 
 use crate::state::AppState;
 
@@ -64,12 +65,118 @@ pub(crate) const TYPE_IT_ASSET_CONFIRM: &str = "it_asset_confirm";
 /// 撤回时间窗口（秒）：超过即「全盘否定」（增量可能已被拉走，无法物理回收）。
 pub(crate) const RECALL_WINDOW_SECS: i64 = 300;
 
-/// 校验资源模型表已由盘古建好（**服务端不再建表**）。
+// ============================================================
+// payload 兼容层（批次2 · 2026-12-18）
+// ============================================================
+//
+// 新流程库 `flow.flows` 只有 5 列（owner_id/id/type_id/to_id/payload），旧的
+// resource_id / correlation_id / state / seq / outcome / created_at / closed_at
+// 以及整条 flow_steps 时间轴全部编码进 `payload` 的 JSON。这样：
+// - 数据库形态严格符合 §九·补「一张表 5 列、传棒不留痕」；
+// - 对上层（api_chat/api_migration/api_dispatch/api_flow）保持既有 FlowRow
+//   结构与调用签名，业务语义零丢失；
+// - 时间轴仍可从 payload 还原，供 ListFlows / 调试核对。
+//
+// 待批次3 老代码全部下线、前端改走新 5 字段 Flow 载体后，这层兼容编码即可移除。
+
+/// payload 兼容载荷：旧 flows 列 + flow_steps 时间轴，整体作为不透明 JSON 存 `payload`。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct FlowPayload {
+    /// 兼容层版本号（当前 1）。
+    #[serde(default)]
+    v: u32,
+    /// 旧 `resource_id`（关联资源，无则 0）。
+    #[serde(default)]
+    resource_id: i64,
+    /// 旧 `correlation_id`（聚合键，无则 0）。
+    #[serde(default)]
+    correlation_id: i64,
+    /// 旧 `state`（FLOW_ACTIVE / CLOSED / ABANDONED …）。
+    #[serde(default)]
+    state: i64,
+    /// 旧 `seq`（时间轴序号）。
+    #[serde(default)]
+    seq: i64,
+    /// 旧 `outcome`（终局结论文本）。
+    #[serde(default)]
+    outcome: String,
+    /// 旧 `created_at`（建单时间，raw i64）。
+    #[serde(default)]
+    created_at: i64,
+    /// 旧 `closed_at`（办结时间，0 = 未办结）。
+    #[serde(default)]
+    closed_at: i64,
+    /// 原 `payload` 业务内容（JSON 文本，可能本身是对象字符串）。
+    #[serde(default)]
+    content: String,
+    /// 旧 `flow_steps` 时间轴。
+    #[serde(default)]
+    steps: Vec<StepRec>,
+}
+
+/// 时间轴一步（对应旧 flow_steps 一行）。id 全为 raw i64，wire 化在 list_flows 做。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StepRec {
+    seq: i64,
+    from_holder: i64,
+    to_holder: i64,
+    action: String,
+    note: String,
+    at: i64,
+}
+
+impl FlowPayload {
+    /// 建单初始载荷：state=ACTIVE、seq=1、含第一棒。
+    fn new(spec: &FlowSpec, now: i64) -> Self {
+        Self {
+            v: 1,
+            resource_id: spec.resource_id,
+            correlation_id: spec.correlation_id,
+            state: FLOW_ACTIVE,
+            seq: 1,
+            outcome: String::new(),
+            created_at: now,
+            closed_at: 0,
+            content: spec.payload.clone(),
+            steps: vec![StepRec {
+                seq: 1,
+                from_holder: spec.initiator,
+                to_holder: spec.holder,
+                action: spec.action.clone(),
+                note: spec.note.clone(),
+                at: now,
+            }],
+        }
+    }
+
+    fn encode(&self) -> Result<String> {
+        Ok(serde_json::to_string(self)?)
+    }
+
+    fn decode(raw: &str) -> Result<Self> {
+        serde_json::from_str(raw).map_err(|e| anyhow!("流程 payload 兼容层解码失败：{e}"))
+    }
+
+    /// 追加一步时间轴（seq 自增并与旧表语义一致）。
+    fn push_step(&mut self, from: i64, to: i64, action: &str, note: &str, at: i64) {
+        self.seq += 1;
+        self.steps.push(StepRec {
+            seq: self.seq,
+            from_holder: from,
+            to_holder: to,
+            action: action.to_string(),
+            note: note.to_string(),
+            at,
+        });
+    }
+}
+
+/// 校验资源模型表 + 独立流程库已由盘古建好（**服务端不再建表**）。
 ///
-/// 2026-12-06 统一：`server_info` / `resource_types` / `resources` / `flows` /
-/// `flow_steps` 的结构定义在 `a11::db::RESOURCE_MODEL_SCHEMA`，由盘古建库时执行。
-/// 服务端在此只确认存在，缺表直接报「请用盘古重建库」——不让服务端在身份库里
-/// 顺手造结构（那会让「结构定义权只在盘古」这条约定形同虚设）。
+/// `server_info` / `resource_types` / `resources` / `resource_migrations` 在 `main`；
+/// 流程单表 `flows` 已独立到 `flow`（§九·补二）。旧 `main.flows` / `flow_steps`
+/// 在批次2/3 过渡期仍可能物理存在，但引擎不再读写，故不在此校验。
+/// 结构定义权只在盘古，服务端只确认存在，缺表报「请用盘古重建库」。
 pub(crate) fn ensure_tables(state: &AppState) -> Result<()> {
     let db = state.db.lock().unwrap();
     for table in [
@@ -77,8 +184,6 @@ pub(crate) fn ensure_tables(state: &AppState) -> Result<()> {
         "resource_types",
         "resources",
         "resource_migrations",
-        "flows",
-        "flow_steps",
     ] {
         let n: i64 = db.query_row(
             "SELECT COUNT(*) FROM main.sqlite_master WHERE type='table' AND name=?1",
@@ -90,6 +195,14 @@ pub(crate) fn ensure_tables(state: &AppState) -> Result<()> {
                 "身份库缺少资源模型表 main.{table}；请用盘古工具重建库（结构定义权在盘古）"
             ));
         }
+    }
+    let n: i64 = db.query_row(
+        "SELECT COUNT(*) FROM flow.sqlite_master WHERE type='table' AND name='flows'",
+        [],
+        |r| r.get(0),
+    )?;
+    if n == 0 {
+        return Err(anyhow!("独立流程库缺少 flow.flows；请用盘古工具重建库"));
     }
     Ok(())
 }
@@ -298,9 +411,10 @@ pub(crate) struct FlowSpec {
     pub note: String,
 }
 
-/// 开一条流程实例：同一事务内写 `flows` + 第一棒 `flow_steps`。
+/// 开一条流程实例：写独立流程库 `flow.flows` 一行（5 列）。
 ///
-/// 返回流程 id（i64，`IdKind::Flow`）。流程是独立 kind，不进资源 id 空间。
+/// 旧 `resource_id` / `correlation_id` / `state` / `seq` / 第一棒时间轴全部编码进
+/// `payload`（批次2 兼容层，见 [`FlowPayload`]）。返回流程 id（`IdKind::Flow`）。
 pub(crate) fn open_flow(state: &AppState, spec: &FlowSpec) -> Result<i64> {
     // 冻结检查（资源移交第 1 步）：该资源正在移交时不再答复新流程。
     // **必须先于本函数的取锁**——检查自己会拿库锁，嵌在锁内会死锁。
@@ -311,34 +425,19 @@ pub(crate) fn open_flow(state: &AppState, spec: &FlowSpec) -> Result<i64> {
         generator.next_id(IdKind::Flow).as_i64()
     };
     let now = a11::util::datetime_i64();
-    let mut db = state.db.lock().unwrap();
-    let tx = db.transaction()?;
-    tx.execute(
-        "INSERT INTO main.flows \
-         (id,type_id,initiator_id,holder_id,resource_id,correlation_id,state,seq,payload,created_at) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,1,?8,?9)",
-        params![
-            flow_id,
-            kind,
-            spec.initiator,
-            spec.holder,
-            spec.resource_id,
-            spec.correlation_id,
-            FLOW_ACTIVE,
-            spec.payload,
-            now
-        ],
+    let payload = FlowPayload::new(spec, now).encode()?;
+    let db = state.db.lock().unwrap();
+    db.execute(
+        "INSERT INTO flow.flows (owner_id,id,type_id,to_id,payload) VALUES (?1,?2,?3,?4,?5)",
+        params![spec.initiator, flow_id, kind, spec.holder, payload],
     )?;
-    tx.execute(
-        "INSERT INTO main.flow_steps (flow_id,seq,from_holder,to_holder,action,note,at) \
-         VALUES (?1,1,?2,?3,?4,?5,?6)",
-        params![flow_id, spec.initiator, spec.holder, spec.action, spec.note, now],
-    )?;
-    tx.commit()?;
     Ok(flow_id)
 }
 
 /// 持有者把棒交给下一个 principal（move：交出即失去写权）。
+///
+/// 新库 `to_id` 兼任「当前有权处理者」与「下一棒目标」：判权 `to_id == from`，
+/// 交接即把 `to_id` 改写成 `to`（§2.3）。时间轴追加进 payload 兼容层。
 pub(crate) fn move_flow(
     state: &AppState,
     flow_id: i64,
@@ -350,30 +449,21 @@ pub(crate) fn move_flow(
     let now = a11::util::datetime_i64();
     let mut db = state.db.lock().unwrap();
     let tx = db.transaction()?;
-    let cur: i64 = tx
-        .query_row(
-            "SELECT holder_id FROM main.flows WHERE id=?1 AND state=?2",
-            params![flow_id, FLOW_ACTIVE],
-            |r| r.get(0),
-        )
+    let raw: String = tx
+        .query_row("SELECT payload FROM flow.flows WHERE id=?1", params![flow_id], |r| r.get(0))
         .optional()?
-        .ok_or_else(|| anyhow!("流程不存在或不在流转中"))?;
-    if cur != from {
+        .ok_or_else(|| anyhow!("流程不存在"))?;
+    let mut p = FlowPayload::decode(&raw)?;
+    if p.state != FLOW_ACTIVE {
+        return Err(anyhow!("流程不在流转中"));
+    }
+    if p.steps.last().map(|s| s.to_holder).unwrap_or(0) != from {
         return Err(anyhow!("流程当前持有者不是请求方（move 语义：交出即失去写权）"));
     }
-    let seq: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(seq),0)+1 FROM main.flow_steps WHERE flow_id=?1",
-        params![flow_id],
-        |r| r.get(0),
-    )?;
+    p.push_step(from, to, action, note, now);
     tx.execute(
-        "UPDATE main.flows SET holder_id=?1, seq=?2 WHERE id=?3",
-        params![to, seq, flow_id],
-    )?;
-    tx.execute(
-        "INSERT INTO main.flow_steps (flow_id,seq,from_holder,to_holder,action,note,at) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7)",
-        params![flow_id, seq, from, to, action, note, now],
+        "UPDATE flow.flows SET to_id=?1, payload=?2 WHERE id=?3",
+        params![to, p.encode()?, flow_id],
     )?;
     tx.commit()?;
     Ok(())
@@ -392,30 +482,29 @@ pub(crate) fn abandon_flow(state: &AppState, flow_id: i64, by: i64, note: &str) 
     let now = a11::util::datetime_i64();
     let mut db = state.db.lock().unwrap();
     let tx = db.transaction()?;
-    let (holder, initiator) = tx
+    let (owner_id, raw): (i64, String) = tx
         .query_row(
-            "SELECT holder_id, initiator_id FROM main.flows WHERE id=?1 AND state=?2",
-            params![flow_id, FLOW_ACTIVE],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            "SELECT owner_id, payload FROM flow.flows WHERE id=?1",
+            params![flow_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?
-        .ok_or_else(|| anyhow!("流程不存在或已办结，无法作废"))?;
-    if by != holder && by != initiator {
+        .ok_or_else(|| anyhow!("流程不存在"))?;
+    let mut p = FlowPayload::decode(&raw)?;
+    if p.state != FLOW_ACTIVE {
+        return Err(anyhow!("流程已办结，无法作废"));
+    }
+    let holder = p.steps.last().map(|s| s.to_holder).unwrap_or(0);
+    if by != holder && by != owner_id {
         return Err(anyhow!("只有持棒者或发起人可以作废该流程"));
     }
-    let seq: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(seq),0)+1 FROM main.flow_steps WHERE flow_id=?1",
-        params![flow_id],
-        |r| r.get(0),
-    )?;
+    p.state = FLOW_ABANDONED;
+    p.outcome = note.to_string();
+    p.closed_at = now;
+    p.push_step(holder, holder, "abandon", note, now);
     tx.execute(
-        "UPDATE main.flows SET state=?1, seq=?2, outcome=?3, closed_at=?4 WHERE id=?5",
-        params![FLOW_ABANDONED, seq, note, now, flow_id],
-    )?;
-    tx.execute(
-        "INSERT INTO main.flow_steps (flow_id,seq,from_holder,to_holder,action,note,at) \
-         VALUES (?1,?2,?3,?3,'abandon',?4,?5)",
-        params![flow_id, seq, holder, note, now],
+        "UPDATE flow.flows SET payload=?1 WHERE id=?2",
+        params![p.encode()?, flow_id],
     )?;
     tx.commit()?;
     Ok(())
@@ -435,20 +524,18 @@ pub(crate) fn close_flow(
     let now = a11::util::datetime_i64();
     let mut db = state.db.lock().unwrap();
     let tx = db.transaction()?;
-    let seq: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(seq),0)+1 FROM main.flow_steps WHERE flow_id=?1",
-        params![flow_id],
-        |r| r.get(0),
-    )?;
+    let raw: String = tx
+        .query_row("SELECT payload FROM flow.flows WHERE id=?1", params![flow_id], |r| r.get(0))
+        .optional()?
+        .ok_or_else(|| anyhow!("流程不存在"))?;
+    let mut p = FlowPayload::decode(&raw)?;
+    p.state = state_val;
+    p.outcome = outcome.to_string();
+    p.closed_at = now;
+    p.push_step(from, to, action, note, now);
     tx.execute(
-        "UPDATE main.flows SET holder_id=?1, state=?2, seq=?3, outcome=?4, closed_at=?5 \
-         WHERE id=?6",
-        params![to, state_val, seq, outcome, now, flow_id],
-    )?;
-    tx.execute(
-        "INSERT INTO main.flow_steps (flow_id,seq,from_holder,to_holder,action,note,at) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7)",
-        params![flow_id, seq, from, to, action, note, now],
+        "UPDATE flow.flows SET to_id=?1, payload=?2 WHERE id=?3",
+        params![to, p.encode()?, flow_id],
     )?;
     tx.commit()?;
     Ok(())
@@ -467,85 +554,579 @@ pub(crate) fn state_text(v: i64) -> &'static str {
 }
 
 /// 按聚合键（或全量）拉流程时间轴，供 `ListFlows` 与调试核对。
+///
+/// 新库只有一张 `flow.flows`，旧列语义与 `flow_steps` 时间轴都从 payload 兼容层
+/// 还原；`type_id` 仍指向 `main.resource_types`，跨库 JOIN 取 code/name。
+/// correlation 过滤在 Rust 侧做（该字段已编码进 payload）。
 pub(crate) fn list_flows(
     state: &AppState,
     correlation_raw: Option<i64>,
     limit: usize,
 ) -> Result<(Vec<a11::model::FlowRow>, bool)> {
     ensure_tables(state)?;
-    let take = limit.clamp(1, 200) as i64;
+    let take = limit.clamp(1, 200) as usize;
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(i64, String, String, i64, i64, i64, i64, String, String, i64, i64, Option<i64>)> = {
+    let rows: Vec<(i64, String, String, i64, i64, String)> = {
         let db = state.db.lock().unwrap();
         let mut stmt = db.prepare(
-            "SELECT f.id, t.code, t.name, f.initiator_id, f.holder_id, f.correlation_id,
-                    f.state, f.outcome, f.payload, f.seq, f.created_at, f.closed_at
-             FROM main.flows f JOIN main.resource_types t ON t.id = f.type_id
-             WHERE (?1 = 0 OR f.correlation_id = ?1)
-             ORDER BY f.id DESC LIMIT ?2",
+            "SELECT f.id, t.code, t.name, f.owner_id, f.to_id, f.payload
+             FROM flow.flows f JOIN main.resource_types t ON t.id = f.type_id
+             ORDER BY f.id DESC",
         )?;
-        stmt.query_map(params![correlation_raw.unwrap_or(0), take + 1], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-                r.get(7)?,
-                r.get(8)?,
-                r.get(9)?,
-                r.get(10)?,
-                r.get(11)?,
-            ))
+        stmt.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?
     };
-    let has_more = rows.len() as i64 > take;
-    let mut out = Vec::new();
-    for (id, code, tname, init, holder, corr, st, outcome, payload, seq, created, closed) in
-        rows.into_iter().take(take as usize)
-    {
-        let steps: Vec<a11::model::FlowStepRow> = {
-            let db = state.db.lock().unwrap();
-            let mut stmt = db.prepare(
-                "SELECT seq, from_holder, to_holder, action, note, at FROM main.flow_steps \
-                 WHERE flow_id=?1 ORDER BY seq",
-            )?;
-            stmt.query_map(params![id], |r| {
-                Ok(a11::model::FlowStepRow {
-                    seq: r.get(0)?,
-                    from_holder: super::util::to_wire(r.get::<_, i64>(1)?),
-                    to_holder: super::util::to_wire(r.get::<_, i64>(2)?),
-                    action: r.get(3)?,
-                    note: r.get(4)?,
-                    at: a11::util::datetime_text(r.get::<_, i64>(5)?),
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?
-        };
-        out.push(a11::model::FlowRow {
+
+    let want_corr = correlation_raw.unwrap_or(0);
+    // 先把匹配行全量解码过滤，再分页，has_more 才准确。
+    let matched: Vec<(i64, String, String, i64, i64, FlowPayload)> = rows
+        .into_iter()
+        .filter_map(|(id, code, tname, owner_id, to_id, raw)| {
+            let p = FlowPayload::decode(&raw).ok()?; // 跳过不认识的历史载荷
+            if want_corr != 0 && p.correlation_id != want_corr {
+                return None;
+            }
+            Some((id, code, tname, owner_id, to_id, p))
+        })
+        .collect();
+    let has_more = matched.len() > take;
+    let out = matched
+        .into_iter()
+        .take(take)
+        .map(|(id, code, tname, owner_id, to_id, p)| a11::model::FlowRow {
             id: super::util::to_wire(id),
             type_code: code,
             type_name: tname,
-            initiator_id: super::util::to_wire(init),
-            holder_id: super::util::to_wire(holder),
-            correlation_id: if corr == 0 {
+            initiator_id: super::util::to_wire(owner_id),
+            holder_id: super::util::to_wire(to_id),
+            correlation_id: if p.correlation_id == 0 {
                 String::new()
             } else {
-                super::util::to_wire(corr)
+                super::util::to_wire(p.correlation_id)
             },
-            state: state_text(st).to_string(),
-            seq,
-            outcome,
-            payload,
-            created_at: a11::util::datetime_text(created),
-            closed_at: closed.map(a11::util::datetime_text).unwrap_or_default(),
-            steps,
-        });
-    }
+            state: state_text(p.state).to_string(),
+            seq: p.seq,
+            outcome: p.outcome,
+            payload: p.content,
+            created_at: a11::util::datetime_text(p.created_at),
+            closed_at: if p.closed_at == 0 {
+                String::new()
+            } else {
+                a11::util::datetime_text(p.closed_at)
+            },
+            steps: p
+                .steps
+                .into_iter()
+                .map(|s| a11::model::FlowStepRow {
+                    seq: s.seq,
+                    from_holder: super::util::to_wire(s.from_holder),
+                    to_holder: super::util::to_wire(s.to_holder),
+                    action: s.action,
+                    note: s.note,
+                    at: a11::util::datetime_text(s.at),
+                })
+                .collect(),
+        })
+        .collect();
     Ok((out, has_more))
+}
+
+// ============================================================
+// 事务内 payload 更新 helper（供 api_migration / api_dispatch 跨库原子写）
+// ============================================================
+//
+// 移交六步、设备回执都在自己的事务里同时改 resource_migrations 与流程单。
+// flow.flows 与主库 ATTACH 在同一连接上，事务天然跨库；这些 helper 接受
+// `&Connection`（`&Transaction` 可解引用得到），读 payload → 改字段 → 写回。
+
+fn load_payload(conn: &rusqlite::Connection, id: i64) -> Result<(i64, FlowPayload)> {
+    let raw: String = conn
+        .query_row("SELECT payload FROM flow.flows WHERE id=?1", params![id], |r| r.get(0))
+        .optional()?
+        .ok_or_else(|| anyhow!("流程不存在（id={id}）"))?;
+    Ok((id, FlowPayload::decode(&raw)?))
+}
+
+fn save_payload(conn: &rusqlite::Connection, id: i64, p: &FlowPayload) -> Result<()> {
+    conn.execute(
+        "UPDATE flow.flows SET payload=?1 WHERE id=?2",
+        params![p.encode()?, id],
+    )?;
+    Ok(())
+}
+
+/// 在给定连接/事务内把流程单标记为办结/作废（state + outcome + closed_at）。
+/// 不动 to_id、不加时间轴——移交六步有自己的 push_step 记时间轴。
+pub(crate) fn flow_mark_closed_in(
+    conn: &rusqlite::Connection,
+    id: i64,
+    state: i64,
+    outcome: &str,
+    now: i64,
+) -> Result<()> {
+    let (_, mut p) = load_payload(conn, id)?;
+    p.state = state;
+    p.outcome = outcome.to_string();
+    p.closed_at = now;
+    save_payload(conn, id, &p)
+}
+
+/// 只写 outcome + closed_at（不改 state），用于拒收等保留当前态的场景。
+pub(crate) fn flow_set_outcome_in(
+    conn: &rusqlite::Connection,
+    id: i64,
+    outcome: &str,
+    now: i64,
+) -> Result<()> {
+    let (_, mut p) = load_payload(conn, id)?;
+    p.outcome = outcome.to_string();
+    p.closed_at = now;
+    save_payload(conn, id, &p)
+}
+
+/// 在给定连接/事务内追加一步时间轴，返回新 seq。
+pub(crate) fn flow_append_step_in(
+    conn: &rusqlite::Connection,
+    id: i64,
+    from: i64,
+    to: i64,
+    action: &str,
+    note: &str,
+    now: i64,
+) -> Result<i64> {
+    let (_, mut p) = load_payload(conn, id)?;
+    p.push_step(from, to, action, note, now);
+    save_payload(conn, id, &p)?;
+    Ok(p.seq)
+}
+
+/// 排空检查：该资源上除指定单外，还有多少条流转中的流程单。
+/// resource_id 存在 payload 里，需解码筛选。
+pub(crate) fn flow_active_count_for_resource(
+    state: &AppState,
+    resource_id: i64,
+    except_id: i64,
+) -> Result<i64> {
+    let db = state.db.lock().unwrap();
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = db.prepare("SELECT id, payload FROM flow.flows")?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let mut n = 0;
+    for (id, raw) in rows {
+        if id == except_id {
+            continue;
+        }
+        if let Ok(p) = FlowPayload::decode(&raw) {
+            if p.resource_id == resource_id && p.state == FLOW_ACTIVE {
+                n += 1;
+            }
+        }
+    }
+    Ok(n)
+}
+
+/// 事务内查流程单元数据：返回 (to_id, state, owner_id, content)。
+pub(crate) fn flow_meta_in(
+    conn: &rusqlite::Connection,
+    id: i64,
+) -> Result<Option<(i64, i64, i64, String)>> {
+    let row: Option<(i64, i64, String)> = conn
+        .query_row(
+            "SELECT to_id, owner_id, payload FROM flow.flows WHERE id=?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    Ok(row.and_then(|(to, owner, raw)| {
+        FlowPayload::decode(&raw)
+            .ok()
+            .map(|p| (to, p.state, owner, p.content))
+    }))
+}
+
+/// 事务内改写流程单 payload 的 content（业务正文），不改 state/to_id。
+pub(crate) fn flow_set_content_in(
+    conn: &rusqlite::Connection,
+    id: i64,
+    content: &str,
+) -> Result<()> {
+    let (_, mut p) = load_payload(conn, id)?;
+    p.content = content.to_string();
+    save_payload(conn, id, &p)
+}
+
+/// 事务内关单并把棒交给指定接棒人（close_flow 的事务版，供 resolve_flow 用）。
+pub(crate) fn flow_close_with_to_in(
+    conn: &rusqlite::Connection,
+    id: i64,
+    state_val: i64,
+    outcome: &str,
+    from: i64,
+    to: i64,
+    action: &str,
+    note: &str,
+    now: i64,
+) -> Result<()> {
+    let (_, mut p) = load_payload(conn, id)?;
+    p.state = state_val;
+    p.outcome = outcome.to_string();
+    p.closed_at = now;
+    p.push_step(from, to, action, note, now);
+    conn.execute(
+        "UPDATE flow.flows SET to_id=?1, payload=?2 WHERE id=?3",
+        params![to, p.encode()?, id],
+    )?;
+    Ok(())
+}
+
+/// 判断流程单是否属于给定类型编码（resolve_flow 校验用）。
+pub(crate) fn flow_is_type(state: &AppState, id: i64, type_code: &str) -> Result<bool> {
+    let kind = match type_id(state, type_code, type_code, STORAGE_FULL).ok() {
+        Some(k) => k,
+        None => return Ok(false),
+    };
+    let db = state.db.lock().unwrap();
+    Ok(db
+        .query_row(
+            "SELECT COUNT(*) FROM flow.flows WHERE id=?1 AND type_id=?2",
+            params![id, kind],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        > 0)
+}
+
+/// 按类型列出所有流转中的流程单（active），返回解码视图。
+pub(crate) fn flow_active_by_type(state: &AppState, type_code: &str) -> Result<Vec<FlowInfo>> {
+    let kind = type_id(state, type_code, type_code, STORAGE_FULL)?;
+    let db = state.db.lock().unwrap();
+    let rows: Vec<(i64, i64, String)> = {
+        let mut stmt = db.prepare("SELECT id, owner_id, payload FROM flow.flows WHERE type_id=?1")?;
+        stmt.query_map(params![kind], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, owner_id, raw)| {
+            FlowPayload::decode(&raw).ok().and_then(|p| {
+                if p.state != FLOW_ACTIVE {
+                    return None;
+                }
+                Some(FlowInfo {
+                    id,
+                    owner_id,
+                    to_id: 0,
+                    state: p.state,
+                    content: p.content,
+                    created_at: p.created_at,
+                    closed_at: p.closed_at,
+                })
+            })
+        })
+        .collect())
+}
+
+/// 按类型 + 接棒人 + 状态 + id 游标拉流程单（升序），供 pull_flows。
+pub(crate) fn flow_pull(
+    state: &AppState,
+    type_code: &str,
+    holder: i64,
+    wanted_state: i64,
+    since_id: i64,
+    limit: usize,
+) -> Result<Vec<FlowInfo>> {
+    let kind = type_id(state, type_code, type_code, STORAGE_FULL)?;
+    let db = state.db.lock().unwrap();
+    let rows: Vec<(i64, i64, String)> = {
+        let mut stmt = db.prepare(
+            "SELECT id, owner_id, payload FROM flow.flows \
+             WHERE type_id=?1 AND to_id=?2 AND id>?3",
+        )?;
+        stmt.query_map(params![kind, holder, since_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let mut out: Vec<FlowInfo> = rows
+        .into_iter()
+        .filter_map(|(id, owner_id, raw)| {
+            FlowPayload::decode(&raw).ok().and_then(|p| {
+                if p.state != wanted_state {
+                    return None;
+                }
+                Some(FlowInfo {
+                    id,
+                    owner_id,
+                    to_id: holder,
+                    state: p.state,
+                    content: p.content,
+                    created_at: p.created_at,
+                    closed_at: p.closed_at,
+                })
+            })
+        })
+        .collect();
+    out.sort_by_key(|f| f.id);
+    out.truncate(limit);
+    Ok(out)
+}
+
+/// 查流程单当前 state（raw），不存在返回 None。
+pub(crate) fn flow_state(state: &AppState, id: i64) -> Result<Option<i64>> {
+    let db = state.db.lock().unwrap();
+    let raw: Option<String> = db
+        .query_row("SELECT payload FROM flow.flows WHERE id=?1", params![id], |r| r.get(0))
+        .optional()?;
+    Ok(raw.and_then(|r| FlowPayload::decode(&r).ok()).map(|p| p.state))
+}
+
+/// 流程单解码后的通用视图（供 api_dispatch 等上层还原业务字段）。
+#[derive(Debug, Clone)]
+pub(crate) struct FlowInfo {
+    pub id: i64,
+    pub owner_id: i64,
+    pub to_id: i64,
+    pub state: i64,
+    pub content: String,
+    pub created_at: i64,
+    pub closed_at: i64,
+}
+
+/// 按类型编码 + 接棒人（holder）列流程单，按下单时间倒序，最多 100 条。
+pub(crate) fn flow_list_for_holder(
+    state: &AppState,
+    type_code: &str,
+    holder: i64,
+) -> Result<Vec<FlowInfo>> {
+    let kind = type_id(state, type_code, type_code, STORAGE_FULL)?;
+    let db = state.db.lock().unwrap();
+    let rows: Vec<(i64, i64, i64, String)> = {
+        let mut stmt = db.prepare(
+            "SELECT id, owner_id, to_id, payload FROM flow.flows WHERE type_id=?1 AND to_id=?2",
+        )?;
+        stmt.query_map(params![kind, holder], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let mut out: Vec<FlowInfo> = rows
+        .into_iter()
+        .filter_map(|(id, owner_id, to_id, raw)| {
+            FlowPayload::decode(&raw).ok().map(|p| FlowInfo {
+                id,
+                owner_id,
+                to_id,
+                state: p.state,
+                content: p.content,
+                created_at: p.created_at,
+                closed_at: p.closed_at,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    out.truncate(100);
+    Ok(out)
+}
+
+/// 查流程单元数据（holder=to_id、state、owner=发起者），供分发回执判权。
+/// 返回 (to_id, state, owner_id)。
+pub(crate) fn flow_meta(state: &AppState, id: i64) -> Result<Option<(i64, i64, i64)>> {
+    let db = state.db.lock().unwrap();
+    let row: Option<(i64, i64, String)> = db
+        .query_row(
+            "SELECT to_id, owner_id, payload FROM flow.flows WHERE id=?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    Ok(row.and_then(|(to, owner, raw)| {
+        FlowPayload::decode(&raw).ok().map(|p| (to, p.state, owner))
+    }))
+}
+
+// ============================================================
+// 聊天消息即流程单（批次2 · 2026-12-18）
+// ============================================================
+//
+// 定调（§三·补二 / §八）：服务器无聊天库——正文随流程单在途流转、闭环即清，
+// 不设独立 messages 表。聊天正文就是 `chat_message` 流程单 payload 里的 content，
+// 消息三要素全部复用流程单字段：发送者=owner_id、id=Message.id、内容=payload。
+// 历史检索从流程单还原；女娲桌面落地后，长期留存再落到客户端本地库。
+//
+// 消息 id 仍用 `IdKind::Resource`（前端协议不变），与流程单 id（IdKind::Flow）
+// 分离：FlowSpec.correlation_id 存 message id，用于把撤回单与上行单关联。
+
+/// 把一条聊天消息存成 `chat_message` 流程单（上行即闭环，服务器收到即安全发出）。
+/// 返回流程 id；消息正文完整落在 payload.content。
+pub(crate) fn store_chat_message(state: &AppState, msg: &Message) -> Result<i64> {
+    let me_raw = crate::util::to_raw(&msg.sender_id)?;
+    let conv_raw = crate::util::to_raw(&msg.conv_id)?;
+    let msg_raw = crate::util::to_raw(&msg.id)?;
+    let content = serde_json::to_string(msg)?;
+    let server = server_id(state)?;
+    let conv_res = ensure_conv_resource(state, conv_raw, &conv_name_of(state, conv_raw)?)?;
+    open_flow(
+        state,
+        &FlowSpec {
+            type_code: TYPE_CHAT_MESSAGE.to_string(),
+            type_name: "消息上行".to_string(),
+            initiator: me_raw,
+            holder: server,
+            resource_id: conv_res,
+            correlation_id: msg_raw,
+            payload: content,
+            action: "send".to_string(),
+            note: "客户端上行".to_string(),
+        },
+    )
+}
+
+/// 会话显示名（群=部门，取 departments.name）。
+fn conv_name_of(state: &AppState, conv_raw: i64) -> Result<String> {
+    let db = state.db.lock().unwrap();
+    Ok(db
+        .query_row(
+            "SELECT name FROM departments WHERE id=?1",
+            params![conv_raw],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
+/// 从 `chat_message` 流程单还原某会话的消息，按 id 倒序分页。
+/// `before` = 游标 message id（raw），空表示取最新一页。
+/// 返回（消息列表已按 id 升序、has_more）。
+pub(crate) fn list_chat_messages(
+    state: &AppState,
+    conv_raw: i64,
+    before_raw: Option<i64>,
+    limit: usize,
+) -> Result<(Vec<Message>, bool)> {
+    ensure_tables(state)?;
+    let take = limit.clamp(1, 200);
+    let kind = type_id(state, TYPE_CHAT_MESSAGE, "消息上行", STORAGE_FULL)?;
+    let mut msgs: Vec<Message> = {
+        let db = state.db.lock().unwrap();
+        let mut stmt = db.prepare(
+            "SELECT payload FROM flow.flows WHERE type_id=?1 ORDER BY id DESC",
+        )?;
+        let rows: Vec<String> = stmt
+            .query_map(params![kind], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut out = Vec::new();
+        for raw in rows {
+            let p = match FlowPayload::decode(&raw) {
+                Ok(p) => p,
+                Err(_) => continue,
+            };
+            let msg: Message = match serde_json::from_str(&p.content) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let id_raw = match crate::util::to_raw(&msg.id) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            if crate::util::to_raw(&msg.conv_id).unwrap_or(0) != conv_raw {
+                continue;
+            }
+            if let Some(b) = before_raw {
+                if id_raw >= b {
+                    continue;
+                }
+            }
+            out.push(msg);
+        }
+        out
+    };
+    msgs.sort_by(|a, b| a.id.cmp(&b.id));
+    let has_more = msgs.len() > take;
+    let page: Vec<Message> = msgs.into_iter().rev().take(take).collect::<Vec<_>>();
+    let mut page = page;
+    page.reverse(); // 回正序下发
+    Ok((page, has_more))
+}
+
+/// 增量拉取某会话中 id > since 的消息（升序），供 pull_blocks 包装 Delta。
+pub(crate) fn chat_messages_since(
+    state: &AppState,
+    conv_raw: i64,
+    since_raw: i64,
+    limit: usize,
+) -> Result<Vec<Message>> {
+    let (all, _) = list_chat_messages(state, conv_raw, None, 200)?;
+    Ok(all
+        .into_iter()
+        .filter(|m| crate::util::to_raw(&m.id).unwrap_or(0) > since_raw)
+        .take(limit)
+        .collect())
+}
+
+/// 查一条消息流程单：返回（发送者 raw id, 消息 state）。不存在返回 None。
+/// 供撤回判权（只能撤回自己的、未撤回的）使用。
+pub(crate) fn find_chat_message(state: &AppState, msg_raw: i64) -> Result<Option<(i64, i64)>> {
+    let kind = type_id(state, TYPE_CHAT_MESSAGE, "消息上行", STORAGE_FULL)?;
+    let db = state.db.lock().unwrap();
+    let rows: Vec<String> = {
+        let mut stmt = db.prepare("SELECT payload FROM flow.flows WHERE type_id=?1")?;
+        stmt.query_map(params![kind], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    for raw in rows {
+        let p = match FlowPayload::decode(&raw) {
+            Ok(p) => p,
+            Err(_) => continue,
+        };
+        if p.correlation_id != msg_raw {
+            continue;
+        }
+        let msg: Message = match serde_json::from_str(&p.content) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let sender_raw = crate::util::to_raw(&msg.sender_id)?;
+        return Ok(Some((sender_raw, msg.state)));
+    }
+    Ok(None)
+}
+
+/// 标记某条消息为已撤回：把对应 `chat_message` 流程单 payload 内的 Message.state 改 2。
+pub(crate) fn mark_chat_message_recalled(state: &AppState, msg_raw: i64) -> Result<()> {
+    let kind = type_id(state, TYPE_CHAT_MESSAGE, "消息上行", STORAGE_FULL)?;
+    let db = state.db.lock().unwrap();
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = db.prepare("SELECT id, payload FROM flow.flows WHERE type_id=?1")?;
+        stmt.query_map(params![kind], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let tx = db.unchecked_transaction()?;
+    for (fid, raw) in rows {
+        let mut p = match FlowPayload::decode(&raw) {
+            Ok(p) => p,
+            Err(_) => continue,
+        };
+        if p.correlation_id != msg_raw {
+            continue;
+        }
+        let mut msg: Message = match serde_json::from_str(&p.content) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        msg.state = 2;
+        p.content = serde_json::to_string(&msg)?;
+        tx.execute(
+            "UPDATE flow.flows SET payload=?1 WHERE id=?2",
+            params![p.encode()?, fid],
+        )?;
+        break;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -573,6 +1154,34 @@ mod tests {
         ] {
             for needle in &needles {
                 assert!(!src.contains(needle.as_str()), "遗留组表 SQL：{needle}");
+            }
+        }
+    }
+
+    /// 守护（批次2）：流程引擎与三类业务不得再读写中心库旧表 main.flows / flow_steps，
+    /// 一律走独立流程库 flow.flows。needle 带 SQL 动词，避免命中说明性注释。
+    #[test]
+    fn no_legacy_flow_table_sql_in_server() {
+        // 用拼接构造 needle，避免测试源码里的字面量被自身 include_str 匹配。
+        let needles = [
+            ["FROM ", "main.", "flows"].concat(),
+            ["INTO ", "main.", "flows"].concat(),
+            ["UPDATE ", "main.", "flows"].concat(),
+            ["DELETE FROM ", "main.", "flows"].concat(),
+            ["FROM ", "main.", "flow_steps"].concat(),
+            ["INTO ", "main.", "flow_steps"].concat(),
+        ];
+        for src in [
+            include_str!("flow_engine.rs"),
+            include_str!("api_chat.rs"),
+            include_str!("api_flow.rs"),
+            include_str!("api_dispatch.rs"),
+            include_str!("api_migration.rs"),
+            include_str!("api.rs"),
+            include_str!("manage.rs"),
+        ] {
+            for needle in &needles {
+                assert!(!src.contains(needle), "遗留旧流程表 SQL：{needle} 于 {src:.20}");
             }
         }
     }
@@ -759,32 +1368,14 @@ mod tests {
         let fid = open_test_flow(&st, 1, 5);
         abandon_flow(&st, fid, 1, "superseded").unwrap();
         let db = st.db.lock().unwrap();
-        let (state, outcome): (i64, String) = db
-            .query_row(
-                "SELECT state, outcome FROM main.flows WHERE id=?1",
-                params![fid],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+        let raw: String = db
+            .query_row("SELECT payload FROM flow.flows WHERE id=?1", params![fid], |r| r.get(0))
             .unwrap();
-        assert_eq!(state, FLOW_ABANDONED, "发起人作废后应为抛弃态");
-        assert_eq!(outcome, "superseded");
-        let steps: i64 = db
-            .query_row(
-                "SELECT COUNT(*) FROM main.flow_steps WHERE flow_id=?1",
-                params![fid],
-                |r| r.get(0),
-            )
-            .unwrap();
-        // 取 seq 最大那一步：MAX(action) 是字典序（"submit" > "abandon"），会取错。
-        let action: String = db
-            .query_row(
-                "SELECT action FROM main.flow_steps WHERE flow_id=?1 ORDER BY seq DESC LIMIT 1",
-                params![fid],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(steps, 2, "时间轴应多出一条 abandon（不删历史）");
-        assert_eq!(action, "abandon");
+        let p = FlowPayload::decode(&raw).unwrap();
+        assert_eq!(p.state, FLOW_ABANDONED, "发起人作废后应为抛弃态");
+        assert_eq!(p.outcome, "superseded");
+        assert_eq!(p.steps.len(), 2, "时间轴应多出一条 abandon（不删历史）");
+        assert_eq!(p.steps.last().unwrap().action, "abandon");
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }

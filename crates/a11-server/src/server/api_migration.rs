@@ -312,7 +312,7 @@ fn reply(state: &AppState, mig: &MigrationRow, detail: &str) -> Vec<ServerMsg> {
     }]
 }
 
-/// 追加一步时间轴（flows.seq 与 flow_steps 同步推进）。
+/// 追加一步时间轴到流程单 payload（新库无 flow_steps，传棒时间轴编码在 payload）。
 fn push_step(
     tx: &rusqlite::Transaction<'_>,
     flow_id: i64,
@@ -322,18 +322,7 @@ fn push_step(
     note: &str,
     now: i64,
 ) -> Result<i64> {
-    let seq: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(seq),0)+1 FROM main.flow_steps WHERE flow_id=?1",
-        params![flow_id],
-        |r| r.get(0),
-    )?;
-    tx.execute(
-        "INSERT INTO main.flow_steps (flow_id,seq,from_holder,to_holder,action,note,at) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7)",
-        params![flow_id, seq, from, to, action, note, now],
-    )?;
-    tx.execute("UPDATE main.flows SET seq=?1 WHERE id=?2", params![seq, flow_id])?;
-    Ok(seq)
+    flow_engine::flow_append_step_in(tx, flow_id, from, to, action, note, now)
 }
 
 /// 读者名单：own 由 `resources.owner_id` 表达（调用方已更新，不再写读者表）；
@@ -484,18 +473,16 @@ fn propose_to_server(
                 params![anchor, crate::api_resource::ROLE_READ, server],
             )?;
         }
-        tx.execute(
-            "UPDATE main.flows SET state=?1, outcome=?2, closed_at=?3 WHERE id=?4",
-            params![
-                flow_engine::FLOW_CLOSED,
-                format!(
-                    "{label}移交完成：{} → 服务器 {}（自持，无搬运）",
-                    to_wire(from_owner),
-                    to_wire(server)
-                ),
-                now,
-                flow_id
-            ],
+        flow_engine::flow_mark_closed_in(
+            &tx,
+            flow_id,
+            flow_engine::FLOW_CLOSED,
+            &format!(
+                "{label}移交完成：{} → 服务器 {}（自持，无搬运）",
+                to_wire(from_owner),
+                to_wire(server)
+            ),
+            now,
         )?;
         push_step(
             &tx,
@@ -797,10 +784,7 @@ pub(crate) fn reject_migration(
             "UPDATE main.resource_migrations SET stage=?1, rejected_at=?2, note=?3 WHERE id=?4",
             params![STAGE_REJECTED, now, &why, mig_id],
         )?;
-        db.execute(
-            "UPDATE main.flows SET outcome=?1, closed_at=?2 WHERE id=?3",
-            params![&why, now, mig_id],
-        )?;
+        flow_engine::flow_set_outcome_in(&db, mig_id, &why, now)?;
     }
     state.audit(
         "migration_reject",
@@ -846,15 +830,7 @@ pub(crate) fn seal_migration(
     }
 
     // 第 2 步 排空：该资源不得再有流转中的流程（本移交单自身不算）
-    let pending: i64 = {
-        let db = state.db.lock().unwrap();
-        db.query_row(
-            "SELECT COUNT(*) FROM main.flows \
-             WHERE resource_id=?1 AND state=?2 AND id<>?3",
-            params![mig.resource_id, flow_engine::FLOW_ACTIVE, mig_id],
-            |r| r.get(0),
-        )?
-    };
+    let pending = flow_engine::flow_active_count_for_resource(state, mig.resource_id, mig_id)?;
     if pending > 0 {
         return Err(anyhow!(
             "还有 {pending} 条流程在该资源上流转，未排空；请先在老终端处置完再封存"
@@ -1032,20 +1008,18 @@ pub(crate) fn commit_migration(
             ],
         )?;
         sync_readers(&tx, anchor, mig.from_owner, mig.to_owner)?;
-        tx.execute(
-            "UPDATE main.flows SET state=?1, outcome=?2, closed_at=?3 WHERE id=?4",
-            params![
-                flow_engine::FLOW_CLOSED,
-                format!(
-                    "移交完成：{} → {}（终端 {} → {}）",
-                    to_wire(mig.from_owner),
-                    to_wire(mig.to_owner),
-                    to_wire(mig.from_terminal),
-                    to_wire(mig.to_terminal)
-                ),
-                now,
-                mig_id
-            ],
+        flow_engine::flow_mark_closed_in(
+            &tx,
+            mig_id,
+            flow_engine::FLOW_CLOSED,
+            &format!(
+                "移交完成：{} → {}（终端 {} → {}）",
+                to_wire(mig.from_owner),
+                to_wire(mig.to_owner),
+                to_wire(mig.from_terminal),
+                to_wire(mig.to_terminal)
+            ),
+            now,
         )?;
         push_step(
             &tx,
@@ -1107,14 +1081,12 @@ pub(crate) fn cancel_migration(
             "UPDATE main.resource_migrations SET stage=?1, note=?2 WHERE id=?3",
             params![STAGE_CANCELLED, format!("已取消：{reason}"), mig_id],
         )?;
-        tx.execute(
-            "UPDATE main.flows SET state=?1, outcome=?2, closed_at=?3 WHERE id=?4",
-            params![
-                flow_engine::FLOW_ABANDONED,
-                format!("移交取消：{reason}"),
-                now,
-                mig_id
-            ],
+        flow_engine::flow_mark_closed_in(
+            &tx,
+            mig_id,
+            flow_engine::FLOW_ABANDONED,
+            &format!("移交取消：{reason}"),
+            now,
         )?;
         push_step(&tx, mig_id, server, server, "cancel", reason, now)?;
         tx.commit()?;
@@ -1800,15 +1772,9 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(o, a11::db::PANGU_ID, "拒收后归属不得变化");
-            let fstate: i64 = db
-                .query_row(
-                    "SELECT state FROM main.flows WHERE id=?1",
-                    params![mig],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert_eq!(fstate, flow_engine::FLOW_ABANDONED);
         }
+        let fstate = flow_engine::flow_state(&st, mig).unwrap().unwrap();
+        assert_eq!(fstate, flow_engine::FLOW_ABANDONED);
         // 拒收后可以有新单
         assert!(propose_migration(&st, &pangu, &to_wire(2002), "500", "", "", "").is_ok());
         drop(st);

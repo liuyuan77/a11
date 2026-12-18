@@ -19,7 +19,7 @@
 //!
 //! - 流程 id 用 `IdKind::Flow`（0x0011），与资源 id 域彻底分开；
 //! - 状态用引擎的 1..5（流转中 / 办结 / 打回 / 抛弃 / 全盘否定）；
-//! - 时间轴落在 `flow_steps`，步骤可审计；增量内容放 `payload`（全量、体量小）；
+//! - 时间轴与增量内容都编码在流程单 `payload`（新库一张表、无 flow_steps）；
 //! - **过你了你已放弃权利**：resolve 后棒回到发起人，流程办结。
 
 use std::sync::Arc;
@@ -117,29 +117,14 @@ fn device_state(state: &AppState, machine_guid: &str) -> Result<(i64, bool)> {
 /// 用户反复登录会反复后台提交；这里**更新原单**而不是新建，
 /// 免得 `flows` 只增不减、`pull_flows` 撞 200 条上限。
 fn active_flow_of_same(state: &AppState, machine_guid: &str, initiator: i64) -> Result<Option<i64>> {
-    #[allow(clippy::type_complexity)]
-    let rows: Vec<(i64, String)> = {
-        let db = state.db.lock().unwrap();
-        let mut stmt = db.prepare(
-            "SELECT f.id, f.payload FROM main.flows f \
-             JOIN main.resource_types t ON t.id=f.type_id \
-             WHERE t.code=?1 AND f.state=?2 AND f.initiator_id=?3 \
-             ORDER BY f.id DESC LIMIT 100",
-        )?;
-        stmt.query_map(
-            params![
-                flow_engine::TYPE_IT_ASSET_CONFIRM,
-                flow_engine::FLOW_ACTIVE,
-                initiator
-            ],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?
-        .collect::<std::result::Result<Vec<_>, _>>()?
-    };
-    for (id, raw) in rows {
-        if let Ok(p) = ConfirmPayload::parse(&raw) {
+    let rows = flow_engine::flow_active_by_type(state, flow_engine::TYPE_IT_ASSET_CONFIRM)?;
+    for f in rows {
+        if f.owner_id != initiator {
+            continue;
+        }
+        if let Ok(p) = ConfirmPayload::parse(&f.content) {
             if p.device_id == machine_guid {
-                return Ok(Some(id));
+                return Ok(Some(f.id));
             }
         }
     }
@@ -153,50 +138,25 @@ fn active_flow_of_same(state: &AppState, machine_guid: &str, initiator: i64) -> 
 /// 引擎的权限校验（by==holder||by==initiator）会拒绝——这是系统级的取代，
 /// 不是人工作废。只改状态与时间轴，**不删行**（作废是事实，不是抹除）。
 fn supersede_others(state: &AppState, machine_guid: &str, by: i64, keep: i64) -> Result<usize> {
-    #[allow(clippy::type_complexity)]
-    let pending: Vec<(i64, String)> = {
-        let db = state.db.lock().unwrap();
-        let mut stmt = db.prepare(
-            "SELECT f.id, f.payload FROM main.flows f \
-             JOIN main.resource_types t ON t.id=f.type_id \
-             WHERE t.code=?1 AND f.state=?2 ORDER BY f.id DESC LIMIT 500",
-        )?;
-        let rows = stmt.query_map(
-            params![flow_engine::TYPE_IT_ASSET_CONFIRM, flow_engine::FLOW_ACTIVE],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()?
-    };
+    let pending = flow_engine::flow_active_by_type(state, flow_engine::TYPE_IT_ASSET_CONFIRM)?;
     let mut n = 0usize;
-    for (id, raw) in pending {
-        if id == keep {
+    for f in pending {
+        if f.id == keep {
             continue;
         }
-        if let Ok(p) = ConfirmPayload::parse(&raw) {
+        if let Ok(p) = ConfirmPayload::parse(&f.content) {
             if p.device_id == machine_guid {
                 let now = a11::util::datetime_i64();
                 let db = state.db.lock().unwrap();
-                let seq: i64 = db
-                    .query_row(
-                        "SELECT COALESCE(MAX(seq),0)+1 FROM main.flow_steps WHERE flow_id=?1",
-                        params![id],
-                        |r| r.get(0),
-                    )
-                    .unwrap_or(1);
-                db.execute(
-                    "UPDATE main.flows SET state=?1, seq=?2, outcome=?3, closed_at=?4 WHERE id=?5",
-                    params![
-                        flow_engine::FLOW_ABANDONED,
-                        seq,
-                        "superseded：同设备已有新的登录人提交，本条作废",
-                        now,
-                        id
-                    ],
+                flow_engine::flow_mark_closed_in(
+                    &db,
+                    f.id,
+                    flow_engine::FLOW_ABANDONED,
+                    "superseded：同设备已有新的登录人提交，本条作废",
+                    now,
                 )?;
-                db.execute(
-                    "INSERT INTO main.flow_steps (flow_id,seq,from_holder,to_holder,action,note,at) \
-                     VALUES (?1,?2,?3,?3,'abandon','同设备新提交取代',?4)",
-                    params![id, seq, by, now],
+                flow_engine::flow_append_step_in(
+                    &db, f.id, by, by, "abandon", "同设备新提交取代", now,
                 )?;
                 n += 1;
             }
@@ -243,20 +203,15 @@ pub(crate) fn submit_flow(
     if let Some(fid) = active_flow_of_same(state, guid, me_raw)? {
         {
             let db = state.db.lock().unwrap();
-            let seq: i64 = db.query_row(
-                "SELECT COALESCE(MAX(seq),0)+1 FROM main.flow_steps WHERE flow_id=?1",
-                params![fid],
-                |r| r.get(0),
-            )?;
-            db.execute(
-                "UPDATE main.flows SET payload=?1, seq=?2 WHERE id=?3",
-                params![payload, seq, fid],
-            )?;
-            db.execute(
-                "INSERT INTO main.flow_steps (flow_id,seq,from_holder,to_holder,action,note,at) \
-                 VALUES (?1,?2,?3,?3,'resubmit',?4,?5)",
-                params![fid, seq, me_raw, format!("重新采集提交（changes={count}）"),
-                        a11::util::datetime_i64()],
+            flow_engine::flow_set_content_in(&db, fid, &payload)?;
+            flow_engine::flow_append_step_in(
+                &db,
+                fid,
+                me_raw,
+                me_raw,
+                "resubmit",
+                &format!("重新采集提交（changes={count}）"),
+                a11::util::datetime_i64(),
             )?;
         }
         // 暂存行同步提交人：IT 确认时的默认归属要跟着最新提交走。
@@ -331,38 +286,25 @@ pub(crate) fn pull_flows(
     flow_engine::ensure_tables(state)?;
     let cursor = block_id_from_wire(since.trim()).unwrap_or(0);
     let take = limit.clamp(1, 200) as i64;
-    #[allow(clippy::type_complexity)]
-    let rows: Vec<(i64, i64, i64, String)> = {
-        let db = state.db.lock().unwrap();
-        let mut stmt = db.prepare(
-            "SELECT f.id, f.initiator_id, f.created_at, f.payload \
-             FROM main.flows f JOIN main.resource_types t ON t.id=f.type_id \
-             WHERE t.code=?1 AND f.holder_id=?2 AND f.state=?3 AND f.id>?4 \
-             ORDER BY f.id LIMIT ?5",
-        )?;
-        stmt.query_map(
-            params![
-                flow_engine::TYPE_IT_ASSET_CONFIRM,
-                me,
-                flow_engine::FLOW_ACTIVE,
-                cursor,
-                take + 1
-            ],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?
-        .collect::<std::result::Result<Vec<_>, _>>()?
-    };
+    let rows = flow_engine::flow_pull(
+        state,
+        flow_engine::TYPE_IT_ASSET_CONFIRM,
+        me,
+        flow_engine::FLOW_ACTIVE,
+        cursor,
+        take as usize + 1,
+    )?;
     let has_more = rows.len() as i64 > take;
     let mut flows = Vec::new();
-    for (id, sender, created_at, raw) in rows.into_iter().take(take as usize) {
-        let p = ConfirmPayload::parse(&raw)?;
+    for f in rows.into_iter().take(take as usize) {
+        let p = ConfirmPayload::parse(&f.content)?;
         flows.push(FlowView {
-            id: to_wire(id),
-            sender_id: to_wire(sender),
+            id: to_wire(f.id),
+            sender_id: to_wire(f.owner_id),
             device_id: p.device_id,
             delta: p.delta,
             base: p.base,
-            created_at: created_at.to_string(),
+            created_at: f.created_at.to_string(),
         });
     }
     Ok(vec![ServerMsg::Flows { flows, has_more }])
@@ -441,6 +383,9 @@ pub(crate) fn resolve_flow(
         .ok_or_else(|| anyhow!("流程 id 非法：{flow_id}"))?;
     flow_engine::ensure_tables(state)?;
     crate::api_resource::ensure_tables(state)?;
+    if !flow_engine::flow_is_type(state, flow_raw, flow_engine::TYPE_IT_ASSET_CONFIRM)? {
+        return Err(anyhow!("流程不存在或类型不符"));
+    }
 
     let requested = match owner_wire.trim() {
         "" => None,
@@ -456,17 +401,8 @@ pub(crate) fn resolve_flow(
         let mut db = state.db.lock().unwrap();
         let tx = db.transaction()?;
         // 只有当前 holder 能关自己的单（move 语义：不是你的就写不了）。
-        let row: Option<(i64, i64, i64, String)> = tx
-            .query_row(
-                "SELECT f.holder_id, f.state, f.initiator_id, f.payload \
-                 FROM main.flows f JOIN main.resource_types t ON t.id=f.type_id \
-                 WHERE f.id=?1 AND t.code=?2",
-                params![flow_raw, flow_engine::TYPE_IT_ASSET_CONFIRM],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .ok();
-        let (holder, fstate, initiator, raw) =
-            row.ok_or_else(|| anyhow!("流程不存在或类型不符"))?;
+        let (holder, fstate, initiator, raw) = flow_engine::flow_meta_in(&tx, flow_raw)?
+            .ok_or_else(|| anyhow!("流程不存在或类型不符"))?;
         if holder != me_raw {
             return Err(anyhow!("流程当前不在你手里（过你了你已放弃权利）"));
         }
@@ -563,27 +499,16 @@ pub(crate) fn resolve_flow(
             ],
         )?;
         // ④ 关单，棒回发起人。
-        let seq: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(seq),0)+1 FROM main.flow_steps WHERE flow_id=?1",
-            params![flow_raw],
-            |r| r.get(0),
-        )?;
-        tx.execute(
-            "UPDATE main.flows SET holder_id=?1, state=?2, seq=?3, outcome=?4, closed_at=?5 \
-             WHERE id=?6",
-            params![
-                initiator,
-                flow_engine::FLOW_CLOSED,
-                seq,
-                format!("确认完成：设备 {} 入库，owner={}", to_wire(tid), to_wire(owner)),
-                now,
-                flow_raw
-            ],
-        )?;
-        tx.execute(
-            "INSERT INTO main.flow_steps (flow_id,seq,from_holder,to_holder,action,note,at) \
-             VALUES (?1,?2,?3,?4,'back','确认入库，交出即失去写权',?5)",
-            params![flow_raw, seq, me_raw, initiator, now],
+        flow_engine::flow_close_with_to_in(
+            &tx,
+            flow_raw,
+            flow_engine::FLOW_CLOSED,
+            &format!("确认完成：设备 {} 入库，owner={}", to_wire(tid), to_wire(owner)),
+            me_raw,
+            initiator,
+            "back",
+            "确认入库，交出即失去写权",
+            now,
         )?;
         tx.commit()?;
         (payload.device_id, owner)
@@ -822,12 +747,9 @@ mod tests {
                 .unwrap();
             assert_eq!(state, 1, "暂存应置已入库");
             assert_eq!(req_owner, 300);
-            let fstate: i64 = db
-                .query_row(
-                    "SELECT state FROM main.flows WHERE id=?1",
-                    params![block_id_from_wire(&flow_id).unwrap()],
-                    |r| r.get(0),
-                )
+            drop(db);
+            let fstate = flow_engine::flow_state(&st, block_id_from_wire(&flow_id).unwrap())
+                .unwrap()
                 .unwrap();
             assert_eq!(fstate, flow_engine::FLOW_CLOSED, "确认后流程应办结");
         }
