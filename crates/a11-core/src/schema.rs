@@ -328,36 +328,11 @@ pub const RESOURCE_MODEL_SCHEMA: &str = "
              note TEXT NOT NULL DEFAULT '',
              created_at INTEGER NOT NULL
          );
-         CREATE INDEX IF NOT EXISTS idx_migrations_res
-             ON resource_migrations(resource_id, stage);
-         CREATE TABLE IF NOT EXISTS flows (
-             id INTEGER PRIMARY KEY,             -- kind = Flow（0x0011）
-             type_id INTEGER NOT NULL,           -- → resource_types.id（流程模板）
-             initiator_id INTEGER NOT NULL,      -- 发起者（人 / 服务器）
-             holder_id INTEGER NOT NULL,         -- 当前持有者：唯一可写者（move 语义）
-             resource_id INTEGER NOT NULL DEFAULT 0, -- 关联的完整资源（会话资源等）
-             correlation_id INTEGER NOT NULL DEFAULT 0, -- 聚合键（群消息 = message id）
-             state INTEGER NOT NULL,             -- 1 流转中 / 2 办结 / 3 打回 / 4 抛弃 / 5 全盘否定
-             seq INTEGER NOT NULL DEFAULT 1,
-             payload TEXT NOT NULL DEFAULT '',   -- 全量包与时序无关的负载（流程体量小，全量传输）
-             outcome TEXT NOT NULL DEFAULT '',   -- 结局说明
-             created_at INTEGER NOT NULL,
-             closed_at INTEGER
-         );
-         CREATE INDEX IF NOT EXISTS idx_flows_corr ON flows(correlation_id);
-         CREATE INDEX IF NOT EXISTS idx_flows_holder ON flows(holder_id, state);
-         CREATE TABLE IF NOT EXISTS flow_steps (
-             id INTEGER PRIMARY KEY AUTOINCREMENT,
-             flow_id INTEGER NOT NULL,
-             seq INTEGER NOT NULL,
-             from_holder INTEGER NOT NULL,
-             to_holder INTEGER NOT NULL,
-             action TEXT NOT NULL,
-             note TEXT NOT NULL DEFAULT '',
-             at INTEGER NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS idx_flow_steps_flow ON flow_steps(flow_id, seq);
-         -- 待确认设备（用户 2026-12-06 定调：IT 不确认，设备不入库）。
+        CREATE INDEX IF NOT EXISTS idx_migrations_res
+            ON resource_migrations(resource_id, stage);
+        -- 流程单已独立到流程库 flow.flows（§九·补二，5 列单表）；旧 12 列
+        -- main.flows / flow_steps 于批次3 移除，服务端与盘古均不再建。
+        -- 待确认设备（用户 2026-12-06 定调：IT 不确认，设备不入库）。
          -- 握手只把采集结果写进这张暂存表，id 预分配但不占 terminals；
          -- IT 确认（resolve_flow）时才把行搬进 terminals / res.terminals 并定 owner。
          CREATE TABLE IF NOT EXISTS terminal_requests (

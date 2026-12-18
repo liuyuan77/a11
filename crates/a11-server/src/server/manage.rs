@@ -433,12 +433,13 @@ struct IdentityTable {
 ///   （+ 指纹附表 `terminal_macs` / `terminal_disks`）；
 /// - 授权：`device_users`（机器给谁用）、`terminal_requests`（入台账前的暂存）；
 /// - 客体：`resource_types`（类型模板）、`resources`（`owner_id` 是归属唯一真源）；
-/// - 过程：`resource_migrations`（六步移交）、`flows` / `flow_steps`（棒在谁手上）；
+/// - 过程：`resource_migrations`（六步移交）、`flows`（独立流程库，棒在谁手上）；
 /// - 审计：`app_log`（真源在信息中心 a11_info.db，中心库内为运行副本）。
 ///
 /// **不在此清单**：IT 资产台账关系副本（it_terminals / 显示器 / it_assets）已废除，
 /// 资产信息只在 `chain` 库的增量链；显示器已不在终端身份确认名单、中心不收录。
-/// macs / disks 是认定锚点（非资产副本），列在「主体」分组。会话表在 `a11_message.db`。
+/// macs / disks 是认定锚点（非资产副本），列在「主体」分组。会话库 a11_message.db
+/// 与独立组表已废除；旧 flow_steps 时间轴随批次3 下线，流程单只在 flow.flows。
 const READABLE_TABLE_NAMES: &[&str] = &[
     "users",
     "departments",
@@ -452,7 +453,6 @@ const READABLE_TABLE_NAMES: &[&str] = &[
     "resources",
     "resource_migrations",
     "flows",
-    "flow_steps",
     "app_log",
 ];
 
@@ -464,7 +464,7 @@ fn table_group(name: &str) -> &'static str {
         | "terminal_disks" => "主体",
         "device_users" | "terminal_requests" => "授权",
         "resource_types" | "resources" => "客体",
-        "resource_migrations" | "flows" | "flow_steps" => "过程",
+        "resource_migrations" | "flows" => "过程",
         _ => "审计",
     }
 }
@@ -653,42 +653,18 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             mac_cols: &[],
             guid_cols: &[],
         },
-        // 流程：holder_id 是当前唯一写权持有者（move 语义，过手即失去权利）。
+        // 流程单：独立流程库 flow.flows 一张表 5 列（owner/id/type/to/payload）。
+        // 旧 holder/resource/correlation/state/seq/时间轴都编码在 payload 的兼容 JSON 里。
         "flows" => IdentityTable {
-            label: "流程实例：holder_id = 当前唯一写权持有者（move 语义，过手即失去权利）；holder 可以是人、服务器或群",
-            headers: &[
-                "流程 id", "类型", "发起者", "发起者种类", "当前持有者", "持有者种类",
-                "关联资源", "聚合键", "状态", "步号", "结局", "创建时间", "办结时间",
-            ],
-            sql: "SELECT f.id, COALESCE(t.name, ''), f.initiator_id, \
-                  CASE (f.initiator_id >> 48) & 0x3FFF \
-                    WHEN 0 THEN '用户' WHEN 16 THEN '服务器' WHEN 18 THEN '群' ELSE '其它' END, \
-                  f.holder_id, \
-                  CASE (f.holder_id >> 48) & 0x3FFF \
-                    WHEN 0 THEN '用户' WHEN 16 THEN '服务器' WHEN 18 THEN '群' ELSE '其它' END, \
-                  f.resource_id, f.correlation_id, \
-                  CASE f.state WHEN 1 THEN '流转中' WHEN 2 THEN '办结' WHEN 3 THEN '打回' \
-                               WHEN 4 THEN '抛弃' WHEN 5 THEN '全盘否定' ELSE CAST(f.state AS TEXT) END, \
-                  f.seq, f.outcome, f.created_at, f.closed_at \
-                  FROM flows f LEFT JOIN resource_types t ON t.id = f.type_id \
+            label: "流程单（独立流程库）：owner_id=拥有人，to_id=下一棒接棒人；旧列与回程时间轴编码在 payload",
+            headers: &["流程 id", "类型", "拥有者 owner_id", "接棒人 to_id", "payload 字节"],
+            sql: "SELECT f.id, COALESCE(t.code, ''), f.owner_id, f.to_id, length(f.payload) \
+                  FROM flow.flows f LEFT JOIN main.resource_types t ON t.id = f.type_id \
                   ORDER BY f.id DESC",
             decode_card_col: None,
-            time_cols: &[11, 12],
+            time_cols: &[],
             id_time_cols: &[],
-            wire_cols: &[0, 2, 4, 6, 7],
-            cpu_cols: &[],
-            mac_cols: &[],
-            guid_cols: &[],
-        },
-        "flow_steps" => IdentityTable {
-            label: "流程时间轴：每一步谁把棒交给谁、做了什么（只追加，不删行）",
-            headers: &["#", "流程 id", "步号", "由", "交给", "动作", "备注", "时间"],
-            sql: "SELECT id, flow_id, seq, from_holder, to_holder, action, note, at \
-                  FROM flow_steps ORDER BY flow_id, seq",
-            decode_card_col: None,
-            time_cols: &[7],
-            id_time_cols: &[],
-            wire_cols: &[1, 3, 4],
+            wire_cols: &[0, 2, 3],
             cpu_cols: &[],
             mac_cols: &[],
             guid_cols: &[],
@@ -758,13 +734,10 @@ const EXPECTED_IDENTITY_SCHEMA: &[(&str, &[&str])] = &[
         "resource_migrations",
         &["id", "resource_id", "from_owner", "to_owner", "stage", "sealed_until"],
     ),
+    // 流程单：独立流程库 flow.flows（5 列），校验时按表名选 flow 库而非 main。
     (
         "flows",
-        &["id", "type_id", "initiator_id", "holder_id", "resource_id", "state"],
-    ),
-    (
-        "flow_steps",
-        &["id", "flow_id", "seq", "from_holder", "to_holder", "action", "at"],
+        &["owner_id", "id", "type_id", "to_id", "payload"],
     ),
 ];
 
@@ -824,8 +797,10 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
 
     let mut schema_view = Vec::new();
     for (table, expected) in EXPECTED_IDENTITY_SCHEMA {
+        // 流程单在独立流程库 flow.flows（批次3），其余表在中心库 main。
+        let schema = if *table == "flows" { "flow" } else { "main" };
         let actual: Vec<String> = {
-            let mut stmt = db.prepare(&format!("PRAGMA main.table_info({table})"))?;
+            let mut stmt = db.prepare(&format!("PRAGMA {schema}.table_info({table})"))?;
             stmt.query_map([], |r| r.get::<_, String>(1))?
                 .collect::<std::result::Result<Vec<_>, _>>()?
         };
@@ -846,9 +821,14 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
             .map(|s| s.to_string())
             .collect();
         let rows: i64 = db
-            .query_row(&format!("SELECT COUNT(*) FROM main.{table}"), [], |r| r.get(0))
+            .query_row(&format!("SELECT COUNT(*) FROM {schema}.{table}"), [], |r| r.get(0))
             .unwrap_or(0);
-        let ok = main_tables.iter().any(|t| t == *table) && missing.is_empty() && legacy.is_empty();
+        let present = if *table == "flows" {
+            flow_tables.iter().any(|t| t == *table)
+        } else {
+            main_tables.iter().any(|t| t == *table)
+        };
+        let ok = present && missing.is_empty() && legacy.is_empty();
         schema_view.push(json!({
             "table": table,
             "expected": expected,
@@ -1158,8 +1138,9 @@ mod tests {
         }
         // 结构核对清单也必须与实库一致（否则总览会一直标红）。
         for (table, expected) in EXPECTED_IDENTITY_SCHEMA {
+            let schema = if *table == "flows" { "flow" } else { "main" };
             let actual: Vec<String> = conn
-                .prepare(&format!("PRAGMA main.table_info({table})"))
+                .prepare(&format!("PRAGMA {schema}.table_info({table})"))
                 .unwrap()
                 .query_map([], |r| r.get::<_, String>(1))
                 .unwrap()

@@ -336,8 +336,9 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
         "users", "terminals", "departments", "department_members", APP_LOG_TABLE,
         "terminal_macs", "terminal_disks",
         // 群=部门、好友=员工：部门树与主表即 principal，无独立 groups/relations。
-        // 资源模型（owner / 流程）与 server_info：结构由盘古建，服务端只校验。
-        "server_info", "resource_types", "resources", "flows", "flow_steps",
+        // 资源模型（owner）与 server_info：结构由盘古建，服务端只校验。
+        // 流程单已独立到 flow.flows（批次3 移除 main.flows / flow_steps），在 open_db 单独校验。
+        "server_info", "resource_types", "resources",
         "terminal_requests", "device_users",
     ];
     for table in main_tables {
@@ -430,10 +431,11 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
             }
         }
     }
-    // 聊天正文/游标与独立组表全部废除：残留旧库一律拒绝，走盘古重建。
-    for table in ["messages", "msg_cursors", "groups", "relations"] {
+    // 聊天正文/游标、独立组表、旧流程表全部废除：残留旧库一律拒绝，走盘古重建。
+    // 旧 main.flows / flow_steps 已随批次3 下线，流程单只在独立流程库 flow.flows。
+    for table in ["messages", "msg_cursors", "groups", "relations", "flows", "flow_steps"] {
         if count_table(conn, "main", table)? > 0 {
-            bail!("身份库不应含已废除的会话/组表 {table}；请用盘古工具重建库");
+            bail!("身份库不应含已废除的会话/组/旧流程表 {table}；请用盘古工具重建库");
         }
     }
     Ok(())
@@ -489,11 +491,12 @@ fn init_db_at(
     conn.execute_batch(RESOURCE_MODEL_SCHEMA)
         .context("创建资源模型表失败")?;
 
-    // 身份库不得残留已废除的聊天正文/游标/独立组表：有则拒绝，避免静默丢数据。
-    // 群=部门、好友=员工，principal 用 departments/department_members/users 表达。
-    for table in ["messages", "msg_cursors", "groups", "relations"] {
+    // 身份库不得残留已废除的聊天正文/游标/独立组表/旧流程表：有则拒绝，避免静默丢数据。
+    // 群=部门、好友=员工，principal 用 departments/department_members/users 表达；
+    // 流程单只在独立流程库 flow.flows（批次3 移除 main.flows / flow_steps）。
+    for table in ["messages", "msg_cursors", "groups", "relations", "flows", "flow_steps"] {
         if count_table(&conn, "main", table)? > 0 {
-            bail!("身份库内发现已废除的会话/组表 main.{table}，请用盘古重建库");
+            bail!("身份库内发现已废除的会话/组/旧流程表 main.{table}，请用盘古重建库");
         }
     }
 
@@ -910,7 +913,7 @@ mod tests {
     use crate::util::hash_password;
 
     #[test]
-    fn flow_db_is_single_table_with_five_columns_and_old_main_stays() {
+    fn flow_db_is_single_table_with_five_columns_and_old_main_gone() {
         let dir = std::env::temp_dir().join(format!(
             "a11_flow_db_test_{}_{}",
             std::process::id(),
@@ -951,15 +954,17 @@ mod tests {
             ],
             "5 列顺序：owner_id/id/type_id/to_id/payload"
         );
-        // 过渡双轨：调度库 main 内旧的 12 列 flows 原状保留给老代码。
-        let main_cols: Vec<String> = conn
-            .prepare("PRAGMA main.table_info(flows)")
-            .unwrap()
-            .query_map([], |r| r.get::<_, String>(1))
-            .unwrap()
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .unwrap();
-        assert_eq!(main_cols.len(), 12, "老 main.flows 保持 12 列原状");
+        // 批次3：调度库 main 内旧的 flows / flow_steps 已随老代码下线移除。
+        for old in ["flows", "flow_steps"] {
+            let n: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM main.sqlite_master WHERE type='table' AND name=?1",
+                    [old],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 0, "旧表 main.{old} 不应再建");
+        }
         drop(conn);
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1476,7 +1481,15 @@ mod tests {
                 assert_eq!(count_table(&conn, "main", table).unwrap(), 1, "组织表应在中心库");
             }
             // 会话库整体废除：正文/游标/独立组表都不应出现在中心库。
-            for table in ["messages", "msg_cursors", "groups", "relations"] {
+            // 批次3 起旧流程表 flows / flow_steps 也移除，流程单只在 flow.flows。
+            for table in [
+                "messages",
+                "msg_cursors",
+                "groups",
+                "relations",
+                "flows",
+                "flow_steps",
+            ] {
                 assert_eq!(count_table(&conn, "main", table).unwrap(), 0, "{table} 已废除");
             }
             // v3.7：app_log 真源在信息中心 info，中心 main 为运行副本。
