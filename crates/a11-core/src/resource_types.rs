@@ -27,16 +27,26 @@ pub struct ResourceTypeSeed {
     pub storage_mode: i64,
 }
 
-/// 开天标准清单。三类业务资源 + 两类基础流程模板。
+/// 通讯录聊天的资源类型号（**代码内置，非插件**）。
 ///
-/// - res_hr / res_it / res_identity：三个广义资源大类，各自是 `main.resources`
-///   一行、增量链一条（hr/it/identity）。
-/// - 流程模板 id 从 100 起，与资源大类 id（1/2/3）错开，便于人肉核对。
+/// 聊天正文以流程单 payload 在 flow 库在途缓存，网页端只读、投递到客户端即清
+/// （2026-12-18 定调）。取 5，接在四个资源大类 1/2/3/4 之后；消息流程单的
+/// `type_id` 恒为此号（服务端 `type_id()` 对 `chat` 特判，不走动态播种），网页端
+/// 据此只读 flow 库。与 IdKind 内置类型一样是代码常量，不占插件动态 id 空间。
+pub const RESOURCE_TYPE_CHAT: i64 = 5;
+
+/// 开天标准清单。四类资源大类 + 通讯录聊天。
+///
+/// - res_hr / res_it / res_identity / res_info：四个广义资源大类，各自是 `main.resources`
+///   一行、增量链一条（hr/it/identity/info）。
+/// - chat：通讯录聊天（id=5，见 [`RESOURCE_TYPE_CHAT`]），正文走流程单全量包。
+/// - 流程模板 id 从 100 起，与资源大类 id（1/2/3/4/5）错开，便于人肉核对。
 pub const STANDARD_RESOURCE_TYPES: &[ResourceTypeSeed] = &[
     ResourceTypeSeed { id: 1, code: "res_hr", name: "人事资源", storage_mode: 1 },
     ResourceTypeSeed { id: 2, code: "res_it", name: "IT资源", storage_mode: 1 },
     ResourceTypeSeed { id: 3, code: "res_identity", name: "身份库资源", storage_mode: 2 },
     ResourceTypeSeed { id: 4, code: "res_info", name: "信息中心资源", storage_mode: 2 },
+    ResourceTypeSeed { id: RESOURCE_TYPE_CHAT, code: "chat", name: "通讯录聊天", storage_mode: 2 },
 ];
 
 /// 盘古建库时播种标准资源类型（幂等：已有 code 或 id 不覆盖）。
@@ -104,11 +114,13 @@ mod tests {
         let conn = crate::db::create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
 
         let first = list_resource_types(&conn).unwrap();
-        assert_eq!(first.len(), 4, "开天应播种 4 条标准资源类型");
+        assert_eq!(first.len(), 5, "开天应播种 5 条标准资源类型");
         assert_eq!(first[0].1, "res_hr");
         assert_eq!(first[1].1, "res_it");
         assert_eq!(first[2].1, "res_identity");
         assert_eq!(first[3].1, "res_info");
+        assert_eq!(first[4].1, "chat", "通讯录聊天固定号常量已播种");
+        assert_eq!(first[4].0, RESOURCE_TYPE_CHAT);
 
         // 再播种一次应全部忽略，不新增、不覆盖。
         let changed = seed_resource_types(&conn).unwrap();

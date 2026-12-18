@@ -58,7 +58,10 @@ pub(crate) const STORAGE_FULL: i64 = 2;
 /// 内置流程 / 资源类型编码。新增类型只加一条 `resource_types` 记录，
 /// **不占 IdKind**——kind 只有 14 位，业务差异用类型记录表达。
 pub(crate) const TYPE_CHAT_CONV: &str = "chat_conv";
-pub(crate) const TYPE_CHAT_MESSAGE: &str = "chat_message";
+/// 通讯录聊天消息：code 与开天播种的 `chat` 对齐，`type_id` 恒为
+/// `a11::resource_types::RESOURCE_TYPE_CHAT`（5）。网页端据此固定号只读 flow 库，
+/// 不再依赖运行时动态播种的时间戳 id（2026-12-18 定调）。
+pub(crate) const TYPE_CHAT_MESSAGE: &str = "chat";
 pub(crate) const TYPE_CHAT_RECALL: &str = "chat_recall";
 pub(crate) const TYPE_IT_ASSET_CONFIRM: &str = "it_asset_confirm";
 
@@ -261,6 +264,19 @@ pub(crate) fn server_id(state: &AppState) -> Result<i64> {
 /// 后到的请求会拿到先到者写入的 id，而不是自己内存里那个没用上的。
 pub(crate) fn type_id(state: &AppState, code: &str, name: &str, storage_mode: i64) -> Result<i64> {
     ensure_tables(state)?;
+    // 通讯录聊天是**代码内置的资源类型号**（RESOURCE_TYPE_CHAT=5），不是插件：
+    // 恒用固定号，并按固定 id 幂等补种（供 list_flows 跨库 JOIN 取 code/name），
+    // 绝不走下面的 IdKind::ResourceKind 动态分配。旧库没播种也不影响。
+    if code == TYPE_CHAT_MESSAGE {
+        let builtin = a11::resource_types::RESOURCE_TYPE_CHAT;
+        let db = state.db.lock().unwrap();
+        db.execute(
+            "INSERT OR IGNORE INTO main.resource_types (id,code,name,storage_mode) \
+             VALUES (?1,?2,?3,?4)",
+            params![builtin, code, name, storage_mode],
+        )?;
+        return Ok(builtin);
+    }
     let lookup = |state: &AppState| -> Result<Option<i64>> {
         let db = state.db.lock().unwrap();
         Ok(db
@@ -960,7 +976,8 @@ pub(crate) fn flow_meta(state: &AppState, id: i64) -> Result<Option<(i64, i64, i
 // 消息 id 仍用 `IdKind::Resource`（前端协议不变），与流程单 id（IdKind::Flow）
 // 分离：FlowSpec.correlation_id 存 message id，用于把撤回单与上行单关联。
 
-/// 把一条聊天消息存成 `chat_message` 流程单（上行即闭环，服务器收到即安全发出）。
+/// 把一条聊天消息存成 `chat` 流程单（内置资源类型号 5）：服务器在 flow 库缓存，
+/// 闭环时回程交默认终端签收（终点由调用方 close_flow 指定）。
 /// 返回流程 id；消息正文完整落在 payload.content。
 pub(crate) fn store_chat_message(state: &AppState, msg: &Message) -> Result<i64> {
     let me_raw = crate::util::to_raw(&msg.sender_id)?;
@@ -1397,6 +1414,30 @@ mod tests {
         let fid = open_test_flow(&st, 1, 5);
         close_flow(&st, fid, FLOW_CLOSED, "办结", 5, 1, "back", "棒回发起人").unwrap();
         assert!(abandon_flow(&st, fid, 1, "x").is_err(), "已办结不得再作废");
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 守护（2026-12-18 定调）：通讯录聊天是代码内置的资源类型号，不是插件。
+    /// `type_id` 对 `chat` 恒返回固定 5，且 resource_types 里按固定 id 补种一条，
+    /// 不占 IdKind::ResourceKind 的动态 id 空间。
+    #[test]
+    fn chat_type_id_is_builtin_fixed_five() {
+        let (st, dir) = slim_state("chat_type_builtin");
+        let got = type_id(&st, TYPE_CHAT_MESSAGE, "通讯录聊天", STORAGE_FULL).unwrap();
+        assert_eq!(got, a11::resource_types::RESOURCE_TYPE_CHAT);
+        assert_eq!(got, 5, "聊天类型号必须是内置固定 5");
+        let (code, name): (String, String) = {
+            let db = st.db.lock().unwrap();
+            db.query_row(
+                "SELECT code,name FROM main.resource_types WHERE id=?1",
+                params![got],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(code, TYPE_CHAT_MESSAGE);
+        assert_eq!(name, "通讯录聊天");
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
     }

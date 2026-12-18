@@ -7,9 +7,11 @@
 //!
 //! 服务器无聊天库：`a11_message.db`、`messages`、`msg_cursors` 全部废除。
 //! 聊天正文就是 `chat_message` 流程单 payload 里的 content（§三·补二 / §八）：
-//! - 发送 = 上行即闭环，正文存进流程单，服务器收到即"安全发出"；
-//! - 历史 / 增量 = 从流程单还原，不靠送达游标（§七）；
-//! - 撤回 = 同一张单追加回程，按窗口判定，把 payload 内消息 state 标 2。
+//! - 发送 = 正文存进 `chat` 流程单（内置资源类型号 5），服务器在 flow 库缓存，
+//!   闭环时回程交**发件人默认终端**签收；无默认终端则在入库前阻断、错误回网页；
+//! - 历史 / 增量 = 网页端只读 flow 库从流程单还原，不靠送达游标、不能改/不能回"收到"（§七）；
+//! - 撤回 = 同一事项的第二次流程循环，回程终点同样设在默认终端，按窗口判定，
+//!   把 payload 内消息 state 标 2。
 //!
 //! 长期留存是女娲桌面落地时的客户端本地库（消息=发送者/流程 id/流程 payload），
 //! 服务器只在途保留、闭环即清。当前 demo 前端的历史/增量仍从流程单读取以维持可用。
@@ -216,6 +218,16 @@ pub(crate) fn send_message(
         (members, sender_name)
     };
 
+    // 默认终端 = 本条消息流程的回程终点。无默认终端时在流程库接收**之前**阻断，
+    // 错误由调用方统一回原网页（2026-12-18 定调）：网页无设备、不能 ack，
+    // 回程必须有 BindDevice 的默认终端承接，否则不让这条单进 flow 库。
+    let terminal = {
+        let db = state.db.lock().unwrap();
+        crate::api_sync::owner_primary_terminal(&db, me_raw)?
+    };
+    let terminal = terminal
+        .ok_or_else(|| anyhow!("你没有默认终端，无法发送消息（回程需交默认终端签收）"))?;
+
     let id = state.new_id(IdKind::Resource);
     let msg = Message {
         id: id.clone(),
@@ -227,8 +239,9 @@ pub(crate) fn send_message(
         state: MSG_OK,
     };
 
-    // 上行即闭环：聊天正文存进 `chat_message` 流程单 payload（服务器不留独立正文表）。
-    // 服务器收到即闭环，这一刻就是"安全发出"，与对方读没读无关。
+    // 上行即闭环：聊天正文存进 `chat` 流程单 payload（服务器不留独立正文表）。
+    // 服务器先在 flow 库缓存这一棒，闭环时回程交**发件人的默认终端**签收，
+    // 与对方读没读无关（终端签收后再由客户端本地库承载长期留存）。
     let flow_id = flow_engine::store_chat_message(state, &msg)?;
     let server = flow_engine::server_id(state)?;
     flow_engine::close_flow(
@@ -237,9 +250,9 @@ pub(crate) fn send_message(
         FLOW_CLOSED,
         "sent",
         server,
-        server,
+        terminal,
         "ack",
-        "服务器收到即安全发出",
+        "回程交发件人默认终端签收",
     )?;
 
     // 实时推送：只对**在线**会话推一次，离线者由客户端本地库/后续增量承载。
@@ -301,6 +314,15 @@ pub(crate) fn recall_message(
         return Err(anyhow!("消息已撤回"));
     }
 
+    // 撤回是同一事项的**第二次流程循环**：第一棒仍交服务器判窗口，回程终点
+    // 同样设在发件人的默认终端（与上行一致，网页不签收）。无默认终端则阻断。
+    let terminal = {
+        let db = state.db.lock().unwrap();
+        crate::api_sync::owner_primary_terminal(&db, me_raw)?
+    };
+    let terminal = terminal
+        .ok_or_else(|| anyhow!("你没有默认终端，无法撤回消息（回程需交默认终端签收）"))?;
+
     let server = flow_engine::server_id(state)?;
     let conv_res =
         flow_engine::ensure_conv_resource(state, conv_raw, &conv_name_of(state, conv_raw)?)?;
@@ -335,8 +357,9 @@ pub(crate) fn recall_message(
     };
 
     let action = if verdict == "rejected" { "reject" } else { "back" };
+    // 回程终点 = 默认终端（第二次循环按默认终端设定实施），不再是发起人本人。
     flow_engine::close_flow(
-        state, flow_id, flow_state, outcome, server, me_raw, action, &detail,
+        state, flow_id, flow_state, outcome, server, terminal, action, &detail,
     )?;
     if verdict == "recalled" {
         // 回程写回同一张单的 payload：把上行 chat_message 单里的消息 state 标 2。
@@ -484,4 +507,162 @@ pub(crate) fn pull_blocks(
         blocks.push(cs);
     }
     Ok(vec![ServerMsg::Deltas { deltas: blocks, has_more }])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use a11::model::SystemTimeId;
+    use std::time::Duration;
+
+    fn test_state(tag: &str) -> (AppState, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("a11_chat_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("a11_center.db");
+        let mut ids = SystemTimeId::new(0);
+        let conn = a11::db::create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
+        let cfg = crate::config::SecurityConfig {
+            tls: false,
+            tls_cert: String::new(),
+            tls_key: String::new(),
+            public_https: false,
+            allowed_origins: Vec::new(),
+            session_ttl: Duration::from_secs(3600),
+            login_max_fail: 5,
+            pangu_login_max_fail: 3,
+            ip_login_max_fail: 20,
+            login_lock: Duration::from_secs(60),
+            audit_log: String::new(),
+        };
+        (AppState::new(conn, ids, cfg, None), dir)
+    }
+
+    fn add_user(state: &AppState, id: i64, name: &str) {
+        let db = state.db.lock().unwrap();
+        db.execute(
+            "INSERT INTO main.users (id,password,name) VALUES (?1,'x',?2)",
+            params![id, name],
+        )
+        .unwrap();
+    }
+
+    fn session(state: &AppState, uid: &str) -> Arc<Session> {
+        let s = Arc::new(Session::default());
+        state.bind_session("t-chat", &s, uid.to_string());
+        s
+    }
+
+    /// 建一个 2 人会话（部门=conv），加两名成员。
+    fn setup_conv(state: &AppState, conv: i64, users: &[i64]) {
+        let db = state.db.lock().unwrap();
+        db.execute(
+            "INSERT INTO main.departments (id,name) VALUES (?1,'测试会话')",
+            params![conv],
+        )
+        .unwrap();
+        for &u in users {
+            db.execute(
+                "INSERT INTO main.department_members (user_id,dept_id) VALUES (?1,?2)",
+                params![u, conv],
+            )
+            .unwrap();
+        }
+    }
+
+    fn add_terminal(state: &AppState, id: i64, owner: i64) {
+        let guid = a11::util::guid_text_to_blob("00112233445566778899aabbccddeeff");
+        let db = state.db.lock().unwrap();
+        db.execute(
+            "INSERT INTO main.terminals (id,machine_guid,owner,state) VALUES (?1,?2,?3,0)",
+            params![id, guid, owner],
+        )
+        .unwrap();
+    }
+
+    /// 查某条流程单闭环后的 to_id（回程终点）。
+    fn flow_to_id(state: &AppState, flow_id: i64) -> i64 {
+        let db = state.db.lock().unwrap();
+        db.query_row("SELECT to_id FROM flow.flows WHERE id=?1", params![flow_id], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// 守护（2026-12-18 定调）：无默认终端时发送必须在流程库接收前阻断，错误回原网页。
+    #[test]
+    fn send_blocked_without_default_terminal() {
+        let (st, dir) = test_state("send_no_terminal");
+        add_user(&st, 100, "甲");
+        setup_conv(&st, 200, &[100]);
+        let s = session(&st, "100");
+        let conv = to_wire(200);
+        let err = send_message(&st, &s, &conv, "你好").unwrap_err();
+        assert!(err.to_string().contains("默认终端"), "错误应提示默认终端：{err}");
+        // 库里不得留下任何 chat 流程单（接收前阻断）
+        let n: i64 = {
+            let db = st.db.lock().unwrap();
+            db.query_row(
+                "SELECT COUNT(*) FROM flow.flows f JOIN main.resource_types t \
+                 ON t.id=f.type_id WHERE t.code='chat'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(n, 0, "无默认终端时不得写入任何 chat 流程单");
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 守护：有默认终端时可发送，闭环回程终点=默认终端（不是服务器自己）。
+    #[test]
+    fn send_return_path_ends_at_default_terminal() {
+        let (st, dir) = test_state("send_with_terminal");
+        add_user(&st, 100, "甲");
+        setup_conv(&st, 200, &[100]);
+        add_terminal(&st, 5001, 100);
+        let s = session(&st, "100");
+        let conv = to_wire(200);
+        let out = send_message(&st, &s, &conv, "你好").unwrap();
+        let fid = out.iter().find_map(|m| match m {
+            ServerMsg::MessageAck { flow_id, .. } => to_raw(flow_id).ok(),
+            _ => None,
+        })
+        .expect("应返回 MessageAck");
+        assert_eq!(flow_to_id(&st, fid), 5001, "回程终点必须是发件人默认终端");
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 守护：撤回是第二次流程循环，回程终点同样设在默认终端。
+    #[test]
+    fn recall_return_path_ends_at_default_terminal() {
+        let (st, dir) = test_state("recall_terminal");
+        add_user(&st, 100, "甲");
+        setup_conv(&st, 200, &[100]);
+        add_terminal(&st, 5001, 100);
+        let s = session(&st, "100");
+        let conv = to_wire(200);
+        let out = send_message(&st, &s, &conv, "你好").unwrap();
+        let mid = out.iter().find_map(|m| match m {
+            ServerMsg::MessageAck { message_id, .. } => Some(message_id.clone()),
+            _ => None,
+        })
+        .expect("应返回 MessageAck");
+        recall_message(&st, &s, &conv, &mid).unwrap();
+        // 撤回单是 chat_recall 类型的最后一条；其 to_id 应为默认终端。
+        let db = st.db.lock().unwrap();
+        let (rid, to_id): (i64, i64) = db
+            .query_row(
+                "SELECT f.id,f.to_id FROM flow.flows f JOIN main.resource_types t \
+                 ON t.id=f.type_id WHERE t.code='chat_recall' ORDER BY f.id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        drop(db);
+        assert!(rid > 0);
+        assert_eq!(to_id, 5001, "撤回回程终点必须是默认终端");
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
