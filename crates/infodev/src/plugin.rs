@@ -10,11 +10,18 @@
 //!
 //! 插件不自己写库：`WriteRequest` 只是把请求回给宿主，由服务端按资源 owner +
 //! 设备确权判定。AI 只做语义对齐与提示，确认权在 IT 人员。
-//! 本阶段为骨架：Prepare/Activate 记录版本与 epoch，完整两阶段同步启用留下一阶段。
+//!
+//! ## 两阶段同步启用
+//! 版本协商交给 [`a11_plugin::ActivationGate`]：Prepare 只备妥不启用，
+//! Activate 收到统一 epoch 才原子切换；低版本 / 失联 / 旧 epoch 一律拒绝，
+//! 保证插件分发到位后各端对同一数据解读一致（口径见 a11-plugin::sync）。
 
 use std::io::{self, BufRead, Write};
 
-use a11_plugin::{Capability, HostMsg, Plugin, PluginMsg, RES_IT_TYPE_ID};
+use a11_plugin::{
+    Capability, HostMsg, Plugin, PluginMsg, PrepareOutcome, RES_IT_TYPE_ID,
+};
+use a11_plugin::sync::{now_ms, ActivationGate, GateError};
 
 /// infodev 的插件身份（进程内实现，与宿主侧 ExternalPlugin 描述对应）。
 pub struct InfodevPlugin;
@@ -52,14 +59,23 @@ where
 {
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut out = stdout.lock();
+    run_protocol(stdin.lock(), stdout.lock(), on_open_window)
+}
 
-    // 握手：报插件号与协议版本。
-    emit(&mut out, &PluginMsg::Ready { type_id: RES_IT_TYPE_ID, version: 1 })?;
+/// 协议循环核心：reader/writer 可注入，便于离线单测完整两阶段流程。
+fn run_protocol<R, W, F>(reader: R, mut out: W, on_open_window: F) -> io::Result<()>
+where
+    R: BufRead,
+    W: Write,
+    F: Fn(Option<String>, Option<String>) -> Result<(), String> + Send + Sync,
+{
+    // 激活闸门：版本协商、原子切换、失联 / 低版本拒绝全权交给它。
+    let mut gate = ActivationGate::new();
 
-    let mut version = 1u64;
-    let mut model_dir = String::new();
-    for line in stdin.lock().lines() {
+    // 握手：报插件号与当前已激活版本（未激活为 0）。
+    emit(&mut out, &PluginMsg::Ready { type_id: RES_IT_TYPE_ID, version: gate.active_version().unwrap_or(0) })?;
+
+    for line in reader.lines() {
         let line = line?;
         if line.trim().is_empty() {
             continue;
@@ -73,16 +89,45 @@ where
         };
         match msg {
             HostMsg::Handshake {} => {
-                emit(&mut out, &PluginMsg::Ready { type_id: RES_IT_TYPE_ID, version })?;
+                emit(
+                    &mut out,
+                    &PluginMsg::Ready {
+                        type_id: RES_IT_TYPE_ID,
+                        version: gate.active_version().unwrap_or(0),
+                    },
+                )?;
             }
             HostMsg::Prepare { version: v, model_dir: dir } => {
-                version = v;
-                model_dir = dir;
-                // 骨架：不实际加载规则包，只确认收到。模型目录存在性由核心链路校验。
-                emit(&mut out, &PluginMsg::Prepared { version })?;
+                // 阶段一：只备妥，不启用；低版本被 gate 拒绝。
+                match gate.prepare(v, dir, now_ms()) {
+                    Ok(PrepareOutcome::Prepared { version }) => {
+                        emit(&mut out, &PluginMsg::Prepared { version })?;
+                    }
+                    Ok(PrepareOutcome::AlreadyCurrent { version }) => {
+                        // 幂等回报：已是该版本，宿主可据此判定到位。
+                        emit(&mut out, &PluginMsg::Prepared { version })?;
+                    }
+                    Err(GateError::LowVersion { .. }) => {
+                        // 宿主版本落后：回报当前版本，让宿主对齐到更高版本。
+                        emit(
+                            &mut out,
+                            &PluginMsg::Error {
+                                message: format!("低版本分发被拒：{}", GateError::LowVersion {
+                                    incoming: v,
+                                    active: gate.active_version().unwrap_or(0),
+                                }),
+                            },
+                        )?;
+                    }
+                    Err(e) => emit(&mut out, &PluginMsg::Error { message: e.to_string() })?,
+                }
             }
             HostMsg::Activate { epoch } => {
-                emit(&mut out, &PluginMsg::Acknowledged { epoch })?;
+                // 阶段二：统一 epoch 到达才原子切换；失联 / 旧 epoch 被 gate 拒绝。
+                match gate.activate(epoch, now_ms()) {
+                    Ok(acked) => emit(&mut out, &PluginMsg::Acknowledged { epoch: acked })?,
+                    Err(e) => emit(&mut out, &PluginMsg::Error { message: e.to_string() })?,
+                }
             }
             HostMsg::Query {} => {
                 let p = InfodevPlugin;
@@ -91,12 +136,15 @@ where
                     &PluginMsg::State {
                         type_id: p.type_id(),
                         capabilities: p.capabilities().to_vec(),
+                        version: gate.active_version().unwrap_or(0),
+                        epoch: gate.active_epoch().unwrap_or(0),
+                        pending_version: gate.pending_version(),
                     },
                 )?;
             }
             HostMsg::OpenWindow { input } => {
-                // 受管模式拉起 GUI；model_dir 由 Prepare 下发。
-                let dir = if model_dir.is_empty() { None } else { Some(model_dir.clone()) };
+                // 受管模式拉起 GUI；模型目录取当前服务版本（未激活用 pending）。
+                let dir = gate.effective_model_dir().map(str::to_string);
                 match on_open_window(input, dir) {
                     Ok(()) => emit(
                         &mut out,
@@ -132,5 +180,74 @@ mod tests {
         assert_eq!(p.code(), "res_it");
         assert!(p.capabilities().contains(&Capability::Align));
         assert!(!p.capabilities().contains(&Capability::Upload));
+    }
+
+    /// 喂一组宿主消息，收集外挂全部应答（换行 JSON）。
+    fn exchange(host_lines: &[String]) -> Vec<PluginMsg> {
+        let input = host_lines.join("\n");
+        let reader = std::io::Cursor::new(input.into_bytes());
+        let mut out = Vec::new();
+        run_protocol(reader, &mut out, |_, _| Ok(())).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        text.lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str::<PluginMsg>(l).unwrap())
+            .collect()
+    }
+
+    fn host(cmd: &str) -> String {
+        cmd.to_string()
+    }
+
+    #[test]
+    fn two_phase_flow_end_to_end() {
+        let replies = exchange(&[
+            host(r#"{"cmd":"prepare","version":7,"model_dir":"D:/m7"}"#),
+            host(r#"{"cmd":"query"}"#),
+            host(r#"{"cmd":"activate","epoch":42}"#),
+            host(r#"{"cmd":"query"}"#),
+            host(r#"{"cmd":"shutdown"}"#),
+        ]);
+
+        // 握手 Ready(version=0) → Prepared(7) → State(未激活)
+        // → Acknowledged(42) → State(version=7,epoch=42) → Audit(退出)
+        assert!(matches!(&replies[0], PluginMsg::Ready { type_id: 2, version: 0 }));
+        assert!(matches!(&replies[1], PluginMsg::Prepared { version: 7 }));
+        assert!(matches!(
+            &replies[2],
+            PluginMsg::State { version: 0, epoch: 0, pending_version: Some(7), .. }
+        ), "prepare 后仍是未激活状态");
+        assert!(matches!(&replies[3], PluginMsg::Acknowledged { epoch: 42 }));
+        assert!(matches!(
+            &replies[4],
+            PluginMsg::State { version: 7, epoch: 42, pending_version: None, .. }
+        ), "activate 后原子切换到 v7@42");
+        assert!(matches!(&replies[5], PluginMsg::Audit { .. }));
+    }
+
+    #[test]
+    fn low_version_and_stale_epoch_are_rejected_over_ipc() {
+        let replies = exchange(&[
+            host(r#"{"cmd":"prepare","version":9,"model_dir":"D:/m9"}"#),
+            host(r#"{"cmd":"activate","epoch":5}"#),
+            // 低版本 8 < 已激活 9：prepare 被拒，pending 保持空。
+            host(r#"{"cmd":"prepare","version":8,"model_dir":"D:/m8"}"#),
+            // 无 pending 的 activate 被拒（低版本 prepare 未污染 pending）。
+            host(r#"{"cmd":"activate","epoch":6}"#),
+            // 有效新版本备妥后，旧 epoch(5) 被拒，新 epoch(6) 才切换。
+            host(r#"{"cmd":"prepare","version":10,"model_dir":"D:/m10"}"#),
+            host(r#"{"cmd":"activate","epoch":5}"#),
+            host(r#"{"cmd":"activate","epoch":6}"#),
+            host(r#"{"cmd":"shutdown"}"#),
+        ]);
+        // Ready0, Prepared9, Ack5, Error(低版本8), Error(无pending),
+        // Prepared10, Error(旧epoch5), Ack6, Audit
+        assert!(matches!(&replies[1], PluginMsg::Prepared { version: 9 }));
+        assert!(matches!(&replies[2], PluginMsg::Acknowledged { epoch: 5 }));
+        assert!(matches!(&replies[3], PluginMsg::Error { message } if message.contains("低版本")));
+        assert!(matches!(&replies[4], PluginMsg::Error { message } if message.contains("没有已备妥")));
+        assert!(matches!(&replies[5], PluginMsg::Prepared { version: 10 }));
+        assert!(matches!(&replies[6], PluginMsg::Error { message } if message.contains("世代回退")));
+        assert!(matches!(&replies[7], PluginMsg::Acknowledged { epoch: 6 }));
     }
 }

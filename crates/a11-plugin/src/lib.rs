@@ -21,9 +21,15 @@
 
 pub mod external;
 pub mod ipc;
+pub mod managed;
+pub mod sync;
 
 pub use external::{ExternalPlugin, INFODEV_CAPABILITIES, RES_IT_TYPE_ID};
 pub use ipc::{HostMsg, PluginMsg};
+pub use managed::{HostLink, PluginSupervisor, StreamLink, SyncError};
+pub use sync::{
+    ActivationCoordinator, ActivationGate, CoordinatorError, GateError, PrepareOutcome,
+};
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

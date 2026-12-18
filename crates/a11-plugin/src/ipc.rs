@@ -44,10 +44,20 @@ pub enum PluginMsg {
     Prepared { version: u64 },
     /// 激活确认。
     Acknowledged { epoch: u64 },
-    /// 状态：插件号与能力集。
+    /// 状态：插件号、能力集与版本协商状态。
+    ///
+    /// `version`/`epoch` 是当前已激活的版本与统一世代（未激活为 0）；
+    /// `pending_version` 是备妥待启用的版本（无则 None）。字段带 default，
+    /// 老客户端发的 State 仍可反序列化。
     State {
         type_id: i64,
         capabilities: Vec<Capability>,
+        #[serde(default)]
+        version: u64,
+        #[serde(default)]
+        epoch: u64,
+        #[serde(default)]
+        pending_version: Option<u64>,
     },
     /// 写请求：只请求，不自己写库（权限由服务端判）。
     WriteRequest {
@@ -86,7 +96,13 @@ mod tests {
             PluginMsg::Ready { type_id: 2, version: 1 },
             PluginMsg::Prepared { version: 7 },
             PluginMsg::Acknowledged { epoch: 42 },
-            PluginMsg::State { type_id: 2, capabilities: vec![Capability::Align, Capability::Review] },
+            PluginMsg::State {
+                type_id: 2,
+                capabilities: vec![Capability::Align, Capability::Review],
+                version: 7,
+                epoch: 42,
+                pending_version: Some(8),
+            },
             PluginMsg::WriteRequest { resource_type: 2, payload: "{}".into() },
             PluginMsg::Audit { summary: "对齐完成".into() },
             PluginMsg::Error { message: "缺模型".into() },
