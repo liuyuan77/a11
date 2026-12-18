@@ -93,6 +93,54 @@ fn seed_local_terminals(
             Ok(None) => log("[设备/中心库] 未补录（已存在或无 MachineGuid）".to_string()),
             Err(e) => log(format!("[设备/中心库] 补录失败（不影响建库）：{e:#}")),
         }
+        // 双写之后终端 id 已落中心库，紧接着把 HR/IT 锚点资源绑到这台本机终端。
+        bind_anchor_resources_to_terminal(conn, &log);
+    }
+}
+
+/// 锚点资源（HR/IT）绑定当前设备：`main.resources.terminal_id` ← 本机终端 id。
+///
+/// 为什么必须绑（12-18 09:08 用户定调）：
+/// - 盘古首次上传与普通客户端走**同一套**服务器写权检查 `check_write_auth`
+///   （设备已登记 → 资源有显式修改终端 → 绑定终端==当前设备 → 设备归属==资源拥有者），
+///   **不设特殊通道、不存在绕开**；
+/// - 开天初期服务器尚未启动，**盘古就是服务器**——直接写库双写正是这个身份带来的权限：
+///   把终端写进 `main.terminals`（owner=11）并把 HR/IT 锚点的 `terminal_id` 绑到它，
+///   写权链由此闭合，装机后盘古自己上传（`start=0` 全量包）即按普通规则通过。
+/// - 漏绑的后果：`check_write_auth` 的 `explicit.ok_or_else` 直接报「尚未绑定修改终端」
+///   （`resource_route` 不再回退名下首个终端）。
+fn bind_anchor_resources_to_terminal(conn: &a11::rusqlite::Connection, log: impl Fn(String)) {
+    let guid = a11_terminal::collect().machine_guid;
+    if guid.trim().is_empty() {
+        log("[资源绑定] HR/IT 锚点未绑定（本机无 MachineGuid）".to_string());
+        return;
+    }
+    let tid: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM main.terminals WHERE machine_guid=?1",
+            a11::rusqlite::params![a11::util::guid_text_to_blob(&guid)],
+            |r| r.get(0),
+        )
+        .ok();
+    let Some(tid) = tid else {
+        log("[资源绑定] HR/IT 锚点未绑定（中心库终端表未命中本机设备）".to_string());
+        return;
+    };
+    // 只绑仍属盘古且未绑的锚点（幂等：已有绑定/已移交不动）。
+    match conn.execute(
+        "UPDATE main.resources SET terminal_id=?1 \
+         WHERE id IN (?2, ?3) AND owner_id=?4 AND terminal_id=0",
+        a11::rusqlite::params![
+            tid,
+            a11::model::RESOURCE_ID_HR.as_i64(),
+            a11::model::RESOURCE_ID_IT.as_i64(),
+            a11::db::PANGU_ID,
+        ],
+    ) {
+        Ok(n) => log(format!(
+            "[资源绑定] HR/IT 锚点资源已绑定当前设备（terminal={tid}，改动 {n} 行）"
+        )),
+        Err(e) => log(format!("[资源绑定] HR/IT 锚点绑定失败（不影响建库）：{e:#}")),
     }
 }
 
