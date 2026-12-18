@@ -46,6 +46,15 @@ use a11::util::{datetime_i64_from_text, datetime_of_id, datetime_text};
 /// 管理会话 cookie（与业务 `a11_sid` 完全隔离；局域网可访问，HTTPS 时加 Secure）。
 const MGMT_COOKIE: &str = "a11_mgmt";
 
+/// 管理口审计主体：管理口只有 PANGU 一个账号，subject 恒为其工号。
+///
+/// 一律取 [`a11::db::PANGU_ID`]，禁止写死字面量——2026-12-18 发现 8 处审计
+/// subject 仍是 `8e6a5f0`（PANGU 0→11）之前的 `"0"`，导致按工号 11 检索不到
+/// 管理口操作。唯一例外是「非 PANGU 工号尝试登录」（身份未知，记 `"?"`）。
+fn mgmt_subject() -> String {
+    a11::db::PANGU_ID.to_string()
+}
+
 /// 关停动作：管理口发 Stop 或 Restart，main 在双服务优雅退出后据此决定是否拉起新进程。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(crate) enum ShutdownAction {
@@ -173,12 +182,12 @@ async fn login(
         }
     };
     if !verified {
-        st.app.audit("mgmt_login_fail", "0", "PANGU 管理口密码错误");
+        st.app.audit("mgmt_login_fail", &mgmt_subject(), "PANGU 管理口密码错误");
         return json_err(StatusCode::UNAUTHORIZED, "密码错误");
     }
     let token = ManageState::new_token();
     st.tokens.lock().unwrap().insert(token.clone());
-    st.app.audit("mgmt_login_ok", "0", "管理口登录成功");
+    st.app.audit("mgmt_login_ok", &mgmt_subject(), "管理口登录成功");
     let mut res = json_ok(json!({"ok": true})).into_response();
     let secure = if st.app.config.public_https { "; Secure" } else { "" };
     if let Ok(v) = HeaderValue::from_str(&format!(
@@ -192,7 +201,7 @@ async fn login(
 async fn logout(State(st): State<ManageState>, headers: HeaderMap) -> Response {
     if let Some(token) = mgmt_cookie(&headers) {
         st.tokens.lock().unwrap().remove(&token);
-        st.app.audit("mgmt_logout", "0", "管理口退出");
+        st.app.audit("mgmt_logout", &mgmt_subject(), "管理口退出");
     }
     let mut res = json_ok(json!({"ok": true})).into_response();
     if let Ok(v) = HeaderValue::from_str(&format!(
@@ -341,7 +350,7 @@ async fn save_config(
     if let Err(e) = file.save() {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e);
     }
-    st.app.audit("mgmt_config_save", "0", "保存 server.json（下次重启生效）");
+    st.app.audit("mgmt_config_save", &mgmt_subject(), "保存 server.json（下次重启生效）");
     json_ok(json!({
         "ok": true,
         "message": "配置已写入 server.json，下次启动服务生效",
@@ -369,7 +378,7 @@ fn signal_stop(
     if !st.authed(headers) {
         return json_err(StatusCode::UNAUTHORIZED, "未登录管理口");
     }
-    st.app.audit(audit_event, "0", audit_detail);
+    st.app.audit(audit_event, &mgmt_subject(), audit_detail);
     let tx = st.shutdown_tx.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -773,7 +782,7 @@ async fn identity_overview(State(st): State<ManageState>, headers: HeaderMap) ->
         Ok(v) => v,
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
-    st.app.audit("mgmt_identity_read", "0", "资源调度中心阅读：总览与结构核对");
+    st.app.audit("mgmt_identity_read", &mgmt_subject(), "资源调度中心阅读：总览与结构核对");
     json_ok(json!({ "ok": true, "data": data }))
 }
 
@@ -922,7 +931,7 @@ async fn identity_table(
     };
     st.app.audit(
         "mgmt_identity_read",
-        "0",
+        &mgmt_subject(),
         &format!("资源调度中心阅读：表 {}（{} 行）", q.name, rows.len()),
     );
     json_ok(json!({
@@ -1057,7 +1066,7 @@ async fn identity_audit(
     let n = q.lines.clamp(1, 500);
     st.app.audit(
         "mgmt_identity_read",
-        "0",
+        &mgmt_subject(),
         &format!("资源调度中心阅读：审计日志尾部（{n} 行）"),
     );
     let path = st.app.config.audit_log.clone();
@@ -1103,6 +1112,27 @@ fn json_err(code: StatusCode, msg: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 守护：管理口审计主体必须随 PANGU_ID 走，任何调用点都不得写死工号。
+    ///
+    /// 2026-12-18 事故：`8e6a5f0` 把 PANGU 从 0 改成 11 时漏改审计参数，
+    /// 管理口 8 处 subject 仍是 `"0"`，按工号 11 检索不到管理口操作。
+    /// needle 用拼接构造，避免测试源码自身被计数。
+    #[test]
+    fn mgmt_audit_subject_always_uses_pangu_id() {
+        let src = include_str!("manage.rs");
+        let call = ["st", ".app", ".audit("].concat();
+        let subject = ["&mgmt_subject", "()"].concat();
+        let calls = src.matches(&call).count();
+        let pangu = src.matches(&subject).count();
+        // 唯一例外：非 PANGU 工号尝试登录，身份未知记 "?"。
+        assert_eq!(
+            calls,
+            pangu + 1,
+            "管理口审计 subject 必须统一取 mgmt_subject()，仅非 PANGU 尝试可用 \"?\""
+        );
+        assert_eq!(mgmt_subject(), a11::db::PANGU_ID.to_string());
+    }
 
     /// 守护：可读表的 SQL 必须能在**盘古按现行口径建出的库**上跑通。
     ///
