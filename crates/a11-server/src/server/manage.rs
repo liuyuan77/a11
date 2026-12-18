@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use axum::extract::{Query, State};
-use axum::http::header::{CACHE_CONTROL, COOKIE, SET_COOKIE};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -131,6 +131,15 @@ pub(crate) fn build_router(state: ManageState) -> Router {
 async fn security_mw(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let mut res = next.run(req).await;
     let h = res.headers_mut();
+    // 与业务口一致：HTML 响应补 charset=utf-8，避免 WebView2 + nosniff 下按
+    // 系统默认 GBK 解码导致中文乱码（下载类二进制 content-type 不动）。
+    if h.get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_lowercase().starts_with("text/html"))
+        .unwrap_or(false)
+    {
+        h.insert(CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    }
     h.insert("X-Content-Type-Options", HeaderValue::from_static("nosniff"));
     h.insert("X-Frame-Options", HeaderValue::from_static("DENY"));
     h.insert("Referrer-Policy", HeaderValue::from_static("no-referrer"));

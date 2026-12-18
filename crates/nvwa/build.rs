@@ -47,9 +47,10 @@ fn copy_tree(src: &Path, dst: &Path, rel: &Path) -> std::io::Result<()> {
 /// 服务器网页靠它刷缓存；本地打包资源随 exe 一起更新，不需要，
 /// 且避免 Tauri asset 协议对查询串的解析不确定性。
 fn strip_cache_busters(html_path: &Path) {
-    let Ok(text) = fs::read_to_string(html_path) else { return };
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
+    let Ok(bytes) = fs::read(html_path) else { return };
+    // 全程按字节处理：中文 UTF-8 是多字节序列，绝不能 bytes[i] as char
+    // （那会把每个字节当 Latin-1 字符，导致「综合」变「ç»¼å」式乱码）。
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'?' && i + 2 < bytes.len() && bytes[i + 1] == b'v' && bytes[i + 2] == b'=' {
@@ -59,7 +60,7 @@ fn strip_cache_busters(html_path: &Path) {
                 i += 1;
             }
         } else {
-            out.push(bytes[i] as char);
+            out.push(bytes[i]);
             i += 1;
         }
     }

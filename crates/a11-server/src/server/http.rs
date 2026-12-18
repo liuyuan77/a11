@@ -14,7 +14,7 @@ use std::net::SocketAddr;
 
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
-use axum::http::header::{CACHE_CONTROL, COOKIE, SET_COOKIE};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::extract::Request as HttpRequest;
 use axum::middleware::{self, Next};
@@ -105,6 +105,16 @@ async fn security_mw(
 ) -> Response {
     let mut res = next.run(req).await;
     let h = res.headers_mut();
+    // WebView2 有头模式配合 nosniff 时按响应头 charset 解码；ServeDir 默认的
+    // text/html 不带 charset，中文 Windows 会回退 GBK 导致 UTF-8 页面乱码。
+    // 这里只给 HTML 响应补 charset=utf-8，不动下载类二进制的 content-type。
+    if h.get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_lowercase().starts_with("text/html"))
+        .unwrap_or(false)
+    {
+        h.insert(CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    }
     h.insert("X-Content-Type-Options", HeaderValue::from_static("nosniff"));
     h.insert("X-Frame-Options", HeaderValue::from_static("DENY"));
     h.insert("Referrer-Policy", HeaderValue::from_static("no-referrer"));

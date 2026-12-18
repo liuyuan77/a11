@@ -176,7 +176,7 @@ fn open_main_url(app: &AppHandle, s: &Settings) -> Result<(), String> {
     if s.trust_self_signed {
         // WebView2 启动参数放行自签证书；默认参数一并保留（关闭部分系统 UI 接管）
         builder = builder.additional_browser_args(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --ignore-certificate-errors",
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --ignore-certificate-errors --no-sandbox",
         );
     }
     builder.build().map_err(|e| e.to_string())?;
@@ -212,7 +212,7 @@ fn enter_internal_mode(app: &AppHandle) -> Result<(), String> {
         .initialization_script(&init);
         if s.trust_self_signed {
             builder = builder.additional_browser_args(
-                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --ignore-certificate-errors",
+                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --ignore-certificate-errors --no-sandbox",
             );
         }
         builder.build().map_err(|e| e.to_string())?;
