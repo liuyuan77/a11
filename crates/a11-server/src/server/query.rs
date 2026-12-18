@@ -80,13 +80,15 @@ pub(crate) fn departments_snapshot(state: &AppState) -> Result<Vec<DepartmentVie
 }
 
 /// 某用户参与的全部会话（含成员列表），按创建时间倒序。
+///
+/// 群=部门、好友=员工：会话即用户所在的部门，成员即部门成员，无独立组表。
 pub(crate) fn conversations_snapshot(state: &AppState, uid: &str) -> Result<Vec<Conversation>> {
     let uid_raw = to_raw(uid)?;
     let db = state.db.lock().unwrap();
     let mut stmt = db.prepare(
-        "SELECT g.id, g.name FROM groups g
-         JOIN relations r ON r.parent = g.id
-         WHERE r.id = ?1 ORDER BY g.id DESC",
+        "SELECT d.id, d.name FROM departments d
+         JOIN department_members m ON m.dept_id = d.id
+         WHERE m.user_id = ?1 ORDER BY d.id DESC",
     )?;
     let rows = stmt.query_map(params![uid_raw], |r| {
         Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
@@ -95,7 +97,9 @@ pub(crate) fn conversations_snapshot(state: &AppState, uid: &str) -> Result<Vec<
     for row in rows {
         let (id_raw, name) = row?;
         let created_at = datetime_of_id(id_raw);
-        let mut mstmt = db.prepare("SELECT id FROM relations WHERE parent=?1 ORDER BY id")?;
+        let mut mstmt = db.prepare(
+            "SELECT user_id FROM department_members WHERE dept_id=?1 ORDER BY user_id",
+        )?;
         let members = mstmt
             .query_map(params![id_raw], |r| r.get::<_, i64>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?
@@ -112,19 +116,20 @@ pub(crate) fn conversations_snapshot(state: &AppState, uid: &str) -> Result<Vec<
     Ok(out)
 }
 
-/// 新建一个组（会话），写入 groups + relations。
+/// 新建一个会话部门：群=部门、成员=部门成员（好友即员工）。
+/// id 取 `IdKind::Department`，挂在部门根下，与花名册导入的部门树同口径。
 pub(crate) fn create_conv(state: &AppState, name: &str, members: &[i64]) -> Result<Conversation> {
-    let id = state.new_id(IdKind::Group);
+    let id = state.new_id(IdKind::Department);
     let id_raw = to_raw(&id)?;
     let created = datetime_of_id(id_raw);
     let db = state.db.lock().unwrap();
     db.execute(
-        "INSERT INTO groups (id,name) VALUES (?1,?2)",
-        params![id_raw, name],
+        "INSERT INTO departments (id,name,parent_id) VALUES (?1,?2,?3)",
+        params![id_raw, name, DEPARTMENT_ROOT_ID],
     )?;
     for &m in members {
         db.execute(
-            "INSERT OR IGNORE INTO relations (id,parent) VALUES (?1,?2)",
+            "INSERT OR IGNORE INTO department_members (user_id,dept_id) VALUES (?1,?2)",
             params![m, id_raw],
         )?;
     }

@@ -23,7 +23,7 @@
 //! 0x000F  Certificate   职称/注册证书（hr_certificate）
 //! 0x0010  Server        服务器实例（time-id 生成，部署时固化；多实例各一个 Server:id）
 //! 0x0011  Flow          流程实例（临时资源：体量小、全量包、move 语义流转）
-//! 0x0012  Group         组（会话 / 项目；不再承载部门）
+//! 0x0012  Group         组（保留兼容；群=部门，不再承载会话）
 //! 0x0013  Delta         增量区间端点（增量链游标 id，不落实体表）
 //!
 //! 0x3FFF  （保留，不分配）  它同时是提取 kind 的掩码满值 `(id>>48)&0x3FFF`，
@@ -117,13 +117,11 @@
 //! 根部门的 `parent_id` 也必须是本 kind：`DEPARTMENT_ROOT_ID = 0x0004 << 48`
 //! （高位 Department、低位 time=0），不能用裸 `0`（裸 0 的 kind 是 User/PANGU）。
 //!
-//! ## Group（0x0012）：组
+//! ## Group（0x0012）：组（保留兼容，不再承载会话）
 //!
-//! 组用于会话 / 项目 / 资源归属，**不再承载部门**。
-//!
-//! - 组的事实拥有者通过 `groups.owner_id`（用户）表达
-//! - 组的层级（子组 → 父组）通过 `org_edges` 表达
-//! - 资源归组通过 `resources.parent_id` 表达
+//! 2026-12-18 定调：聊天群即部门（`departments` + `department_members`），
+//! 好友即员工（`users`），独立组表 `groups`/`relations` 已废除。
+//! 本 kind 仅为历史 ID 与模型层关系抽象保留，不再新建实体。
 //!
 //! # 关系存储对照
 //!
@@ -132,11 +130,9 @@
 //! | 终端归属 | `terminals.owner_id` | 终端 → 用户 |
 //! | 终端登录 | `terminal_login` | 用户 → 终端（登录记录） |
 //! | 资源类型 | `resources.resource_kind_id` | 资源实例 → 资源类型 |
-//! | 资源归属 | `resources.parent_id` | 资源 → 组 / 用户 |
-//! | 组的 owner | `groups.owner_id` | 组 → 用户 |
+//! | 资源归属 | `resources.parent_id` | 资源 → 部门 / 用户 |
 //! | 部门层级 | `departments.parent_id` | 子部门 → 父部门 |
-//! | 部门成员 | `department_members` | 用户 → 部门 |
-//! | 组织结构 | `org_edges` | 用户 → 组、子组 → 父组 |
+//! | 部门成员（会话成员） | `department_members` | 用户 → 部门（群=部门、好友=员工） |
 //!
 //! **归属用字段内联（`owner_id` / `parent_id` / `resource_kind_id`），
 //! 只有组织层级（`org_edges`）和登录记录（`terminal_login`）用独立表。**
@@ -268,15 +264,12 @@ pub enum IdKind {
     ///   发起人可抛弃、也可修正后二次发起。
     Flow = 0x0011,
 
-    /// 组
+    /// 组（保留兼容；会话群已统一用 Department）
     ///
-    /// 会话 / 项目共用本 kind（**不另开 Conversation kind**）：群是主体
-    /// （principal，有成员、可进 `relations` 层级），会话是客体
-    /// （`resources` 里的一行，owner = `Server:id`，读者走 read 行）。
-    /// 一个群可挂多个会话资源，故群 id 与会话 id 必须分开。
-    ///
-    /// 事实拥有者通过 `groups.owner_id`，层级通过 `org_edges`，
-    /// 资源归组通过 `resources.parent_id`。
+    /// 2026-12-18 定调：群=部门、好友=员工，独立组表 `groups`/`relations` 废除。
+    /// 会话是 `departments` 一行、成员是 `department_members` 行；会话资源是
+    /// `resources` 一行（owner = `Server:id`，读者走 read 行）。
+    /// 本 kind 保留给历史 ID 与模型层关系抽象，不再新建实体。
     ///
     /// **编号 0x0012，不用 0x3FFF**：0x3FFF 是 14 位满值、又是提取 kind 的
     /// 掩码本身，占用它会让"未知 kind"无法表示，也堵死通配哨兵。

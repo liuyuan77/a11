@@ -32,17 +32,6 @@ pub const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              dept_id INTEGER NOT NULL,
              PRIMARY KEY (user_id, dept_id)
          );
-         -- 组与成员（principal 存储）：2026-12-18 定调从聊天库重定位到中心库。
-         -- 组是 IdKind::Group(0x0012)，成员可为 user/部门/其它组；不是聊天专属。
-         CREATE TABLE IF NOT EXISTS groups (
-             id INTEGER PRIMARY KEY,                  -- 组 id（kind=Group）
-             name TEXT NOT NULL DEFAULT ''
-         );
-         CREATE TABLE IF NOT EXISTS relations (
-             id INTEGER NOT NULL,                     -- 成员 id（user/group）
-             parent INTEGER NOT NULL,                 -- 所属组 id
-             PRIMARY KEY (id, parent)
-         );
          CREATE TABLE IF NOT EXISTS terminals (
              -- 认定锚点（id 为第一锚点，其余验证 id 匹配性；机器产生、无人工干预）
              id INTEGER PRIMARY KEY,                  -- 领域 Id（kind=Terminal + 建档时间低 48 位）
@@ -437,17 +426,6 @@ pub const IDENTITY_SCHEMA_SLIM: &str = "PRAGMA journal_mode=WAL;
              user_id INTEGER NOT NULL,
              dept_id INTEGER NOT NULL,
              PRIMARY KEY (user_id, dept_id)
-         );
-         -- 组与成员（principal 存储）：2026-12-18 定调从聊天库重定位到中心库。
-         -- 组是 IdKind::Group(0x0012)，成员可为 user/部门/其它组；不是聊天专属。
-         CREATE TABLE IF NOT EXISTS groups (
-             id INTEGER PRIMARY KEY,                  -- 组 id（kind=Group）
-             name TEXT NOT NULL DEFAULT ''
-         );
-         CREATE TABLE IF NOT EXISTS relations (
-             id INTEGER NOT NULL,                     -- 成员 id（user/group）
-             parent INTEGER NOT NULL,                 -- 所属组 id
-             PRIMARY KEY (id, parent)
          );
          CREATE TABLE IF NOT EXISTS terminals (
              -- 认定锚点（id 为第一锚点，其余验证 id 匹配性；机器产生、无人工干预）

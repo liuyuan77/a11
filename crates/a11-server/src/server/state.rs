@@ -1,8 +1,8 @@
 //! 运行期状态：浏览器会话、在线索引、事件投递。
 //!
-//! 会话即 `Group`（`IdKind::Group`），成员关系即 `Relation { id, parent }`：
-//! `relations.id` 是用户，`relations.parent` 是组。2 人组为私聊，≥3 人为群聊。
-//! 私聊在同一对用户间复用，不会重复创建。
+//! 群=部门、好友=员工（2026-12-18 定调）：会话即 `departments` 一行，
+//! 成员走 `department_members(dept_id, user_id)`，好友池就是 `users`。
+//! 不设独立组表；2 人部门为私聊（同对用户复用），≥3 人为群聊。
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

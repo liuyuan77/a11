@@ -42,25 +42,25 @@ const TIME_MASK_48: i64 = (1i64 << 48) - 1;
 const MSG_OK: i64 = 0;
 const MSG_RECALLED: i64 = 2;
 
-/// 校验聊天所依赖的 principal 表结构就绪（**只校验、不建表**）。
+/// 校验聊天所依赖的组织表结构就绪（**只校验、不建表**）。
 ///
-/// 会话库 a11_message.db 已于 2026-12-18 废除：正文随流程单在途流转、闭环即清，
-/// 群成员 principal（groups/relations）迁入中心库 main，由盘古建库。服务端不再
-/// ALTER、不再 CREATE，缺结构直接报错要求重建库。进程内缓存标记避免重复查 PRAGMA。
+/// 会话库 a11_message.db 已于 2026-12-18 废除：正文随流程单在途流转、闭环即清；
+/// 群=部门、好友=员工，principal 直接走中心库 departments/department_members/users，
+/// 不设独立组表。服务端不再 ALTER/CREATE，缺结构直接报错要求重建库。
 pub(crate) fn ensure_chat_tables(state: &AppState) -> Result<()> {
     let mut ready = state.chat_ready.lock().unwrap();
     if *ready {
         return Ok(());
     }
     let db = state.db.lock().unwrap();
-    for table in ["groups", "relations"] {
+    for table in ["departments", "department_members"] {
         let n: i64 = db.query_row(
             "SELECT COUNT(*) FROM main.sqlite_master WHERE type='table' AND name=?1",
             params![table],
             |r| r.get(0),
         )?;
         if n == 0 {
-            return Err(anyhow!("中心库缺少 principal 表 main.{table}；请用盘古工具重建库"));
+            return Err(anyhow!("中心库缺少组织表 main.{table}；请用盘古工具重建库"));
         }
     }
     *ready = true;
@@ -79,13 +79,15 @@ fn touch_cursor(state: &AppState, user_raw: i64, conv_raw: i64, last_id: i64) ->
     Ok(())
 }
 
-/// 会话显示名（群用 groups.name，私聊留空由前端按成员名拼）。
+/// 会话显示名（群=部门，取 departments.name；私聊部门名为空，前端按成员名拼）。
 fn conv_name_of(state: &AppState, conv_raw: i64) -> Result<String> {
     let db = state.db.lock().unwrap();
     Ok(db
-        .query_row("SELECT name FROM groups WHERE id=?1", params![conv_raw], |r| {
-            r.get::<_, String>(0)
-        })
+        .query_row(
+            "SELECT name FROM departments WHERE id=?1",
+            params![conv_raw],
+            |r| r.get::<_, String>(0),
+        )
         .optional()?
         .unwrap_or_default())
 }
@@ -152,10 +154,10 @@ pub(crate) fn create_conversation(
             let db = state.db.lock().unwrap();
             let other = others_raw[0];
             db.query_row(
-                "SELECT g.id, g.name FROM groups g
-                 WHERE (SELECT COUNT(*) FROM relations r WHERE r.parent=g.id)=2
-                   AND EXISTS (SELECT 1 FROM relations r WHERE r.parent=g.id AND r.id=?1)
-                   AND EXISTS (SELECT 1 FROM relations r WHERE r.parent=g.id AND r.id=?2)
+                "SELECT d.id, d.name FROM departments d
+                 WHERE (SELECT COUNT(*) FROM department_members m WHERE m.dept_id=d.id)=2
+                   AND EXISTS (SELECT 1 FROM department_members m WHERE m.dept_id=d.id AND m.user_id=?1)
+                   AND EXISTS (SELECT 1 FROM department_members m WHERE m.dept_id=d.id AND m.user_id=?2)
                  LIMIT 1",
                 params![me_raw, other],
                 |r| Ok((r.get(0)?, r.get(1)?)),
@@ -211,7 +213,7 @@ pub(crate) fn send_message(
         let db = state.db.lock().unwrap();
         let in_conv: Option<i64> = db
             .query_row(
-                "SELECT 1 FROM relations WHERE parent=?1 AND id=?2",
+                "SELECT 1 FROM department_members WHERE dept_id=?1 AND user_id=?2",
                 params![conv_raw, me_raw],
                 |r| r.get(0),
             )
@@ -219,7 +221,7 @@ pub(crate) fn send_message(
         if in_conv.is_none() {
             return Err(anyhow!("你不是该会话成员"));
         }
-        let mut stmt = db.prepare("SELECT id FROM relations WHERE parent=?1")?;
+        let mut stmt = db.prepare("SELECT user_id FROM department_members WHERE dept_id=?1")?;
         let members = stmt
             .query_map(params![conv_raw], |r| r.get::<_, i64>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -421,7 +423,7 @@ pub(crate) fn recall_message(
     // 广播给其他在线成员（自己拿命令回执，避免同一事件到达两次）。
     let members: Vec<i64> = {
         let db = state.db.lock().unwrap();
-        let mut stmt = db.prepare("SELECT id FROM relations WHERE parent=?1")?;
+        let mut stmt = db.prepare("SELECT user_id FROM department_members WHERE dept_id=?1")?;
         stmt.query_map(params![conv_raw], |r| r.get::<_, i64>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?
     };
@@ -475,7 +477,7 @@ pub(crate) fn list_messages(
     let in_conv: Option<i64> = {
         let db = state.db.lock().unwrap();
         db.query_row(
-            "SELECT 1 FROM relations WHERE parent=?1 AND id=?2",
+            "SELECT 1 FROM department_members WHERE dept_id=?1 AND user_id=?2",
             params![conv_raw, me_raw],
             |r| r.get(0),
         )
@@ -537,10 +539,10 @@ pub(crate) fn pull_blocks(
     let me_raw = to_raw(&me)?;
     let per = limit.clamp(1, 200);
 
-    // 当前用户可见的会话（成员走 relations；会话资源走 kind_id/ref_id）。
+    // 当前用户可见的会话（群=部门，成员走 department_members；会话资源走 kind_id/ref_id）。
     let conversations: Vec<i64> = {
         let db = state.db.lock().unwrap();
-        let mut stmt = db.prepare("SELECT parent FROM relations WHERE id=?1")?;
+        let mut stmt = db.prepare("SELECT dept_id FROM department_members WHERE user_id=?1")?;
         stmt.query_map(params![me_raw], |r| r.get::<_, i64>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?
     };

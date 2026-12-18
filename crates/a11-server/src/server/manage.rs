@@ -804,8 +804,8 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
             .collect::<std::result::Result<Vec<_>, _>>()?)
     };
     let main_tables = table_names("main")?;
-    // principal 表（groups/relations）已从会话库迁入中心库 main，会话库整体废除。
-    let principal_tables: Vec<String> = ["groups", "relations"]
+    // 群=部门、好友=员工：组织表就是 departments/department_members，无独立 principal 表。
+    let principal_tables: Vec<String> = ["departments", "department_members"]
         .iter()
         .filter(|t| main_tables.contains(&t.to_string()))
         .map(|t| t.to_string())

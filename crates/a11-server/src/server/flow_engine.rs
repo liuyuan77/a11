@@ -209,7 +209,7 @@ pub(crate) fn ensure_resource(
     Ok(())
 }
 
-/// 会话资源：一个群（含 2 人私聊）一份，由服务器拥有（源在该会话）。
+/// 会话资源：一个会话部门（含 2 人私聊部门）一份，由服务器拥有（源在该会话）。
 ///
 /// 下行不再是「对每个目标各建一条流程」，而是**写这份会话资源的增量**、
 /// 成员按读权限拉取——服务器是 owner，写权免设备比对。
@@ -230,20 +230,21 @@ pub(crate) fn ensure_conv_resource(state: &AppState, group_id: i64, name: &str) 
             .ok_or_else(|| anyhow!("会话资源登记失败（group={group_id}）"))?
     };
     // 投递名单（决议：目标集合用读权限表达）。own 行=Server（owner 派生，不作判权），
-    // read 行=群成员（relations 是成员真源，一份群资源一条 chat 链）。
+    // read 行=部门成员（department_members 是成员真源，一份会话部门一条 chat 链）。
     sync_conv_readers(state, resource_id, group_id)?;
     Ok(resource_id)
 }
 
-/// 同步会话资源的投递名单：own=服务器、read=该群全体成员。
-/// 建群后成员固定（无增删接口），每次发消息幂等重写，保证名单与 `relations` 一致。
+/// 同步会话资源的投递名单：own=服务器、read=该会话部门全体成员。
+/// 群=部门、好友=员工，成员真源是 `main.department_members`；每次发消息幂等重写。
 fn sync_conv_readers(state: &AppState, resource_id: i64, group_id: i64) -> Result<()> {
     // 投递名单表在 res 库，服务端幂等追加（资源侧表建表权例外）。
     crate::api_resource::ensure_tables(state)?;
-    // 群成员真源在 main.relations（parent=群 id；2026-12-18 从会话库迁入中心库）。
+    // 群即部门：group_id 是部门 id，成员走 department_members(dept_id -> user_id)。
     let members: Vec<i64> = {
         let db = state.db.lock().unwrap();
-        let mut stmt = db.prepare("SELECT id FROM main.relations WHERE parent=?1")?;
+        let mut stmt =
+            db.prepare("SELECT user_id FROM main.department_members WHERE dept_id=?1")?;
         stmt.query_map(params![group_id], |r| r.get::<_, i64>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?
     };
@@ -552,6 +553,30 @@ mod tests {
     use super::*;
     use a11::rusqlite::Connection;
 
+    /// 守护（2026-12-18 用户修正）：群=部门、好友=员工，独立组表不需要。
+    /// 服务端聊天/会话 SQL 不得再读写 groups/relations；needle 用拼接构造避免自匹配。
+    #[test]
+    fn no_legacy_group_table_sql_in_server() {
+        let needles = [
+            ["FROM ", "groups"].concat(),
+            ["FROM ", "relations"].concat(),
+            ["JOIN ", "groups"].concat(),
+            ["JOIN ", "relations"].concat(),
+            ["INTO ", "groups"].concat(),
+            ["INTO ", "relations"].concat(),
+            ["main.", "relations"].concat(),
+        ];
+        for src in [
+            include_str!("api_chat.rs"),
+            include_str!("query.rs"),
+            include_str!("flow_engine.rs"),
+        ] {
+            for needle in &needles {
+                assert!(!src.contains(needle.as_str()), "遗留组表 SQL：{needle}");
+            }
+        }
+    }
+
     fn mem() -> Connection {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(
@@ -679,13 +704,13 @@ mod tests {
         {
             let db = st.db.lock().unwrap();
             db.execute(
-                "INSERT INTO main.groups (id,name) VALUES (?1,'测试群')",
+                "INSERT INTO main.departments (id,name) VALUES (?1,'测试会话部门')",
                 params![group],
             )
             .unwrap();
             for m in members {
                 db.execute(
-                    "INSERT INTO main.relations (id,parent) VALUES (?1,?2)",
+                    "INSERT INTO main.department_members (user_id,dept_id) VALUES (?1,?2)",
                     params![m, group],
                 )
                 .unwrap();

@@ -4,11 +4,12 @@
 //! - **建库能力只在盘古工具**（[`create_db_at`]：建表 + 注入 PANGU；终端表只存真实设备）；
 //!   服务端只调 [`open_db`]（打开既有库并校验结构，不新建、不迁移、不注入），
 //!   避免任何"服务端自动生成身份"的逻辑形成后门（2026-11-29 定调）。
-//! - 盘古建库单连接 ATTACH：`main` = 资源调度中心（人/部门/设备/组 principal 锚点 + app_log + 资源模型），
+//! - 盘古建库单连接 ATTACH：`main` = 资源调度中心（人/部门/设备 + app_log + 资源模型），
 //!   `hr` = 人事源库，`info` = 信息中心，`chain` = 增量链，`flow` = 独立流程库，
 //!   `res` = IT 源库 a11_it.db（完整 terminals + macs/disks，盘古抓本机设备写这里）。
-//!   会话库 `msg`（a11_message.db）已于 2026-12-18 废除：groups/relations 迁入 main，
-//!   messages/msg_cursors 删除，正文改由流程库在途流转。
+//!   会话库 `msg`（a11_message.db）已于 2026-12-18 废除：正文改由流程库在途流转；
+//!   聊天群即部门（`departments` + `department_members`）、好友即员工（`users`），
+//!   不设独立 principal 表（groups/relations 一并废除）。
 //!   `res` 只在盘古建库时挂；服务端 `open_db_at` 不挂它（IT 源库不移交服务器，服务端 IT 资源走 chain）。
 //!   服务端日志接续盘古的第一条审计，共用 main.app_log；app_log SQL 一律显式 `main.` 限定。
 //! - 所有建表 SQL 的唯一真源在 [`crate::schema`]；本模块只负责建库/开库/校验/查询逻辑。
@@ -38,8 +39,8 @@ pub const HR_DB_FILE: &str = "a11_hr.db";
 pub const IT_DB_FILE: &str = "a11_it.db";
 /// 兼容旧常量名（源码内多处引用）；文件名已改为 IT 库。
 pub const RESOURCE_DB_FILE: &str = IT_DB_FILE;
-/// 会话库固定为同目录 `a11_message.db`，含 groups/relations/messages/msg_cursors。
-/// 会话数据与中心数据分文件：中心不承载任何聊天/群成员关系。
+/// 已废除的会话库文件名（2026-12-18）：仅用于识别/提示旧库，不再建库或 ATTACH。
+/// 群=部门、好友=员工，正文走流程库，中心库不放聊天正文与独立组表。
 pub const MESSAGE_DB_FILE: &str = "a11_message.db";
 /// 信息中心源库（拥有者=信息中心，别名 `info`）：app_log 从这里产生。
 /// 架构定调（2026-12-14）：原"日志源 a11_log.db"改名信息中心 a11_info.db。
@@ -334,8 +335,7 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
     let main_tables: &[&str] = &[
         "users", "terminals", "departments", "department_members", APP_LOG_TABLE,
         "terminal_macs", "terminal_disks",
-        // 组与成员（principal 存储）：2026-12-18 从会话库迁入中心库。
-        "groups", "relations",
+        // 群=部门、好友=员工：部门树与主表即 principal，无独立 groups/relations。
         // 资源模型（owner / 流程）与 server_info：结构由盘古建，服务端只校验。
         "server_info", "resource_types", "resources", "flows", "flow_steps",
         "terminal_requests", "device_users",
@@ -430,9 +430,10 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
             }
         }
     }
-    for table in ["messages", "msg_cursors"] {
+    // 聊天正文/游标与独立组表全部废除：残留旧库一律拒绝，走盘古重建。
+    for table in ["messages", "msg_cursors", "groups", "relations"] {
         if count_table(conn, "main", table)? > 0 {
-            bail!("身份库不应含会话表 {table}；请用盘古工具重建库");
+            bail!("身份库不应含已废除的会话/组表 {table}；请用盘古工具重建库");
         }
     }
     Ok(())
@@ -488,11 +489,11 @@ fn init_db_at(
     conn.execute_batch(RESOURCE_MODEL_SCHEMA)
         .context("创建资源模型表失败")?;
 
-    // 身份库不得残留已废除的消息表（正文/游标）：有则拒绝，避免静默丢数据。
-    // groups/relations 已于 2026-12-18 合法迁入 main，不再拒绝。
-    for table in ["messages", "msg_cursors"] {
+    // 身份库不得残留已废除的聊天正文/游标/独立组表：有则拒绝，避免静默丢数据。
+    // 群=部门、好友=员工，principal 用 departments/department_members/users 表达。
+    for table in ["messages", "msg_cursors", "groups", "relations"] {
         if count_table(&conn, "main", table)? > 0 {
-            bail!("身份库内发现已废除的消息表 main.{table}，请用盘古重建库");
+            bail!("身份库内发现已废除的会话/组表 main.{table}，请用盘古重建库");
         }
     }
 
@@ -1470,13 +1471,13 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(fallback, 0, "兜底终端只作协议常量，不应落库");
-            // groups/relations（principal）已从会话库迁入中心库 main（2026-12-18）。
-            for table in ["groups", "relations"] {
-                assert_eq!(count_table(&conn, "main", table).unwrap(), 1, "principal 表应在中心库");
+            // 群=部门、好友=员工：principal 由 departments/department_members/users 表达。
+            for table in ["departments", "department_members"] {
+                assert_eq!(count_table(&conn, "main", table).unwrap(), 1, "组织表应在中心库");
             }
-            // messages/msg_cursors 随会话库废除：中心库与（不存在的）msg 库都不应有。
-            for table in ["messages", "msg_cursors"] {
-                assert_eq!(count_table(&conn, "main", table).unwrap(), 0);
+            // 会话库整体废除：正文/游标/独立组表都不应出现在中心库。
+            for table in ["messages", "msg_cursors", "groups", "relations"] {
+                assert_eq!(count_table(&conn, "main", table).unwrap(), 0, "{table} 已废除");
             }
             // v3.7：app_log 真源在信息中心 info，中心 main 为运行副本。
             assert_eq!(count_table(&conn, "main", APP_LOG_TABLE).unwrap(), 1);
