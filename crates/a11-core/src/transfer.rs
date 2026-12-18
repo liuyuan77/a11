@@ -30,7 +30,8 @@ use rusqlite::{params, Connection};
 
 use crate::db::PANGU_ID;
 use crate::model::{
-    IdKind, SystemTimeId, RESOURCE_ID_HR, RESOURCE_ID_IT, RESOURCE_ID_SCHEDULE,
+    IdKind, SystemTimeId, RESOURCE_ID_HR, RESOURCE_ID_INFO, RESOURCE_ID_IT,
+    RESOURCE_ID_SCHEDULE,
 };
 
 /// 读者角色：read（投递名单，只读）。own 由 `resources.owner_id` 表达，不再写读者表。
@@ -115,9 +116,12 @@ fn require_user(conn: &Connection, uid: i64, label: &str) -> Result<()> {
 /// 一次完成三类资源的移交（盘古工具 `--transfer` 入口）。
 ///
 /// 顺序：建读者表（幂等）→ 校验 HR/IT 拥有人账号存在 → 生成 `Server:id`
-/// → identity→Server、hr→HR 拥有者、it→IT管理员 → 写审计。任一步失败即中止
-/// （未加事务包裹的 UPDATE 各自生效，但 own 行只改一次、重跑会因"无 own=0 行"
-/// 报错而安全停止，不会重复移交）。
+/// → identity→Server、hr→HR 拥有者、it→IT管理员 → 写审计。
+///
+/// 自持库（调度中心）兼容两阶段移交（2026-12-18）：服务器启动的第一层移交可能
+/// 已把它归到本机 `Server:id`；此时**幂等跳过、绝不覆盖**，报告沿用库里已有的
+/// Server:id。HR / IT 属第二层权限移交，开天后仍归 PANGU，必须交成功；重复移交
+/// 会因"无 own=11 行"报错而安全停止（见 [`transfer_own`]）。
 pub fn transfer_all(
     conn: &Connection,
     ids: &mut SystemTimeId,
@@ -128,9 +132,14 @@ pub fn transfer_all(
     require_user(conn, hr_owner, "HR")?;
     require_user(conn, it_owner, "IT")?;
 
-    let server_id = next_server_id(ids);
-    transfer_own(conn, RESOURCE_ID_SCHEDULE.as_i64(), server_id)
-        .with_context(|| format!("资源调度中心移交到 Server:{server_id} 失败"))?;
+    let fresh_server_id = next_server_id(ids);
+    let sched = RESOURCE_ID_SCHEDULE.as_i64();
+    // 第一层（服务器启动）已交则跳过；仍是 PANGU 才在此处交到新 Server:id。
+    if current_owner(conn, sched)? == PANGU_ID {
+        transfer_own(conn, sched, fresh_server_id)
+            .with_context(|| format!("资源调度中心移交到 Server:{fresh_server_id} 失败"))?;
+    }
+    let server_id = current_owner(conn, sched)?;
     transfer_own(conn, RESOURCE_ID_HR.as_i64(), hr_owner)
         .with_context(|| format!("HR 移交到 {hr_owner} 失败"))?;
     transfer_own(conn, RESOURCE_ID_IT.as_i64(), it_owner)
@@ -150,6 +159,81 @@ pub fn current_owner(conn: &Connection, resource_id: i64) -> Result<i64> {
         )
         .with_context(|| format!("读取锚点 {resource_id} 归属失败"))?;
     Ok(n)
+}
+
+/// 一次「服务器启动移交」的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandoverReport {
+    /// 本机 Server:id
+    pub server_id: i64,
+    /// 本次真正从 PANGU 改到 server_id 的锚点 id
+    pub moved: Vec<i64>,
+    /// 已是 server_id、无需改动的锚点 id
+    pub unchanged: Vec<i64>,
+}
+
+/// 服务器启动时的第一层移交（软件层面，2026-12-18 定调）。
+///
+/// 把「归服务器程序管」的自持库（资源调度中心 `RESOURCE_ID_SCHEDULE`、信息中心
+/// `RESOURCE_ID_INFO`）从 PANGU(11) 归到本机 `Server:id`。这是**盘古多重身份的
+/// 简化版移交**：随 server 启动发生，不套完整六步/双边确认，目标为服务器故免受理
+/// （见《资源移交规则.md》§2.5 / §2.7）。
+///
+/// 幂等：已是 `server_id` 的资源不动；仍由 PANGU 代持的才改；归了第三方的报错，
+/// 防止覆盖后续（或人工）的移交结果。HR / IT **不在本函数范围**——它们第一层归
+/// PANGU 用户（开天时 owner 已是 11，数据无需改动），第二层由 PANGU 用户走正常
+/// 双边确认移交给 HR 拥有者 / IT 管理员（见 [`transfer_all`]）。
+pub fn handover_server_part(conn: &Connection, server_id: i64) -> Result<HandoverReport> {
+    if server_id <= 0 {
+        bail!("服务器 principal id 非法：{server_id}");
+    }
+    let mut rep = HandoverReport {
+        server_id,
+        moved: vec![],
+        unchanged: vec![],
+    };
+    for (rid, label) in [
+        (RESOURCE_ID_SCHEDULE.as_i64(), "资源调度中心"),
+        (RESOURCE_ID_INFO.as_i64(), "信息中心"),
+    ] {
+        let cur = current_owner(conn, rid)?;
+        if cur == server_id {
+            rep.unchanged.push(rid);
+            continue;
+        }
+        if cur != PANGU_ID {
+            bail!(
+                "{label}（id={rid}）当前 owner={cur}，既非 PANGU({PANGU_ID}) 也非本机 Server:{server_id}，拒绝启动移交（防覆盖已移交资源）"
+            );
+        }
+        conn.execute(
+            "UPDATE main.resources SET owner_id=?1 WHERE id=?2 AND owner_id=?3",
+            params![server_id, rid, PANGU_ID],
+        )
+        .with_context(|| format!("{label} 启动移交到 Server:{server_id} 失败"))?;
+        rep.moved.push(rid);
+    }
+    if !rep.moved.is_empty() {
+        write_server_handover_audit(conn, &rep)?;
+    }
+    Ok(rep)
+}
+
+/// 服务器启动移交审计：`main.app_log` 写一条 `LogAudit`。
+fn write_server_handover_audit(conn: &Connection, rep: &HandoverReport) -> Result<()> {
+    let mut ids = SystemTimeId::new(0);
+    let id = ids.next_id(IdKind::LogAudit).as_i64();
+    let detail = format!(
+        "服务器启动第一层移交（软件层面）：自持库资源调度中心/信息中心由 PANGU 归本机 Server:{}",
+        rep.server_id
+    );
+    conn.execute(
+        "INSERT INTO main.app_log(id,level,source,event,subject,detail) \
+         VALUES (?1,'AUDIT','transfer','server_part_handover','server',?2)",
+        params![id, detail],
+    )
+    .context("写服务器启动移交审计失败")?;
+    Ok(())
 }
 
 /// 移交审计：`main.app_log` 写一条 `LogAudit`（id 低 48 位即移交时间）。
@@ -275,6 +359,83 @@ mod tests {
         assert!(e3.to_string().contains("非法"), "{e3:#}");
         // 失败路径未污染：调度中心仍由 PANGU 代持（require_user 在生成 Server:id 前中止）。
         assert_eq!(current_owner(&conn, RESOURCE_ID_SCHEDULE.as_i64()).unwrap(), PANGU_ID);
+    }
+
+    #[test]
+    fn transfer_all_after_server_boot_keeps_existing_server_id_and_moves_hr_it() {
+        let tmp = TempDb::new("twolevel");
+        let conn = crate::db::open_db_at(&tmp.path()).unwrap();
+        let mut ids = SystemTimeId::new(0);
+
+        // 第一层：服务器启动自持库归 Server:id。
+        let boot_sid = 0x0010_i64 << 48 | 777;
+        handover_server_part(&conn, boot_sid).unwrap();
+        // 第二层：PANGU 用户把 HR / IT 移交给真实拥有者。
+        let rep = transfer_all(&conn, &mut ids, 101, 102).unwrap();
+
+        assert_eq!(rep.server_id, boot_sid, "应沿用第一层已有的 Server:id，不重复生成");
+        assert_eq!(
+            current_owner(&conn, RESOURCE_ID_SCHEDULE.as_i64()).unwrap(),
+            boot_sid
+        );
+        assert_eq!(current_owner(&conn, RESOURCE_ID_HR.as_i64()).unwrap(), 101);
+        assert_eq!(current_owner(&conn, RESOURCE_ID_IT.as_i64()).unwrap(), 102);
+    }
+
+    #[test]
+    fn server_boot_handover_moves_only_self_held_and_is_idempotent() {
+        let tmp = TempDb::new("boot");
+        let conn = crate::db::open_db_at(&tmp.path()).unwrap();
+        let server_id: i64 = 0x0010_i64 << 48 | 12345; // IdKind::Server
+
+        // 首次启动：自持库（调度中心 + 信息中心）归 Server，HR/IT 保持 PANGU。
+        let rep = handover_server_part(&conn, server_id).unwrap();
+        assert_eq!(rep.moved.len(), 2, "应移交两个自持库：{rep:?}");
+        assert_eq!(
+            current_owner(&conn, RESOURCE_ID_SCHEDULE.as_i64()).unwrap(),
+            server_id
+        );
+        assert_eq!(
+            current_owner(&conn, RESOURCE_ID_INFO.as_i64()).unwrap(),
+            server_id
+        );
+        assert_eq!(
+            current_owner(&conn, RESOURCE_ID_HR.as_i64()).unwrap(),
+            PANGU_ID,
+            "HR 属女娲侧，第一层不得改"
+        );
+        assert_eq!(
+            current_owner(&conn, RESOURCE_ID_IT.as_i64()).unwrap(),
+            PANGU_ID,
+            "IT 属女娲侧，第一层不得改"
+        );
+
+        // 二次启动：幂等，无改动。
+        let rep2 = handover_server_part(&conn, server_id).unwrap();
+        assert!(rep2.moved.is_empty(), "重启不应重复移交：{rep2:?}");
+        assert_eq!(rep2.unchanged.len(), 2);
+    }
+
+    #[test]
+    fn server_boot_handover_refuses_to_overwrite_third_party_owner() {
+        let tmp = TempDb::new("bootguard");
+        let conn = crate::db::open_db_at(&tmp.path()).unwrap();
+        // 模拟调度中心已被第二层权限移交到真实拥有者（非 PANGU、非 Server）。
+        conn.execute(
+            "UPDATE main.resources SET owner_id=?1 WHERE id=?2",
+            params![101_i64, RESOURCE_ID_SCHEDULE.as_i64()],
+        )
+        .unwrap();
+        let err = handover_server_part(&conn, 0x0010_i64 << 48 | 999).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("拒绝启动移交"),
+            "应拒覆盖第三方 owner：{err:#}"
+        );
+        // 未污染：信息中心仍 PANGU（批量在第一个锚点即中止）。
+        assert_eq!(
+            current_owner(&conn, RESOURCE_ID_INFO.as_i64()).unwrap(),
+            PANGU_ID
+        );
     }
 
     #[test]

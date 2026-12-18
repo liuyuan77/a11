@@ -207,6 +207,22 @@ async fn run() -> Result<()> {
         bootlog::log_line(&format!("[警告] 资源本体登记失败：{e:#}"));
     }
 
+    // 第一层移交（软件层面，2026-12-18 定调）：服务器启动 → 盘古放弃服务器职责，
+    // 自持库（资源调度中心 + 信息中心）从 PANGU 归本机 Server:id（幂等）。
+    // IT / HR 属女娲侧：开天时 owner 已是 PANGU 用户、数据无需改；第二层权限移交
+    // 由 PANGU 用户走正常双边确认（--transfer / 移交页）。见《资源移交规则.md》§2.7。
+    match flow_engine::server_id(&state) {
+        Ok(sid) => match a11::transfer::handover_server_part(&state.db.lock().unwrap(), sid) {
+            Ok(rep) => bootlog::log_line(&format!(
+                "[移交] 服务器启动自持库归 Server:{sid}（本次 {} 个、已归位 {} 个）",
+                rep.moved.len(),
+                rep.unchanged.len()
+            )),
+            Err(e) => bootlog::log_line(&format!("[警告] 服务器启动自持库移交失败：{e:#}")),
+        },
+        Err(e) => bootlog::log_line(&format!("[警告] 取 Server:id 失败，跳过启动移交：{e:#}")),
+    }
+
     // 关停信号：管理口发送 Stop/Restart，业务口与管理口各自监听并优雅退出。
     // 另留一个 receiver 读最终动作，决定进程是直接退出还是拉起新进程。
     let (shutdown_tx, shutdown_rx) = watch::channel(ShutdownAction::Stop);
