@@ -51,10 +51,53 @@ async function pullItFlows() {
   }
 }
 
-/** 登录后调用：有待确认流程就弹面板（不是 IT 的人拉回空列表，无感）。 */
+// 已提示过的流程 id：登录时把存量标记为已见，之后只对「新到的」流程弹面板，
+// 避免每次轮询都把同一批流程反复弹出来打断用户。
+const seenFlowIds = new Set();
+let flowWatcherStarted = false;
+let flowWatcherBusy = false;
+
+/** 登录那一刻：把当前存量流程标记为已见并弹一次（不是 IT 的人拉回空列表，无感）。 */
 async function maybePromptFlows() {
   const flows = await pullItFlows();
-  if (flows && flows.length) showFlowPanel(flows);
+  if (flows && flows.length) {
+    flows.forEach(f => seenFlowIds.add(f.id));
+    showFlowPanel(flows);
+  }
+}
+
+/**
+ * 持续监听新到的终端确认流程。collector 发流程时女娲往往早已登录，
+ * 只在登录那一刻拉一次会漏掉后来新发的单——这里低频轮询，发现没见过的
+ * 流程就弹面板 + toast，保证「点了发送，女娲有反应」。
+ * 非拥有人服务端返回空列表，全程无感。登录后才启动（由 handleEvent('ready') 调）。
+ */
+function startFlowWatcher() {
+  if (flowWatcherStarted) return;
+  flowWatcherStarted = true;
+  setInterval(async () => {
+    if (flowWatcherBusy) return;
+    // 只在在线且已登录时查；离线查看态跳过。
+    if (typeof S !== 'undefined' && (S.offline || !S.me)) return;
+    flowWatcherBusy = true;
+    try {
+      const flows = await pullItFlows();
+      if (flows && flows.length) {
+        const fresh = flows.filter(f => !seenFlowIds.has(f.id));
+        fresh.forEach(f => seenFlowIds.add(f.id));
+        if (fresh.length) {
+          showFlowPanel(flows);
+          toast('收到新的终端确认流程（' + fresh.length + '）', 'ok');
+        }
+        // 顺带刷新 IT 面板待办数（不管有无新单，保持角标准确）。
+        if (typeof ItPanel !== 'undefined' && typeof ItPanel.refreshCount === 'function') {
+          ItPanel.refreshCount();
+        }
+      }
+    } finally {
+      flowWatcherBusy = false;
+    }
+  }, 4000);
 }
 
 /** IT 插件面板：主动查看待确认设备，无待办时给出明确提示而非空面板。 */
@@ -80,14 +123,15 @@ async function syncItContent() {
 
 /** IT 插件视图状态：切到 it 工具时刷新待办数。 */
 const ItPanel = {
+  async refreshCount() {
+    const el = $('it-pending');
+    if (!el) return;
+    const n = await itPendingCount();
+    el.textContent = n > 0 ? `待确认 ${n} 台` : '无待确认设备';
+    el.className = 'hr-pending' + (n > 0 ? ' has' : '');
+  },
   onShow() {
-    (async () => {
-      const el = $('it-pending');
-      if (!el) return;
-      const n = await itPendingCount();
-      el.textContent = n > 0 ? `待确认 ${n} 台` : '无待确认设备';
-      el.className = 'hr-pending' + (n > 0 ? ' has' : '');
-    })();
+    this.refreshCount();
   }
 };
 

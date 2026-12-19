@@ -56,6 +56,11 @@ function handleEvent(e) {
       if (typeof maybePromptFlows === 'function') {
         setTimeout(maybePromptFlows, 200);
       }
+      // 持续监听新到的终端确认流程：collector 发流程时女娲往往早已登录，
+      // 只在登录那一刻拉一次会漏掉后来新发的单。带去重，不反复弹。
+      if (typeof startFlowWatcher === 'function') {
+        startFlowWatcher();
+      }
       if (typeof maybePromptResourceBinding === 'function') {
         setTimeout(maybePromptResourceBinding, 400);
       }
