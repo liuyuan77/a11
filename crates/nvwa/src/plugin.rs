@@ -32,6 +32,8 @@ pub struct LoadedPluginView {
 pub struct PluginHost {
     types: Mutex<Vec<ResourceTypeView>>,
     registry: Mutex<PluginRegistry>,
+    /// 最近一次两阶段同步后的插件状态快照（供前端只读展示）。
+    status: Mutex<Vec<crate::plugin_sync::PluginStatusView>>,
 }
 
 impl PluginHost {
@@ -39,7 +41,20 @@ impl PluginHost {
         Self {
             types: Mutex::new(Vec::new()),
             registry: Mutex::new(PluginRegistry::new()),
+            status: Mutex::new(Vec::new()),
         }
+    }
+
+    /// 保存同步后的状态快照。
+    pub fn set_status(&self, status: Vec<crate::plugin_sync::PluginStatusView>) {
+        if let Ok(mut guard) = self.status.lock() {
+            *guard = status;
+        }
+    }
+
+    /// 当前插件状态快照（不联网）。
+    pub fn plugin_status(&self) -> Vec<crate::plugin_sync::PluginStatusView> {
+        self.status.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
     /// 服务端下发清单后调用：保存快照。

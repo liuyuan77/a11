@@ -1,24 +1,25 @@
-//! asset：独立固定资产工具（egui GUI + CLI），设备信息的提取与查看入口。
+//! collector：独立终端信息采集工具（egui GUI + CLI），设备信息的提取与查看入口。
+//! 原名 asset（更早 pc_ledger），2026-12-19 按用户定调统一更名为 collector。
 //!
-//! 采集核心只此一份，放在 `a11-terminal`：pangu / nvwa / asset 三方共用。
+//! 采集核心只此一份，放在 `a11-terminal`：pangu / nvwa / collector 三方共用。
 //! 盘古只在开天时把当前设备补录进身份库并绑 owner=PANGU；设备信息的独立提取、
 //! 采集样本查看、库内设备台账只读查看，已完全从盘古移交到本工具（同为 egui）。
 //! 本工具不写身份库——建库补录仍由盘古负责，握手仍由 nvwa 负责。
 //! 资产表沿用原版「设备信息登记表.xlsx」的列结构与颜色标记：
-//! 主机一行，每个外接显示器再占一行；式样与原 `asset.rs` 对齐。
+//! 主机一行，每个外接显示器再占一行；式样与原 `asset.rs` 对齐（列名属业务字段，不随工具更名）。
 //!
 //! 用法：
-//!   双击 / asset                 打开 egui 窗口：查看采集样本、导出资产表 / 指纹、
+//!   双击 / collector             打开 egui 窗口：查看采集样本、导出资产表 / 指纹、
 //!                                **上传给 IT 确认**（女娲补充通道，网络可达时首选）
-//!   asset --json                 打印本机资产指纹 JSON（命令行）
-//!   asset --hello                打印可直接 POST /api/cmd 的 `terminal_hello` 报文
-//!   asset --out <文件>           把指纹 JSON 写到文件（UTF-8）
-//!   asset --xlsx <文件>          生成「设备信息登记表.xlsx」到指定路径
-//!   asset --push <地址> [--id <工号> --pw <密码>]
+//!   collector --json             打印本机资产指纹 JSON（命令行）
+//!   collector --hello            打印可直接 POST /api/cmd 的 `terminal_hello` 报文
+//!   collector --out <文件>       把指纹 JSON 写到文件（UTF-8）
+//!   collector --xlsx <文件>      生成「设备信息登记表.xlsx」到指定路径
+//!   collector --push <地址> [--id <工号> --pw <密码>]
 //!                                发终端确认流程：hello→login(1号)→submit_flow→logout。
-//!                                默认 1/1（资产工具专用匿名用户，只发流程不写资源）；
+//!                                默认 1/1（采集工具专用匿名用户，只发流程不写资源）；
 //!                                服务端缓存后由 IT 拥有者做 Git 式三方合并。
-//!                                密码缺省读环境变量 A11_ASSET_PW（避免留在命令行历史）。
+//!                                密码缺省读环境变量 A11_COLLECTOR_PW（避免留在命令行历史）。
 
 // release 作为 Windows GUI 程序发布，双击运行不弹 cmd 窗口（debug 保留控制台便于调试）。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -200,23 +201,23 @@ fn save_xlsx(d: &LocalTerminal, path: &str) -> Result<()> {
     }
     book.save(path)
         .with_context(|| format!("保存资产表失败：{path}"))?;
-    println!("[asset] 设备信息登记表已写入：{path}");
+    println!("[collector] 设备信息登记表已写入：{path}");
     Ok(())
 }
 
 fn usage() {
     println!(
-        "asset —— 本机资产盘点（原 pc_ledger），双击打开 egui 窗口查看采集样本并导出\n\
+        "collector —— 终端信息采集（原 asset / pc_ledger），双击打开 egui 窗口查看采集样本并导出\n\
          用法：\n\
-           双击 / asset             打开 egui 窗口（采集样本 / 导出资产表 / 只读台账）\n\
-           asset --json             打印本机资产指纹 JSON\n\
-           asset --hello            打印 terminal_hello 报文（POST /api/cmd 的请求体）\n\
-           asset --out <文件>       把指纹 JSON 写到文件\n\
-           asset --xlsx <文件>      生成「设备信息登记表.xlsx」到指定路径\n\
-           asset --push <地址> [--id <工号> --pw <密码>]\n\
+           双击 / collector         打开 egui 窗口（采集样本 / 导出资产表 / 只读台账）\n\
+           collector --json         打印本机资产指纹 JSON\n\
+           collector --hello        打印 terminal_hello 报文（POST /api/cmd 的请求体）\n\
+           collector --out <文件>   把指纹 JSON 写到文件\n\
+           collector --xlsx <文件>  生成「设备信息登记表.xlsx」到指定路径\n\
+           collector --push <地址> [--id <工号> --pw <密码>]\n\
                                     发终端确认流程（默认 1/1 匿名用户，服务端缓存，\n\
                                     待 IT 拥有者合并）；网络不可达用 --xlsx\n\
-           asset --help             显示本帮助"
+           collector --help         显示本帮助"
     );
 }
 
@@ -271,7 +272,7 @@ enum Action {
 }
 
 #[derive(Default)]
-struct AssetApp {
+struct CollectorApp {
     /// 启动即采集的本机指纹样本（原盘古「本机设备采集」面板已移到这里）。
     local: LocalTerminal,
     /// 身份库路径（只读查看设备台账用）
@@ -293,7 +294,7 @@ struct AssetApp {
     upload_done_message: Option<String>,
 }
 
-impl AssetApp {
+impl CollectorApp {
     fn new() -> Self {
         Self {
             db_path: "a11_center.db".to_string(),
@@ -408,7 +409,7 @@ impl AssetApp {
     }
 }
 
-impl eframe::App for AssetApp {
+impl eframe::App for CollectorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // 先克隆出展示数据，避免与下面各面板闭包里的 &mut self 借用冲突。
         let local = self.local.clone();
@@ -428,7 +429,7 @@ impl eframe::App for AssetApp {
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.heading("asset · 固定资产盘点");
+                ui.heading("collector · 终端信息采集");
                 ui.separator();
                 ui.label("设备信息提取 / 样本查看 / 台账只读（建库补录仍由盘古负责）");
             });
@@ -594,15 +595,36 @@ fn run_gui() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1000.0, 720.0])
-            .with_title("asset · a11 固定资产盘点")
+            .with_title("collector · 终端信息采集")
             .with_icon(icon),
         ..Default::default()
     };
-    eframe::run_native("asset", options, Box::new(|cc| {
+    eframe::run_native("collector", options, Box::new(|cc| {
         load_cjk_fonts(&cc.egui_ctx);
-        Ok(Box::new(AssetApp::new()))
+        Ok(Box::new(CollectorApp::new()))
     }))
 }
+
+/// 单实例守卫（Windows 命名互斥体）：true = 本进程抢到唯一实例。
+/// 仅 GUI 模式调用；--json/--hello/--push 等 CLI 调用不受限，脚本可并发。
+#[cfg(windows)]
+fn acquire_single_instance() -> bool {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+
+    const NAME: &str = "Local\\A11_COLLECTOR_SINGLE_INSTANCE";
+    let wide: Vec<u16> = NAME.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 1, wide.as_ptr());
+        if handle.is_null() {
+            return true; // 创建失败不拦截，避免误挡正常启动
+        }
+        GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
+
+#[cfg(not(windows))]
+fn acquire_single_instance() -> bool { true }
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -610,8 +632,11 @@ fn main() -> Result<()> {
     match mode.as_str() {
         // 双击 / 无参数：打开 egui 窗口，查看采集样本并导出（发布版 GUI 子系统不弹 cmd）。
         "" => {
+            if !acquire_single_instance() {
+                return Ok(()); // 已有一个 collector 窗口，静默退出
+            }
             if let Err(e) = run_gui() {
-                eprintln!("[asset] 界面启动失败：{e:#}");
+                eprintln!("[collector] 界面启动失败：{e:#}");
             }
         }
         "--json" => println!("{}", serde_json::to_string_pretty(&a11_terminal::collect())?),
@@ -624,7 +649,7 @@ fn main() -> Result<()> {
             let json = serde_json::to_string_pretty(&a11_terminal::collect())?;
             std::fs::write(&path, format!("{json}\n"))
                 .with_context(|| format!("写入失败：{path}"))?;
-            println!("[asset] 指纹 JSON 已写入：{path}");
+            println!("[collector] 指纹 JSON 已写入：{path}");
         }
         "--xlsx" => {
             let path = args.next().context("--xlsx 缺少文件路径")?;
@@ -636,7 +661,7 @@ fn main() -> Result<()> {
                 .context(format!("--push 缺少服务端地址（如 {}）", a11::DEFAULT_SERVER_URL))?;
             // 默认 1 号匿名用户 1/1（GUI 同口径）；--id/--pw 仅用于覆盖。
             let mut login_id = "1".to_string();
-            let mut password = std::env::var("A11_ASSET_PW").unwrap_or_else(|_| "1".to_string());
+            let mut password = std::env::var("A11_COLLECTOR_PW").unwrap_or_else(|_| "1".to_string());
             while let Some(flag) = args.next() {
                 match flag.as_str() {
                     "--id" => login_id = args.next().context("--id 缺少工号")?,
@@ -646,10 +671,10 @@ fn main() -> Result<()> {
             }
             let params = upload::UploadParams { server, login_id, password };
             match upload::push_local_assets(&params) {
-                Ok(msg) => println!("[asset] {msg}"),
+                Ok(msg) => println!("[collector] {msg}"),
                 Err(e) => {
-                    eprintln!("[asset] 直传失败：{e:#}");
-                    eprintln!("[asset] 网络不可达时请改用：asset --xlsx 设备信息登记表.xlsx（人工报送）");
+                    eprintln!("[collector] 直传失败：{e:#}");
+                    eprintln!("[collector] 网络不可达时请改用：collector --xlsx 设备信息登记表.xlsx（人工报送）");
                     std::process::exit(1);
                 }
             }

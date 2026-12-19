@@ -7,15 +7,18 @@
    ============================================================ */
 
 const Workbench = {
-  tool: 'chat',
+  tool: 'contacts',
   pending: false,   // 在别的工具页收到新消息，等用户点「聊天」时指引过去
   lastConv: null,   // 最近一条新消息所属会话
   lastContact: null,
   collapsed: new Set(),  // 折叠的部门 id；空集合 = 部门树默认全部展开
   hidden: false,         // 通讯录整体隐藏；false = 默认显示
 
-  PANELS: { chat: 'panel-chat', contacts: 'panel-contacts', flow: 'panel-flow', plan: 'panel-plan', hr: 'panel-hr', doc: 'panel-doc' },
-  VIEWS:  { chat: 'view-chat',  contacts: 'view-contacts',  flow: 'view-flow',  plan: 'view-plan',  hr: 'view-hr',  doc: 'view-doc' },
+  // 聊天与通讯录合一：唯一入口 contacts。
+  // 第二列固定通讯录；第三列默认聊天区(view-chat)，资料卡/身份证为临时视图(view-contacts)。
+  // IT 与 HR 都是独立插件：各自有面板(view-it / view-hr)，图标走 plugin_icon 从资源目录读。
+  PANELS: { contacts: 'panel-contacts', flow: 'panel-flow', plan: 'panel-plan', hr: 'panel-hr', it: 'panel-it', doc: 'panel-doc' },
+  VIEWS:  { contacts: 'view-chat', flow: 'view-flow', plan: 'view-plan', hr: 'view-hr', it: 'view-it', doc: 'view-doc' },
   UNGROUPED: '__ungrouped__',
 
   init() {
@@ -23,7 +26,7 @@ const Workbench = {
       btn.onclick = () => this.switchTool(btn.dataset.tool);
     });
 
-    // 通讯录列表用事件委托：部门标题折叠、成员条目打开资料卡。
+    // 通讯录列表用事件委托：部门标题折叠、成员单击进聊天、右击看资料卡。
     // 列表会被重绘，委托比逐项绑定更可靠。
     const ul = $('user-list');
     if (ul) {
@@ -32,7 +35,14 @@ const Workbench = {
         if (label) { this.toggleDir(label.dataset.toggle); return; }
         if (e.target.closest('button')) return;
         const item = e.target.closest('.list-item[data-uid]');
-        if (item) this.showContact(item.dataset.uid);
+        if (item) this.startChatWith(item.dataset.uid);
+      });
+      // 右击成员 → 属性窗口（资料卡）；屏蔽浏览器默认右键菜单。
+      ul.addEventListener('contextmenu', e => {
+        const item = e.target.closest('.list-item[data-uid]');
+        if (!item) return;
+        e.preventDefault();
+        this.showContact(item.dataset.uid);
       });
     }
     const toggle = $('btn-toggle-contacts');
@@ -43,24 +53,33 @@ const Workbench = {
     if (enrollBtn) enrollBtn.onclick = () => {
       if (typeof showEnrollView === 'function') showEnrollView();
     };
-    this.switchTool('chat');
+    // IT 插件面板按钮
+    const itFlows = $('it-open-flows');
+    if (itFlows) itFlows.onclick = () => {
+      if (typeof openItFlows === 'function') openItFlows();
+    };
+    const itSync = $('it-sync');
+    if (itSync) itSync.onclick = () => {
+      if (typeof syncItContent === 'function') syncItContent();
+    };
+    this.switchTool('contacts');
   },
 
-  /** 每次登录（ready）后重置到默认工具、默认展开、默认显示 */
+  /** 每次登录（ready）后重置到默认工具（通讯录）、默认展开、默认显示 */
   reset() {
-    this.tool = 'chat';
+    this.tool = 'contacts';
     this.pending = false;
     this.lastConv = null;
     this.lastContact = null;
     this.collapsed = new Set();
     this.hidden = false;
     this.renderContacts();
-    this.switchTool('chat');
+    this.switchTool('contacts');
   },
 
-  /** 切换工具：面板列与公用对话列一起换，聊天能力保持原样 */
+  /** 切换工具：面板列与公用对话列一起换。聊天已并入 contacts。 */
   switchTool(tool) {
-    if (!this.PANELS[tool]) tool = 'chat';
+    if (!this.PANELS[tool]) tool = 'contacts';
     this.tool = tool;
     S.tool = tool;
 
@@ -75,9 +94,12 @@ const Workbench = {
       const el = $(id);
       if (el) el.style.display = k === tool ? 'flex' : 'none';
     }
+    // 资料卡/身份证是临时视图，切任何工具都先收起它（回聊天区由下方 VIEWS 循环负责）
+    const infoView = $('view-contacts');
+    if (infoView) infoView.style.display = 'none';
 
-    // 用户主动点「聊天」时才跳到最近来消息的会话，不打断正在看的流程/计划
-    if (tool === 'chat' && this.pending && this.lastConv) {
+    // 用户主动点「通讯录」时才跳到最近来消息的会话，不打断正在看的流程/计划
+    if (tool === 'contacts' && this.pending && this.lastConv) {
       const cid = this.lastConv;
       this.pending = false;
       this.lastConv = null;
@@ -90,15 +112,18 @@ const Workbench = {
     if (tool === 'hr' && typeof HrPanel !== 'undefined') {
       HrPanel.onShow();
     }
+    if (tool === 'it' && typeof ItPanel !== 'undefined') {
+      ItPanel.onShow();
+    }
     if (tool === 'doc' && typeof WebMd !== 'undefined') {
       WebMd.list();
     }
     this.updateBadge();
   },
 
-  /** 服务端推来新消息：只在非聊天工具页点亮红点并记录跳转目标 */
+  /** 服务端推来新消息：不在通讯录(聊天)页时点亮红点并记录跳转目标 */
   onMessage(m) {
-    if (this.tool === 'chat') return;   // 已在聊天页，仅靠会话列表未读数提示
+    if (this.tool === 'contacts') return;   // 已在聊天页，仅靠会话未读数提示
     this.pending = true;
     this.lastConv = m.conv_id;
     this.updateBadge();
@@ -113,11 +138,11 @@ const Workbench = {
     }
   },
 
-  /** 主动切到聊天并定位会话（通讯录「发消息」用） */
+  /** 切到通讯录(聊天)并定位会话（通讯录成员单击 / 资料卡「发消息」用） */
   focusChat(cid) {
     this.pending = false;
     this.lastConv = null;
-    this.switchTool('chat');
+    this.switchTool('contacts');
     if (cid) openConv(cid);
   },
 
@@ -126,7 +151,7 @@ const Workbench = {
     if (!el) return;
     const n = Object.values(S.unread || {}).reduce((a, b) => a + (b || 0), 0);
     let text = n > 0 ? (n > 99 ? '99+' : String(n)) : (this.pending ? '•' : '');
-    if (this.tool === 'chat' && !this.pending && n === 0) text = '';
+    if (this.tool === 'contacts' && !this.pending && n === 0) text = '';
     el.textContent = text;
     el.style.display = text ? 'block' : 'none';
   },
@@ -260,7 +285,7 @@ const Workbench = {
   /** 成员条目：显示真实姓名与在线状态（无角色概念） */
   renderMember(u) {
     const me = u.id === S.me.id;
-    return `<div class="list-item tree-member" data-uid="${esc(u.id)}" title="点击查看资料并发起会话">
+    return `<div class="list-item tree-member" data-uid="${esc(u.id)}" title="单击进入聊天，右击查看资料">
       <div class="avatar">${esc(initial(displayName(u)))}</div>
       <div class="li-main">
         <div class="li-title">${esc(displayName(u))}${me ? '（我）' : ''}</div>
@@ -299,11 +324,20 @@ const Workbench = {
     } catch (e) { toast('复制失败，请手动选择复制', 'err'); }
   },
 
+  /** 显示第三列临时视图（资料卡/身份证）：收起聊天区，亮出通讯录说明区 */
+  showInfoView() {
+    const chat = $('view-chat');
+    const info = $('view-contacts');
+    if (chat) chat.style.display = 'none';
+    if (info) info.style.display = 'flex';
+  },
+
   /* ---------- 个人属性窗口（资料卡） ---------- */
   showContact(uid) {
     if (!S.me) return;
     const u = S.users.find(x => x.id === uid);
     if (!u) return;
+    this.showInfoView();
     this.lastContact = uid;
     const dept = this.deptPathOf(uid).replace(/\s*\/\s*/g, ' › ') || '未分配部门';
     const numStr = this.groupNumber(u.id);
@@ -331,6 +365,7 @@ const Workbench = {
 
   /* ---------- 身份证查阅（仅 admin / hr；独立敏感资源，查阅写审计） ---------- */
   async showIdCards() {
+    this.showInfoView();
     const view = $('view-contacts');
     view.innerHTML = '<div class="contact-card"><h2>身份证查询</h2><div id="idcard-body">加载中…</div></div>';
     try {
@@ -356,10 +391,11 @@ const Workbench = {
     if (exists) { this.focusChat(exists.id); return; }
     try {
       // create_conversation 由服务端 send_to 广播 conversation_created，
-      // app.js 的 handleEvent 会自动 openConv；这里只需先把对话列切回聊天。
+      // app.js 的 handleEvent 会自动 openConv。
+      // 聊天已并入通讯录：只需收起可能正显示的资料卡，回到聊天视图。
       this.pending = false;
       this.lastConv = null;
-      this.switchTool('chat');
+      this.switchTool('contacts');
       await invoke('create_conversation', { memberIds: [uid], name: '' });
     } catch (e) {
       toast(e, 'err');

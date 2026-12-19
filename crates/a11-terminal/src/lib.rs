@@ -2,9 +2,9 @@
 //!
 //! 采集核心只此一份，调用方三种：
 //! - **pangu**：开天时把当前运行的一台补录进 `terminals`（confirmed）并绑 owner=PANGU；
-//!   设备信息的独立提取/查看已移交 asset，盘古不再提供设备面板或 `--device`；
+//!   设备信息的独立提取/查看已移交 collector，盘古不再提供设备面板或 `--device`；
 //! - **nvwa**：桌面壳采集本机指纹，供 `terminal_hello` 暗线上报；
-//! - **asset**：固定资产工具（egui GUI，原 `pc_ledger`），查看采集样本、只读台账，
+//! - **collector**：终端信息采集工具（egui GUI，原 asset / `pc_ledger`），查看采集样本、只读台账，
 //!   导出设备信息登记表.xlsx / JSON / 握手报文。
 //!
 //! 认定规则（主锚点 / 核对字段 / 显示器辅助项）与规范化都在 `a11::terminal`，
@@ -313,7 +313,7 @@ impl LocalTerminal {
         }
     }
 
-    /// 组装终端确认流程的采集增量（asset / nvwa 共用，唯一一份）。
+    /// 组装终端确认流程的采集增量（collector / nvwa 共用，唯一一份）。
     ///
     /// - 资源 = 本机终端 id（hello 认定后的 `Terminal` 资源），op = 2（Update）；
     /// - payload = IT 协议固定列 JSON（与服务端 `IT_ASSET_COLUMNS` 对齐），
@@ -355,7 +355,7 @@ impl LocalTerminal {
     }
 }
 
-/// 台账里的设备摘要（固定资产工具 asset 只读展示用；不做管理，认定改动仍由 IT 手工处置）。
+/// 台账里的设备摘要（终端信息采集工具 collector 只读展示用；不做管理，认定改动仍由 IT 手工处置）。
 /// 状态由 `state` 位图派生，不再有 status/review/first_seen 独立列。
 #[derive(Debug, Clone)]
 pub struct TerminalBrief {

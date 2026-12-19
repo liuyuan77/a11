@@ -14,7 +14,8 @@ use std::sync::mpsc::{self, Receiver};
 
 use eframe::egui;
 use infodev::{
-    export_report, export_standard, missing_model_files, process, AlignResult, ProcessOptions,
+    export_report, export_standard, it_flow::{self, FlowDraft}, missing_model_files, process,
+    AlignResult, ProcessOptions,
 };
 
 /// 默认模型目录（与生产部署一致，程序旁 model 文件夹）。
@@ -22,6 +23,7 @@ const DEFAULT_MODEL: &str = r"D:\Program Files\a11\model";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Tab {
+    Flow,
     Fields,
     Models,
 }
@@ -35,6 +37,9 @@ struct GuiApp {
     busy: bool,
     result: Option<AlignResult>,
     rx: Option<Receiver<Result<AlignResult, String>>>,
+    /// asset 流程草稿：有值时进入"IT 编辑并保存到本地 25 列库"模式。
+    draft: Option<FlowDraft>,
+    flow_status: String,
 }
 
 impl Default for GuiApp {
@@ -48,6 +53,8 @@ impl Default for GuiApp {
             busy: false,
             result: None,
             rx: None,
+            draft: None,
+            flow_status: String::new(),
         }
     }
 }
@@ -62,6 +69,29 @@ impl GuiApp {
         };
         app.start_process();
         app
+    }
+
+    /// 流程编辑模式：女娲把 asset 流程单写成 JSON 文件后拉起本窗口。
+    fn with_flow(draft: FlowDraft, model_dir: PathBuf) -> Self {
+        Self {
+            draft: Some(draft),
+            tab: Tab::Flow,
+            model_dir: model_dir.display().to_string(),
+            flow_status: "编辑字段后点「保存到本地 IT 库」；上传由女娲完成".to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn save_flow(&mut self) {
+        let Some(draft) = self.draft.clone() else { return };
+        let dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."));
+        self.flow_status = match it_flow::save(&draft, &dir) {
+            Ok(msg) => msg,
+            Err(e) => format!("保存失败：{e:#}"),
+        };
     }
 
     fn start_process(&mut self) {
@@ -173,6 +203,7 @@ impl eframe::App for GuiApp {
         let mut start_clicked = false;
         let mut export_std = false;
         let mut export_rep = false;
+        let mut save_flow_clicked = false;
 
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("信息设备台账智能对齐工具");
@@ -184,6 +215,41 @@ impl eframe::App for GuiApp {
                 .weak(),
             );
             ui.separator();
+
+            if self.draft.is_some() {
+                ui.heading("asset 流程 · IT 编辑保存");
+                ui.label(
+                    egui::RichText::new(
+                        "修改字段后保存到 IT 资源目录的 25 列 a11_it.db；Delta 只暂存，不立即上传。",
+                    )
+                    .small()
+                    .weak(),
+                );
+                ui.separator();
+                let labels = it_flow::field_labels();
+                egui::Grid::new("it_flow_grid")
+                    .striped(true)
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        for (idx, (label, key)) in labels.iter().enumerate() {
+                            ui.label(format!("{label}（{key}）"));
+                            if let Some(v) = self.draft.as_mut().and_then(|d| d.values.get_mut(idx)) {
+                                ui.add(egui::TextEdit::singleline(v).desired_width(360.0));
+                            }
+                            ui.end_row();
+                        }
+                    });
+                save_flow_clicked = ui.button("保存到本地 IT 库").clicked();
+                ui.colored_label(
+                    if self.flow_status.contains("失败") {
+                        egui::Color32::from_rgb(200, 60, 60)
+                    } else {
+                        egui::Color32::from_rgb(40, 130, 60)
+                    },
+                    &self.flow_status,
+                );
+                return;
+            }
 
             // 文件选择
             ui.horizontal(|ui| {
@@ -245,6 +311,7 @@ impl eframe::App for GuiApp {
                 });
 
                 match self.tab {
+                    Tab::Flow => {}
                     Tab::Fields => {
                         egui::Grid::new("fields_grid")
                             .striped(true)
@@ -328,6 +395,9 @@ impl eframe::App for GuiApp {
                 self.status = "已选择台账，点击「开始对齐」".to_string();
             }
         }
+        if save_flow_clicked {
+            self.save_flow();
+        }
         if start_clicked {
             self.start_process();
         }
@@ -385,10 +455,32 @@ fn run_gui_with(initial: GuiApp) -> eframe::Result {
 /// 打开 GUI（阻塞至窗口关闭）。--standalone 与 --managed 共用的入口。
 fn open_window(input: Option<String>, model_dir: Option<String>) -> Result<(), String> {
     let auto_in = input.map(PathBuf::from);
-    let auto_model = model_dir.map(PathBuf::from);
-    let initial = match auto_in {
-        Some(p) => GuiApp::with_auto(p, auto_model.unwrap_or_else(|| PathBuf::from(DEFAULT_MODEL))),
-        None => GuiApp::default(),
+    let auto_model = model_dir.map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_MODEL));
+    // 女娲下发的 asset 流程单是 JSON；台账是 Excel。按扩展名/内容分流。
+    let initial = if let Some(p) = &auto_in {
+        let is_json = p.extension().and_then(|e| e.to_str()) == Some("json")
+            || std::fs::read_to_string(p)
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                .map(|v| v.get("delta").is_some())
+                .unwrap_or(false);
+        if is_json {
+            match std::fs::read_to_string(p)
+                .map_err(|e| e.to_string())
+                .and_then(|s| FlowDraft::from_json(&s).map_err(|e| format!("{e:#}")))
+            {
+                Ok(draft) => GuiApp::with_flow(draft, auto_model),
+                Err(e) => {
+                    let mut app = GuiApp::default();
+                    app.flow_status = format!("流程单读取失败：{e}");
+                    app
+                }
+            }
+        } else {
+            GuiApp::with_auto(p.clone(), auto_model)
+        }
+    } else {
+        GuiApp::default()
     };
     run_gui_with(initial).map_err(|e| format!("GUI 启动失败：{e}"))
 }

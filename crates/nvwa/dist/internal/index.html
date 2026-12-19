@@ -149,9 +149,9 @@
         <span>女娲桌面</span><small>离线可用</small>
         <svg class="tool-dl" viewBox="0 0 24 24"><use href="#ico-download"/></svg>
       </a>
-      <a class="tool-chip" href="dl/asset.exe" download="asset.exe" title="固定资产：egui 工具，设备信息提取/采集样本查看/身份库台账只读，导出设备信息登记表.xlsx / 指纹 JSON">
+      <a class="tool-chip" href="dl/collector.exe" download="collector.exe" title="终端信息采集：egui 工具，设备信息提取/采集样本查看/身份库台账只读，导出设备信息登记表.xlsx / 指纹 JSON">
         <svg viewBox="0 0 24 24"><use href="#ico-clipboard"/></svg>
-        <span>固定资产</span><small>资产盘点</small>
+        <span>终端信息采集</span><small>设备信息采集</small>
         <svg class="tool-dl" viewBox="0 0 24 24"><use href="#ico-download"/></svg>
       </a>
     </div>
@@ -244,14 +244,11 @@
         <svg class="logo-mark" viewBox="0 0 40 40" role="img" aria-label="A11"><use href="#brand-a11"/></svg>
       </div>
       <nav class="rail-tools">
-        <button class="rail-btn active" data-tool="chat" title="聊天" aria-label="聊天">
+        <!-- 聊天与通讯录已合一：单一入口，第二列即通讯录，点成员直接进聊天 -->
+        <button class="rail-btn active" data-tool="contacts" title="通讯录" aria-label="通讯录">
           <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-chat"/></svg>
-          <span class="rail-txt">聊天</span>
-          <span class="rail-badge" id="rail-unread" style="display:none"></span>
-        </button>
-        <button class="rail-btn" data-tool="contacts" title="通讯录" aria-label="通讯录">
-          <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-contacts"/></svg>
           <span class="rail-txt">通讯录</span>
+          <span class="rail-badge" id="rail-unread" style="display:none"></span>
         </button>
         <button class="rail-btn" data-tool="flow" title="流程" aria-label="流程">
           <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-flow"/></svg>
@@ -262,8 +259,12 @@
           <span class="rail-txt">计划</span>
         </button>
         <button class="rail-btn" data-tool="hr" title="人事" aria-label="人事">
-          <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-contacts"/></svg>
+          <span class="plugin-ico" data-plugin-icon-id="562949953421315" aria-hidden="true"></span>
           <span class="rail-txt">人事</span>
+        </button>
+        <button class="rail-btn" data-tool="it" title="IT 资产" aria-label="IT 资产">
+          <span class="plugin-ico" data-plugin-icon-id="562949953421316" aria-hidden="true"></span>
+          <span class="rail-txt">IT</span>
         </button>
         <button class="rail-btn" data-tool="doc" title="文档" aria-label="文档">
           <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-doc"/></svg>
@@ -291,15 +292,14 @@
 
     <!-- ② 面板列：随工具切换 -->
     <div class="panel">
-      <section class="panel-view" id="panel-chat">
+      <section class="panel-view" id="panel-chat" style="display:none">
         <div class="panel-head">
           <span class="panel-title">会话</span>
-          <button class="btn-sm btn-add" id="btn-new">+ 新建</button>
         </div>
         <div class="list" id="conv-list"></div>
       </section>
 
-      <section class="panel-view" id="panel-contacts" style="display:none">
+      <section class="panel-view" id="panel-contacts">
         <div class="panel-head">
           <span class="panel-title">通讯录</span>
           <span class="panel-count" id="contacts-count"></span>
@@ -355,6 +355,21 @@
         </div>
       </section>
 
+      <section class="panel-view" id="panel-it" style="display:none">
+        <div class="panel-head">
+          <span class="panel-title">IT 资产</span>
+          <span class="hr-pending" id="it-pending">—</span>
+        </div>
+        <div class="hr-form">
+          <p class="hr-hint" style="margin-top:0">IT 是独立插件：collector 采集的设备建议由 IT 资源拥有人确认入库，修改写入 IT 资源目录的 25 列本机库，点「上传 Delta」才入链。</p>
+          <div class="hr-actions">
+            <button class="btn btn-primary btn-sm" id="it-open-flows" type="button">查看待确认设备</button>
+            <button class="btn btn-ghost btn-sm" id="it-sync" type="button">同步 IT 内容</button>
+          </div>
+          <p class="hr-hint">「查看待确认设备」打开 collector 采集流程；无待办时提示暂无。同步把盘古定向的 IT 内容拉到本机。</p>
+        </div>
+      </section>
+
       <section class="panel-view" id="panel-doc" style="display:none">
         <div class="panel-head">
           <span class="panel-title">服务器文档</span>
@@ -377,17 +392,22 @@
         <div class="messages" id="messages">
           <div class="empty"><div><div class="big">◌</div>选择左侧会话开始聊天</div></div>
         </div>
-        <div class="composer">
-          <textarea id="input" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
-          <button class="btn btn-primary" id="btn-send" disabled>发送</button>
+        <div class="composer md-composer">
+          <div class="composer-main">
+            <div class="composer-stack" id="composer-stack">
+              <div id="input-preview" class="md-preview input-preview" style="display:none"></div>
+              <textarea id="input" placeholder="输入消息（支持 Markdown），Enter 发送，Shift+Enter 换行"></textarea>
+            </div>
+            <button class="btn btn-primary" id="btn-send" disabled>发送</button>
+          </div>
         </div>
       </section>
 
+      <!-- 资料卡 / 身份证查阅的临时视图：点成员聊天或切工具时收起 -->
       <section class="content-view" id="view-contacts" style="display:none">
         <div class="content-empty">
-          <div class="ce-ico"><svg viewBox="0 0 24 24"><use href="#ico-contacts"/></svg></div>
           <h2>通讯录</h2>
-          <p>从左侧部门树选择成员查看资料，并可直接发起会话。<br>点部门名可折叠 / 展开；面板顶部可隐藏或取消隐藏通讯录。</p>
+          <p>单击成员进入聊天，右击查看资料。<br>点部门名可折叠 / 展开；面板顶部可隐藏或取消隐藏通讯录。</p>
         </div>
       </section>
 
@@ -417,6 +437,15 @@
              这段时间内的动作按资源 id 压缩成一条增量上传服务器。服务器以链表保存、不合并。</p>
           <div class="ce-tags"><span>动作级增量</span><span>点保存上传</span><span>上传前压缩</span><span>链表留存</span></div>
           <div class="hr-log" id="hr-log"></div>
+        </div>
+      </section>
+
+      <section class="content-view" id="view-it" style="display:none">
+        <div class="content-empty hr-content">
+          <div class="ce-ico"><span class="plugin-ico" data-plugin-icon-id="562949953421316" aria-hidden="true"></span></div>
+          <h2>IT 资产插件</h2>
+          <p>IT 与人事一样是独立插件。collector 采集的设备信息经「待确认设备」流程交给你确认入库；用 IT 编辑插件修改并保存到本机的 25 列 a11_it.db，最后点「上传 Delta」才写入服务器增量链。</p>
+          <div class="ce-tags"><span>独立插件</span><span>collector 采集</span><span>25 列本机库</span><span>点上传才入链</span></div>
         </div>
       </section>
 
@@ -457,19 +486,7 @@
   </div>
 </div><!-- /stage -->
 
-<!-- ========== 弹层 ========== -->
-<div class="mask" id="new-mask">
-  <div class="modal">
-    <h3>新建会话</h3>
-    <div class="desc">勾选成员。仅选 1 人 = 私聊（自动复用）；选 2 人及以上 = 群聊（仅管理员）。</div>
-    <div class="field"><label>群名称（群聊时可填）</label><input id="new-name" placeholder="例如：项目组"></div>
-    <div class="picker" id="picker"></div>
-    <div class="modal-actions">
-      <button class="btn btn-ghost btn-sm" id="new-cancel">取消</button>
-      <button class="btn btn-primary" id="new-ok" style="width:auto;padding:0 20px">创建</button>
-    </div>
-  </div>
-</div>
+<!-- ========== 弹层：新建会话已取消（点通讯录成员即"我和他聊"，系统自动复用/建私聊） ========== -->
 
 <div class="mask" id="forgot-mask">
   <div class="modal" style="width:360px">

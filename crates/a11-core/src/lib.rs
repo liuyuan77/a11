@@ -75,7 +75,7 @@ pub const DEFAULT_TZ_OFFSET_MS: i64 = const_time::DEFAULT_OFFSET_MS;
 
 /// 默认服务器地址。用户 2026-12-14 定调：服务器固定为 `10.17.0.55`，
 /// 业务口 HTTPS 42024（管理口 42025 只绑 127.0.0.1，不对外）。
-/// 所有客户端（nvwa / asset / pangu）的预填与示例一律取此常量，不再散写 IP。
+/// 所有客户端（nvwa / collector / pangu）的预填与示例一律取此常量，不再散写 IP。
 pub const DEFAULT_SERVER_URL: &str = "https://10.17.0.55:42024";
 
 /// 默认时区下的时间标识生成器（发号、增量起点、ID 时间解码都用它）。

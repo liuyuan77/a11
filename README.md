@@ -12,7 +12,7 @@
 ## 总体架构：三源一中心一链（2026-12-14 定稿并落地）
 
 - **一中心**：`a11_center.db` 资源调度中心，拥有者＝服务器（已移交），只维护一条权利链条——**主体**（谁）→ **授权**（机器给谁用、待确认设备）→ **客体**（资源本体，`resources.owner_id` 是归属唯一真源）→ **过程**（六步移交 / 流程持棒）→ **审计**。`users` / `departments` / `resources` / `resource_migrations` / `flows` / `flow_steps` / `device_users` / `terminal_requests` 等在此；显示器不在终端身份确认名单，中心不收录（须用 `pangu.exe --init-slim` 建库，不能用 `--init` 完整版）。
-- **三源**：人事 `a11_hr.db`、IT 源（真源在 IT 拥有者本地，由 `asset.exe` 维护）、信息中心 `a11_info.db`（运行日志 `app_log` 真源）。人事 / IT 的 `owner_id` 仍为 0（盘古代持），信息中心已移交服务器。
+- **三源**：人事 `a11_hr.db`、IT 源（真源在 IT 拥有者本地，由 `collector.exe`（原 asset.exe）维护）、信息中心 `a11_info.db`（运行日志 `app_log` 真源）。人事 / IT 的 `owner_id` 仍为 0（盘古代持），信息中心已移交服务器。
 - **一链**：`a11_chain.db`，`hr_chain` / `it_chain` / `info_chain` / `identity_chain` 四条增量链（各带 `_history` 与 `target_user`），保存从 0 id 至今的全量历史。
 - **会话**：`a11_message.db`（`groups` / `relations` / `messages` / `msg_cursors`）独立，不进中心。
 
@@ -41,8 +41,8 @@
 - 修改密码由用户从工具列「改密」主动发起（校验旧密码）；**无强制首登改密机制**
 - 创世种子 **PANGU**：工号 `11`，由**盘古工具建库时**写入，初始密码硬编码为哈希；它是**普通用户**（无角色字段，无特殊公民 / 救世通道），登录改密与普通账号一致；裸 `0` 是无资源哨兵
 - 设备台账同样由盘古定义：建库时采集**当前运行的一台**机器写入 `terminals`（`status=confirmed`）；终端表只存真实设备，`Terminal:0` 是协议哨兵（缺 MachineGuid 时直接返回、拒绝离线），不落库；其他设备暂不补录，后续由桌面壳 `terminal_hello` 登记
-- **设备采集核心独立为 `a11-terminal` 库**，盘古（开天时补录）、nvwa（启动时采集、`terminal_fingerprint` 命令）、`asset`（固定资产 egui 工具，原 `pc_ledger`）共用同一份代码；设备信息的独立提取 / 采集样本查看 / 库内台账只读已完全移交 `asset`，盘古不再提供 `--device` 与设备面板；认定规则仍在 `a11::terminal`，采集端只负责取值与组报文；采集用的 PowerShell 子进程带 `CREATE_NO_WINDOW`，图形界面双击不闪控制台（手动命令行调用仍可见）
-- **设备表时间统一**：`terminals.os_install_time` / `first_seen` / `last_hello` 存 `BeijingDateTime` 内部 i64 毫秒（旧 TEXT 行由盘古打开时换算，管理页读时兼容）；asset 台账、管理口终端表、asset 表头一律用英文字段名，时间列显示时换算回 `YYYY-MM-DD HH:MM:SS`
+- **设备采集核心独立为 `a11-terminal` 库**，盘古（开天时补录）、nvwa（启动时采集、`terminal_fingerprint` 命令）、`collector`（终端信息采集 egui 工具，原 `asset` / `pc_ledger`）共用同一份代码；设备信息的独立提取 / 采集样本查看 / 库内台账只读已完全移交 `collector`，盘古不再提供 `--device` 与设备面板；认定规则仍在 `a11::terminal`，采集端只负责取值与组报文；采集用的 PowerShell 子进程带 `CREATE_NO_WINDOW`，图形界面双击不闪控制台（手动命令行调用仍可见）
+- **设备表时间统一**：`terminals.os_install_time` / `first_seen` / `last_hello` 存 `BeijingDateTime` 内部 i64 毫秒（旧 TEXT 行由盘古打开时换算，管理页读时兼容）；collector 台账、管理口终端表、collector 表头一律用英文字段名，时间列显示时换算回 `YYYY-MM-DD HH:MM:SS`
 - 企业邮箱**可选**（花名册 K 列，可留空或 `/` 占位；填了须小写完整地址），不查重、不建唯一索引，只作联系方式；**身份证原文不进 a11**（归人事库），仅在盘古导入时用于 GB11643 校验与推导初始密码
 - **建库与花名册导入都只在盘古工具**（`pangu.exe`）：服务端不新建库文件、不迁移结构、不注入创世账号，避免逻辑形成后门。Excel 解析/批量写库在 pangu 本地完成，逐行严格校验、宁少勿错，不合规行整行拒绝并列出原因；漏掉的人用网页「录入人员」逐个补录，网页没有 Excel 导入
 - 业务层人人可建群、单人录入（无 admin/user/hr 角色）；**资源层的写权另按归属判**：拥有者可写、读者只读，身份证原文不在 a11 侧查阅
@@ -79,7 +79,7 @@ a11/
 │   │   │                     # api / api_auth / api_chat / api_resource / api_sync / api_flow
 │   │   │                     # api_device / api_terminal / api_migration / api_dispatch / util
 │   │   └── tests/            # e2e.py、e2e_enroll.py、e2e_hr_sync.py、e2e_md.py、e2e_identity_view.py 等
-│   ├── asset/                # 固定资产工具（egui GUI + CLI，原 pc_ledger）：采集样本 / IT 台账本地源维护 / 导出资产表 + 上传增量
+│   ├── collector/            # 终端信息采集工具（egui GUI + CLI，原 asset / pc_ledger）：采集样本 / IT 台账本地源维护 / 导出资产表 + 上传增量
 │   ├── infodev/              # 信息中心本地写入工具（bin + GUI）
 │   ├── pangu/                # 盘古：本地建库工具（GUI 预览「开天」+ --init / --init-slim CLI；唯一建库/移交/写花名册入口）
 │   │                         #  exe 内嵌 a11 图标（蓝圆+大写 A）、GUI 子系统不弹 cmd；
@@ -109,8 +109,8 @@ pangu.exe --init-slim a11_center.db          # 瘦身版：中心 terminals 11 �
 # 开天一次建齐五库：中心 a11_center.db + 人事 a11_hr.db + 信息中心 a11_info.db
 #                  + 增量链 a11_chain.db + 会话 a11_message.db；并播种创世账号 PANGU(0) 与资源类型
 
-# IT 台账维护：asset.exe（采集 / 本地源库维护 / 上传增量，走流程发 0 包）
-# 命令行：asset.exe --json | --hello | --out <文件> | --xlsx <文件> | --push
+# IT 台账维护：collector.exe（原 asset.exe；采集 / 本地源库维护 / 上传增量，走流程发 0 包）
+# 命令行：collector.exe --json | --hello | --out <文件> | --xlsx <文件> | --push
 
 # 第二步：启动服务端（只打开既有库，库不存在会报错退出）
 set A11_TLS=1
@@ -132,12 +132,12 @@ powershell -ExecutionPolicy Bypass -File scripts\sync-release.ps1
 ```
 
 程序图标统一规范（由 `scripts/gen_icons.py` 生成，免 PIL）：蓝色圆底 + 白色字母——
-`pangu` 用大写 **A**（建库主入口），`nvwa / asset / server` 统一用小写 **a**。
+`pangu` 用大写 **A**（建库主入口），`nvwa / collector / server` 统一用小写 **a**。
 每个 crate 的 `icons/icon.png`（窗口/托盘图标）与 `icons/icon.ico`（exe 文件图标，经 `icon.rc` 嵌入）都由脚本产出；重做图标只需改脚本再跑一次，然后重新 `sync-release.ps1`。
 
-脚本在源码 `target/release` 编译 `server / pangu / asset / nvwa` 四个二进制，然后：
+脚本在源码 `target/release` 编译 `server / pangu / collector / nvwa` 四个二进制，然后：
 - 四个 exe 同步到 `D:\Program Files\a11`，旧 exe 自动加时间戳备份；
-- **三个客户端下载包** `pangu.exe / nvwa.exe / asset.exe` 同步到 `frontend/dl/`，供启动页下载——所以发版后从启动页下载的永远是同一批源码编出来的客户端，不会新版服务端配旧客户端；
+- **三个客户端下载包** `pangu.exe / nvwa.exe / collector.exe` 同步到 `frontend/dl/`，供启动页下载——所以发版后从启动页下载的永远是同一批源码编出来的客户端，不会新版服务端配旧客户端；
 - `frontend/` 整目录同步到运行目录。
 
 **不会触碰数据库文件**。首次在新目录建库用 `pangu.exe --init-slim a11_center.db`。`frontend/dl/*.exe` 不入库（由脚本从构建产物生成），只提交源码。

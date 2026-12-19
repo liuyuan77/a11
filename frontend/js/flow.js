@@ -1,11 +1,11 @@
 /* ============================================================
-   待确认设备 — IT 拥有者拉取「轮到我」的终端确认流程
+   collector 流程 — IT 资源拥有人（开天期 PANGU 11）拉取「轮到我」的采集建议
    ------------------------------------------------------------
-   第一登录人在女娲登录后，壳在后台把本机采集提交到这条流程；
-   这里把「谁、哪台机器、什么配置」摆出来，IT 确认时：
-     · 默认拥有者 = 提交人，可改成别人；
-     · 确认即入库（服务端同一事务写设备台账 + 资产投影），
-       之后那台设备才允许离线、才谈得上绑定资源。
+   1) collector 采集 → 流程发给 IT 资源拥有人（receiver_of 只读 resources.owner_id）；
+   2) 女娲在该身份下收到流程，点「编辑并保存」交给 IT 编辑插件；
+   3) 插件把修改写入 IT 资源目录的 25 列 a11_it.db，Delta 只暂存；
+   4) 点「上传 Delta」才经 ResolveFlow 入链、设备入库并关单。
+   拥有者默认取提交人；1 号匿名报送必须显式选真实用户。
    ============================================================ */
 
 /** 与 web 端通讯的增量 payload 为 UTF-8 文本、不需要 base64（直接 JSON.parse） */
@@ -41,18 +41,55 @@ function closeFlowPanel() {
   if (m) m.remove();
 }
 
-/** 登录后调用：有待确认流程就弹面板（不是 IT 的人拉回空列表，无感）。 */
-async function maybePromptFlows() {
-  let flows = [];
+/** 拉取待确认流程（IT 资源拥有人可见；非拥有人服务端返回空）。失败返回 null。 */
+async function pullItFlows() {
   try {
     const r = await invoke('pull_flows', { since: '', limit: 50 });
-    flows = (r && r.flows) || [];
+    return (r && r.flows) || [];
   } catch (e) {
-    return;
+    return null;
   }
-  if (!flows.length) return;
+}
+
+/** 登录后调用：有待确认流程就弹面板（不是 IT 的人拉回空列表，无感）。 */
+async function maybePromptFlows() {
+  const flows = await pullItFlows();
+  if (flows && flows.length) showFlowPanel(flows);
+}
+
+/** IT 插件面板：主动查看待确认设备，无待办时给出明确提示而非空面板。 */
+async function openItFlows() {
+  const flows = await pullItFlows();
+  if (flows === null) { toast('拉取待确认设备失败（请确认已登录）', 'err'); return; }
+  if (!flows.length) { toast('暂无待确认设备', 'ok'); return; }
   showFlowPanel(flows);
 }
+
+/** IT 面板待办数显示（供 ItPanel.onShow 调用）。 */
+async function itPendingCount() {
+  const flows = await pullItFlows();
+  return flows ? flows.length : 0;
+}
+
+/** 手动同步 IT / HR 定向内容到本机（复用登录后的内容同步链路）。 */
+async function syncItContent() {
+  if (typeof syncContent !== 'function') { toast('内容同步不可用', 'err'); return; }
+  toast('正在同步 IT / 人事内容…', 'ok');
+  try { await syncContent(); } catch (e) { toast(String(e), 'err'); }
+}
+
+/** IT 插件视图状态：切到 it 工具时刷新待办数。 */
+const ItPanel = {
+  onShow() {
+    (async () => {
+      const el = $('it-pending');
+      if (!el) return;
+      const n = await itPendingCount();
+      el.textContent = n > 0 ? `待确认 ${n} 台` : '无待确认设备';
+      el.className = 'hr-pending' + (n > 0 ? ' has' : '');
+    })();
+  }
+};
 
 function showFlowPanel(flows) {
   closeFlowPanel();
@@ -122,7 +159,7 @@ function showFlowPanel(flows) {
     if (users.some(u => u.id === flow.sender_id)) {
       sel.value = flow.sender_id;
     } else {
-      // 提交人是 1 号（asset 匿名报送）或已离职：不预选，必须显式指定真实拥有者。
+      // 提交人是 1 号（collector 匿名报送）或已离职：不预选，必须显式指定真实拥有者。
       const ph = document.createElement('option');
       ph.value = '';
       ph.textContent = '请选择拥有者（1 号是占位账号）';
@@ -130,43 +167,50 @@ function showFlowPanel(flows) {
       sel.value = '';
     }
 
-    const ok = document.createElement('button');
-    ok.textContent = '确认入库';
-    ok.style.cssText =
-      'margin-left:auto;padding:6px 14px;border-radius:8px;border:0;' +
+    const edit = document.createElement('button');
+    edit.textContent = '编辑并保存';
+    edit.style.cssText =
+      'margin-left:auto;padding:6px 12px;border-radius:8px;border:0;' +
       'background:var(--accent,#2563eb);color:#fff;cursor:pointer;font-weight:600;font-size:13px;';
-    ok.onclick = async () => {
-      const dev = currentDeviceId();
-      if (!dev) {
-        toast('请在女娲客户端里确认（需要本机设备身份）', 'err');
-        return;
+    edit.onclick = async () => {
+      edit.disabled = true;
+      try {
+        const msg = await invoke('it_flow_editor', { flow });
+        toast(msg, 'ok');
+      } catch (e) {
+        toast(e, 'err');
+      } finally {
+        edit.disabled = false;
       }
+    };
+
+    const upload = document.createElement('button');
+    upload.textContent = '上传 Delta';
+    upload.style.cssText =
+      'padding:6px 12px;border-radius:8px;border:1px solid var(--accent,#2563eb);' +
+      'background:transparent;color:var(--accent,#2563eb);cursor:pointer;font-weight:600;font-size:13px;';
+    upload.onclick = async () => {
       if (!sel.value) {
         toast('请先选择这台设备的拥有者（1 号是占位账号，不能作拥有者）', 'err');
         return;
       }
-      ok.disabled = true;
+      upload.disabled = true;
       try {
-        await invoke('resolve_flow', {
-          flowId: flow.id,
-          deviceId: dev,
-          delta: flow.delta,
-          owner: sel.value,
-        });
+        await invoke('it_flow_upload', { flowId: flow.id, owner: sel.value });
         row.remove();
-        toast('已确认入库：拥有者 ' + sel.options[sel.selectedIndex].textContent, 'ok');
+        toast('Delta 已上传，流程关单：拥有者 ' + sel.options[sel.selectedIndex].textContent, 'ok');
         if (!body.querySelector('div[style*="border"]')) {
           closeFlowPanel();
         } else {
           title.textContent = '待确认设备（' + body.children.length + '）';
         }
       } catch (e) {
-        ok.disabled = false;
+        upload.disabled = false;
         toast(e, 'err');
       }
     };
 
-    ops.append(label, sel, ok);
+    ops.append(label, sel, edit, upload);
     row.append(head, meta, ops);
     body.appendChild(row);
   });

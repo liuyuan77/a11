@@ -9,7 +9,7 @@
 //! 3. **设备未确认（暂存 `terminal_requests`）可以登录**，否则新机永远无法提交
 //!    IT 确认、死锁。但此时只读，且只放行「提交设备确认」这一件事。
 //! 4. **1 号是占位账号**：没有客户端登录权，也不能被指定为设备拥有者；
-//!    只保留 asset 工具的无设备匿名通道（报送用）。
+//!    只保留 collector 工具的无设备匿名通道（报送用）。
 //!
 //! # 设备这一维怎么判
 //!
@@ -28,7 +28,7 @@ use a11::util::{guid_text_to_blob, to_raw, to_wire};
 
 use crate::state::{AppState, DeviceCtx, DeviceRole, Session};
 
-/// 解析登录设备：返回 `None` 仅表示 1 号 asset 匿名通道（无设备）。
+/// 解析登录设备：返回 `None` 仅表示 1 号 collector 匿名通道（无设备）。
 ///
 /// 其余任何情况都要求设备身份可识别；无法识别的三种情形分别给明确提示：
 /// 未登记（需先握手）、未确认（暂存可登录）、已入库但不是我的（需授权）。
@@ -40,7 +40,7 @@ pub(crate) fn resolve_device(
     let guid = device_id.trim();
     if guid.is_empty() {
         if me == ASSET_ANON_ID {
-            return Ok(None); // asset 资产报送的匿名通道
+            return Ok(None); // collector 资产报送的匿名通道
         }
         if me == a11::db::PANGU_ID {
             // 盘古通道：盘古是起源工具，跑在服务器本机、不受设备准入限制
@@ -50,7 +50,7 @@ pub(crate) fn resolve_device(
         bail!("请在女娲客户端内登录：浏览器直连没有设备身份，登录被拒绝");
     }
     if me == ASSET_ANON_ID {
-        bail!("1 号是系统占位账号，没有客户端登录权；资产报送请使用 asset 工具");
+        bail!("1 号是系统占位账号，没有客户端登录权；资产报送请使用 collector 工具");
     }
     let blob = guid_text_to_blob(guid);
     let db = state.db.lock().unwrap();

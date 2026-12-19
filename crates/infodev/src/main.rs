@@ -26,6 +26,8 @@ struct Args {
     header_row: Option<usize>,
     dry_run: bool,
     list_fields: bool,
+    /// 受管模式：被女娲拉起，走 stdio 换行 JSON 协议循环（版本协商 / 两阶段同步）。
+    managed: bool,
 }
 
 fn parse_args() -> Result<Args> {
@@ -43,6 +45,7 @@ fn parse_args() -> Result<Args> {
             }
             "--dry-run" => a.dry_run = true,
             "--list-fields" => a.list_fields = true,
+            "--managed" => a.managed = true,
             "-h" | "--help" => {
                 print_help();
                 std::process::exit(0);
@@ -71,13 +74,22 @@ fn print_help() {
            --report <json>     字段对齐报告（含置信度与来源）\n\
            --header-row <N>    表头所在行（1 起），默认自动探测\n\
            --dry-run           只打印结果，不写文件\n\
-           --list-fields       打印内置标准字段词典（无需模型）\n\n\
+           --list-fields       打印内置标准字段词典（无需模型）\n\
+           --managed           受管模式：被女娲拉起，走 stdio 协议循环\n\n\
          图形界面：infodev-gui（双击运行，选文件、点按钮即可）"
     );
 }
 
 fn main() -> Result<()> {
     let args = parse_args()?;
+
+    // 受管模式：被女娲宿主拉起，走 stdio 换行 JSON 协议循环。
+    // CLI 版不拉 GUI 窗口（窗口能力在 infodev-gui），收到 OpenWindow 时只记审计、
+    // 不往 stdout 写任何内容（stdout 是协议通道）。
+    if args.managed {
+        return infodev::serve_managed(|_input, _model_dir| Ok(()))
+            .map_err(|e| anyhow::anyhow!("受管协议循环异常：{e}"));
+    }
 
     if args.list_fields {
         let fields = standard_fields();

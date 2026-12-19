@@ -116,7 +116,7 @@ impl Session {
     }
     /// 写命令的统一闸门：只读会话一律拒绝。
     ///
-    /// 说明：无设备上下文（1 号 asset 匿名通道）不在此拦——它本来只能走
+    /// 说明：无设备上下文（1 号 collector 匿名通道）不在此拦——它本来只能走
     /// `submit_flow`，资源写仍由 `check_write_auth`（要求设备归属）兜住。
     pub(crate) fn require_writable(&self) -> Result<()> {
         // 权限分工（用户 2026-12-07 定调）：**服务器只判设备，人由客户端判**。

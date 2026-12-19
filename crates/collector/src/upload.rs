@@ -7,7 +7,7 @@
 //!
 //! 登录语义（2026-12-06 修正）：1 号是资产工具**专用匿名用户账号**（初始密码 1，
 //! 预填在 GUI 主窗口），**不是资源 owner、没有写权**——只发流程。
-//! asset / nvwa 服务端接口相同，只是 GUI 不同。
+//! collector / nvwa 服务端接口相同，只是 GUI 不同。
 //!
 //! 后台四步（前端一个"确定"按钮）：
 //! ① `terminal_hello`（免登录，设备线①，同时判断服务器可达）→ 回执带本机终端 id；
@@ -38,7 +38,7 @@ pub struct UploadParams {
 ///   人工确认字段一律留空 / 0——**机器采集的字段机器填，人工确认的字段 IT 填**；
 /// - `id` / `end` = 当前北京时间 time-id（十进制串，非全量包 `"0"`，不触发归档）。
 pub fn build_it_block(terminal_id: i64, d: &LocalTerminal, now: i64) -> Delta {
-    // 采集增量构造已下沉到 `a11-terminal`（asset / nvwa 共用一份，避免两处漂移）。
+    // 采集增量构造已下沉到 `a11-terminal`（collector / nvwa 共用一份，避免两处漂移）。
     d.asset_block(terminal_id, now)
 }
 

@@ -14,7 +14,7 @@ fn main() {
     println!("cargo:rerun-if-changed=icons/icon.rc");
     println!("cargo:rerun-if-changed=icons/icon.ico");
 
-    // 开天目录即安装程序：把运行时三件套（server/nvwa/asset）编进盘古。
+    // 开天目录即安装程序：把运行时三件套（server/nvwa/collector）编进盘古。
     // 资源来自 crates/pangu/assets/（由 scripts/sync-release.ps1 在发布前从
     // target/release 填入）；文件缺失时生成空常量，保证 cargo test / 干净构建
     // 仍可编译——此时开天只建库、不释放 exe，日志会提示资源未打包。
@@ -30,7 +30,14 @@ fn main() {
     for (const_name, file) in [
         ("SERVER_EXE", "server.exe"),
         ("NVWA_EXE", "nvwa.exe"),
-        ("ASSET_EXE", "asset.exe"),
+        ("COLLECTOR_EXE", "collector.exe"),
+        // IT 编辑插件：开天释放到 IT 资源区（<安装目录名>-resources/it/）。
+        ("INFODEV_EXE", "infodev.exe"),
+        ("INFODEV_GUI_EXE", "infodev-gui.exe"),
+        // 人事 / IT 插件图标：开天释放到对应资源区的统一文件名 icon.svg。
+        // 前端按「有就显示、没有就不显示」读取，不内嵌进女娲页面。
+        ("HR_ICON_SVG", "plugin-icons/hr/icon.svg"),
+        ("IT_ICON_SVG", "plugin-icons/it/icon.svg"),
     ] {
         let path = assets.join(file);
         println!("cargo:rerun-if-changed={}", path.display());

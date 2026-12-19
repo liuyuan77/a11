@@ -13,7 +13,7 @@ function renderMe() {
 function renderConvs() {
   const box = $('conv-list');
   if (!S.convs.length) {
-    box.innerHTML = '<div style="padding:24px;text-align:center;color:var(--muted);font-size:12px">暂无会话，点击新建</div>';
+    box.innerHTML = '<div style="padding:24px;text-align:center;color:var(--muted);font-size:12px">暂无会话<br>到通讯录单击成员即可开始聊天</div>';
     return;
   }
   box.innerHTML = S.convs.map(c => {
@@ -67,6 +67,35 @@ function updateLoadMore() {
   btn.style.display = (h && h.hasMore) ? '' : 'none';
 }
 
+/* ---------- 消息正文 Markdown 渲染 ----------
+   与输入框预览共用本地 md_render（Rust 原生 + ammonia 清洗，返回可安全
+   innerHTML 的 html；免登录、无网络）。按消息 id 缓存，避免接收新消息整表
+   重绘时反复渲染导致闪烁；seq 防异步乱序覆盖。 */
+const mdMsgCache = new Map();   // message id -> 已清洗的 html
+let mdMsgSeq = 0;
+
+function renderMsgMarkdown(box) {
+  const seq = ++mdMsgSeq;
+  box.querySelectorAll('.bubble[data-md]').forEach(el => {
+    const id = el.dataset.md;
+    if (mdMsgCache.has(id)) { el.innerHTML = mdMsgCache.get(id); return; }
+    const src = el.textContent;   // 占位即原文（已 esc，安全）
+    const done = html => {
+      if (seq !== mdMsgSeq) return;              // 期间重绘过，丢弃旧结果
+      const safe = html || esc(src);
+      mdMsgCache.set(id, safe);
+      el.innerHTML = safe;
+    };
+    if (window.__TAURI__ && window.__TAURI__.core) {
+      window.__TAURI__.core.invoke('md_render', { src })
+        .then(r => done(r && r.html)).catch(() => {});
+    } else {
+      invoke('md_render', { text: src })
+        .then(r => done(r && r.html)).catch(() => {});
+    }
+  });
+}
+
 function renderMsgs() {
   const box = $('messages');
   const list = S.msgs[S.active] || [];
@@ -81,9 +110,11 @@ function renderMsgs() {
     const sender = u ? displayName(u) : (m.sender_name || '?');
     // state=2 表示已撤回：增量不可变，正文不再展示，只留作废痕迹
     const recalled = m.state === 2;
+    // 正文占位先用 esc 纯文本（安全）；渲染成功后由 renderMsgMarkdown 注入 html。
+    // data-md 携带消息 id 用于匹配与缓存；缓存命中时直接用渲染后的 html 占位。
     const bubble = recalled
       ? '<div class="bubble recalled">已撤回</div>'
-      : `<div class="bubble">${esc(m.content)}</div>`;
+      : `<div class="bubble md-msg" data-md="${esc(m.id)}">${mdMsgCache.has(m.id) ? mdMsgCache.get(m.id) : esc(m.content)}</div>`;
     // 只能撤自己的、且未撤回的；窗口判定在服务端（三种结局都会回执）
     const btn = (mine && !recalled)
       ? `<button class="recall" data-mid="${m.id}" title="撤回（短时间窗口内）">撤回</button>` : '';
@@ -97,6 +128,7 @@ function renderMsgs() {
   box.querySelectorAll('.recall').forEach(el => {
     el.onclick = () => recall(el.dataset.mid);
   });
+  renderMsgMarkdown(box);   // 填充/缓存消息正文的 Markdown
   box.scrollTop = box.scrollHeight;
 }
 
@@ -113,12 +145,69 @@ async function recall(mid) {
 /* ---------- 交互 ----------
    工具列 / 面板列 / 对话列的切换由 workbench.js 统一管理，
    这里只保留聊天自身的发送、翻页、退出与新建会话交互。 */
+/* ---------- 输入框 Markdown 预览：固定 2窗口（上预览 + 下源码） ----------
+   预览优先走女娲本地 md_render Tauri 命令（参数 src，Rust 原生渲染 + 清洗，
+   免登录、无网络）；外链网页壳无 Tauri 环境时回退服务端命令。前端不引 markdown 库。
+   规范：有内容才显示预览窗；回车发送后清空预览与暂存序列。 */
+const inputMd = {
+  seq: 0,           // 丢弃过期渲染响应，防乱序
+  timer: null,
+
+  /** 有内容才显示预览窗并渲染 */
+  sync() {
+    const pv = $('input-preview');
+    const hasText = !!$('input').value.trim();
+    if (!hasText) {
+      pv.style.display = 'none';
+      pv.innerHTML = '';
+      return;
+    }
+    pv.style.display = '';
+    this.schedule();
+  },
+
+  schedule() {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.render(), 180);
+  },
+
+  render() {
+    const pv = $('input-preview');
+    const seq = ++this.seq;
+    const text = $('input').value;
+    const done = html => { if (seq === this.seq) pv.innerHTML = html || ''; };
+    const fail = e => { if (seq === this.seq) pv.textContent = '预览失败：' + e; };
+    // 内部页：本地 Tauri 命令，参数名 src，返回 { html }，不依赖登录
+    if (window.__TAURI__ && window.__TAURI__.core) {
+      window.__TAURI__.core.invoke('md_render', { src: text })
+        .then(r => done(r && r.html))
+        .catch(fail);
+    } else {
+      invoke('md_render', { text }).then(r => done(r && r.html)).catch(fail);
+    }
+  },
+
+  reset() {
+    this.seq++;
+    clearTimeout(this.timer);
+    $('input-preview').innerHTML = '';
+    $('input-preview').style.display = 'none';
+  }
+};
+
+$('input').addEventListener('input', () => {
+  $('btn-send').disabled = !$('input').value.trim() || !S.active;
+  inputMd.sync();
+});
+
 async function send() {
   const text = $('input').value.trim();
   if (!text || !S.active) return;
   try {
     await invoke('send_message', { convId: S.active, content: text });
     $('input').value = '';
+    $('btn-send').disabled = true;
+    inputMd.reset();   // 发送后回复单窗口（清空预览）
   } catch (e) { toast(e, 'err'); }
 }
 $('btn-send').onclick = send;
@@ -136,20 +225,6 @@ $('btn-logout').onclick = async () => {
   location.reload();
 };
 
-/* ---------- 新建会话弹层 ---------- */
-$('btn-new').onclick = () => {
-  const others = S.users.filter(u => u.id !== S.me.id);
-  $('picker').innerHTML = others.map(u => `<label><input type="checkbox" value="${u.id}">
-    <span>${esc(displayName(u))}</span></label>`).join('') || '<div style="padding:16px;color:var(--muted)">暂无其他用户</div>';
-  $('new-name').value = '';
-  $('new-mask').style.display = 'flex';
-};
-$('new-cancel').onclick = () => { $('new-mask').style.display = 'none'; };
-$('new-ok').onclick = async () => {
-  const ids = [...$('picker').querySelectorAll('input:checked')].map(x => x.value);
-  if (!ids.length) { toast('请至少选择一位成员', 'err'); return; }
-  try {
-    await invoke('create_conversation', { name: $('new-name').value.trim(), memberIds: ids });
-    $('new-mask').style.display = 'none';
-  } catch (e) { toast(e, 'err'); }
-};
+/* 会话不再手动新建：点通讯录成员即"我和他聊"。
+   私聊载体（两人部门）由服务端 create_conversation 自动复用/创建，
+   前端只在 startChatWith 里按人调用，不提供勾选建群入口。 */

@@ -31,9 +31,11 @@ mod bridge;
 mod contacts_db;
 mod content_db;
 mod hr_actions;
+mod it_flow;
 mod md;
 mod offline;
 mod plugin;
+mod plugin_sync;
 
 use bridge::{AppRuntime, Bridge, DeviceVerdict};
 use offline::{days_to_ms, decide_beat, decide_start, BeatAction, OfflineGrant, Probe, StartMode, DEFAULT_VALID_DAYS};
@@ -222,6 +224,24 @@ fn enter_internal_mode(app: &AppHandle) -> Result<(), String> {
         let _ = w.close();
     }
     Ok(())
+}
+
+/// WebView2 冷启动偶发 COM 激活失败（0x80080005「服务器运行失败」）：
+/// 进程在、托盘在，但窗口建不出来——开天装机后首次拉起最容易触发。
+/// 建窗失败后短暂等待再试，避免"起了没窗口"。手动启动本就正常，重试只在失败时生效。
+fn with_webview_retry<F: Fn() -> Result<(), String>>(what: &str, f: F) -> Result<(), String> {
+    let mut last = String::new();
+    for attempt in 1..=5 {
+        match f() {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last = e;
+                eprintln!("[nvwa] {what} 第 {attempt} 次失败：{last}");
+                std::thread::sleep(std::time::Duration::from_millis(700));
+            }
+        }
+    }
+    Err(last)
 }
 
 /// 后台握手：异步采指纹 → 发 `terminal_hello` → 在线认可才签发离线凭据。
@@ -505,7 +525,7 @@ fn content_stats() -> Result<serde_json::Value, String> {
     content_db::stats()
 }
 
-/// 托盘图标：蓝圆 + 小写 a，与 pangu/asset/server 的 a11 图标统一。
+/// 托盘图标：蓝圆 + 小写 a，与 pangu/collector/server 的 a11 图标统一。
 /// 与 scripts/gen_icons.py 用同一套 5x7 点阵，程序化生成免去 PNG 解码依赖。
 fn solid_icon() -> Image<'static> {
     const SIZE: usize = 64;
@@ -679,7 +699,87 @@ fn refresh_resource_types(app: AppHandle) -> Result<Vec<plugin::LoadedPluginView
     let rt = app.state::<AppRuntime>();
     let types = rt.with_bridge(|b| b.list_resource_types())?;
     rt.plugin_host().set_types(types);
+
+    // J1：登录后随资源类型刷新自动跑一次插件两阶段同步。
+    // 失败不阻断——同步函数内部把失败插件标 stale，这里只记录、不影响清单返回。
+    sync_plugins_once(&rt);
+
     Ok(rt.plugin_host().loaded_plugins())
+}
+
+/// 跑一次插件同步：拉服务端差量包 → spawn 外挂 → Prepare/Activate → 存状态 → 关外挂。
+///
+/// 完全不抛错（决策 3A：不阻断登录）；任一步失败由 plugin_sync 标 stale。
+fn sync_plugins_once(rt: &AppRuntime) {
+    let local = rt.plugin_host().plugin_status().into_iter()
+        .filter(|s| !s.stale)
+        .map(|s| a11_plugin::PluginVersion {
+            type_id: s.type_id,
+            version: s.version,
+        })
+        .collect();
+    let packages = match rt.with_bridge(|b| b.pull_plugin_packages(local)) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("[nvwa] 拉取插件包失败（不阻断）：{e}");
+            return;
+        }
+    };
+    if packages.is_empty() {
+        return;
+    }
+
+    let exe = std::env::var("A11_INFODEV_EXE").unwrap_or_else(|_| "infodev.exe".into());
+    // 开天期插件释放到 IT 资源目录；老部署只有安装目录副本，按优先级回落。
+    let it_exe = it_flow::it_dir().map(|d| d.join(&exe)).unwrap_or_default();
+    let exe_path = if std::path::Path::new(&exe).is_absolute() {
+        std::path::PathBuf::from(&exe)
+    } else if it_exe.is_file() {
+        it_exe
+    } else {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join(&exe)))
+            .unwrap_or_else(|| std::path::PathBuf::from(&exe))
+    };
+    let model_dir = exe_path
+        .parent()
+        .and_then(|d| {
+            let local = d.join("model");
+            if local.is_dir() {
+                Some(local)
+            } else {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|x| x.join("model")))
+            }
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from("model"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let exe_str = exe_path.to_string_lossy().to_string();
+    let model_str = model_dir.to_string_lossy().to_string();
+
+    let status = plugin_sync::sync_all(&exe_str, &model_str, packages, now);
+    if !status.is_empty() {
+        rt.plugin_host().set_status(status);
+    }
+}
+
+/// 查询插件同步状态（只读，不联网）。
+#[tauri::command]
+fn plugin_status(app: AppHandle) -> Vec<plugin_sync::PluginStatusView> {
+    app.state::<AppRuntime>().plugin_host().plugin_status()
+}
+
+/// 读取资源 id 目录下的插件图标（统一文件名 icon.svg）。
+/// 只在本机文件存在时返回内容；不存在返回 None —— 前端「有就显示、没有就不显示」。
+/// 这是本地命令，不走服务端桥；HR id=3 / IT id=4 十进制目录由前端按锚点传入。
+#[tauri::command]
+fn plugin_icon(resource_id: i64) -> Option<String> {
+    it_flow::plugin_icon(resource_id)
 }
 
 /// 查询当前已装载的插件（不联网，读本地清单快照）。
@@ -734,6 +834,54 @@ fn hr_save(app: AppHandle, device_id: Option<String>) -> Result<usize, String> {
     Ok(count)
 }
 
+// ---- collector 流程：IT 编辑插件本地保存 → 点上传才发服务器 ----
+
+/// 打开 IT 编辑插件，把 collector 流程单交给它修改/保存到本地 25 列库。
+#[tauri::command]
+fn it_flow_editor(flow: serde_json::Value) -> Result<String, String> {
+    it_flow::open_editor(&flow)
+}
+
+/// 点"上传 Delta"：把插件暂存的增量经 ResolveFlow 发服务器（同一接口负责入链+关单）。
+#[tauri::command]
+fn it_flow_upload(app: AppHandle, flow_id: String, owner: String) -> Result<String, String> {
+    let pending = it_flow::pending()?;
+    let saved_id = pending
+        .get("flow_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    if saved_id != flow_id {
+        return Err(format!(
+            "暂存的 Delta 属于流程 {saved_id}，与当前流程 {flow_id} 不一致"
+        ));
+    }
+    let device_id = pending
+        .get("device_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if device_id.trim().is_empty() {
+        return Err("暂存 Delta 缺设备身份，无法上传".into());
+    }
+    let body = serde_json::json!({
+        "cmd": "resolve_flow",
+        "flow_id": flow_id,
+        "device_id": device_id,
+        "delta": pending.get("delta").cloned().unwrap_or(serde_json::Value::Null),
+        "owner": owner,
+    })
+    .to_string();
+    let raw = app.state::<AppRuntime>().with_bridge(|b| b.cmd(&body))?;
+    let resp: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("上传响应格式错误：{e}"))?;
+    if resp.get("ok") == Some(&serde_json::Value::Bool(false)) {
+        let err = resp.get("error").and_then(|v| v.as_str()).unwrap_or("上传失败");
+        return Err(err.to_string());
+    }
+    it_flow::clear_pending()?;
+    Ok("Delta 已上传服务器，流程关单".to_string())
+}
+
 /// 退出登录：内部页面走桥、外链壳注入 JS。
 fn logout_via_main(app: &AppHandle) {
     // 内部页面：直接经桥发 logout，再让前端刷新回登录页。
@@ -773,7 +921,32 @@ fn should_exit_on_close(label: &str, main_exists: bool, internal_exists: bool) -
     }
 }
 
+/// 单实例守卫（Windows 命名互斥体）：true = 本进程抢到唯一实例。
+/// 句柄不主动关闭、随进程退出由系统释放；第二个实例会拿到 ERROR_ALREADY_EXISTS。
+#[cfg(windows)]
+fn acquire_single_instance() -> bool {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+
+    const NAME: &str = "Local\\A11_NVWA_SINGLE_INSTANCE";
+    let wide: Vec<u16> = NAME.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 1, wide.as_ptr());
+        if handle.is_null() {
+            return true; // 创建失败不拦截，避免误挡正常启动
+        }
+        GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
+
+#[cfg(not(windows))]
+fn acquire_single_instance() -> bool { true }
+
 fn main() {
+    // 已有实例：静默退出（计划任务/自动拉起场景不会卡在弹窗上）
+    if !acquire_single_instance() {
+        return;
+    }
     tauri::Builder::default()
         .manage(AppRuntime::new())
         .invoke_handler(tauri::generate_handler![
@@ -787,11 +960,15 @@ fn main() {
             bridge_events,
             refresh_resource_types,
             loaded_plugins,
+            plugin_status,
+            plugin_icon,
             resource_type_list,
             offline_ready,
             hr_stage_action,
             hr_pending_count,
             hr_save,
+            it_flow_editor,
+            it_flow_upload,
             open_markdown,
             md_render,
             md_open,
@@ -836,9 +1013,13 @@ fn main() {
                             runtime.set_bridge(bridge);
                         }
                         runtime.set_verdict(g.to_verdict());
-                        if let Err(e) = enter_internal_mode(app.handle()) {
+                        if let Err(e) = with_webview_retry("起 APP 端", || {
+                            enter_internal_mode(app.handle())
+                        }) {
                             eprintln!("[nvwa] 起 APP 端失败，回落网页版：{e}");
-                            if let Err(e2) = open_main(app.handle()) {
+                            if let Err(e2) =
+                                with_webview_retry("回落网页版", || open_main(app.handle()))
+                            {
                                 eprintln!("[nvwa] 回落网页版也失败：{e2}");
                             }
                         } else {
@@ -846,7 +1027,7 @@ fn main() {
                         }
                     }
                     StartMode::Web => {
-                        if let Err(e) = open_main(app.handle()) {
+                        if let Err(e) = with_webview_retry("打开网页版", || open_main(app.handle())) {
                             eprintln!("[nvwa] 打开网页版失败：{e}");
                             open_settings_window(app.handle());
                         } else {

@@ -420,21 +420,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "asset"
-version = "0.1.1"
-dependencies = [
- "a11-core",
- "a11-terminal",
- "anyhow",
- "chrono",
- "eframe",
- "embed-resource",
- "reqwest 0.13.5",
- "rust_xlsxwriter",
- "serde_json",
-]
-
-[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1324,6 +1309,22 @@ checksum = "3538270d33cc669650c4b093848450d380def10c331d38c768e34cac80576e6e"
 dependencies = [
  "termcolor",
  "unicode-width 0.1.14",
+]
+
+[[package]]
+name = "collector"
+version = "0.1.1"
+dependencies = [
+ "a11-core",
+ "a11-terminal",
+ "anyhow",
+ "chrono",
+ "eframe",
+ "embed-resource",
+ "reqwest 0.13.5",
+ "rust_xlsxwriter",
+ "serde_json",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3582,6 +3583,7 @@ dependencies = [
 name = "infodev"
 version = "0.1.1"
 dependencies = [
+ "a11-core",
  "a11-plugin",
  "a11-semantic",
  "anyhow",
@@ -4579,6 +4581,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tokio",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

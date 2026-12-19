@@ -1,4 +1,4 @@
-//! 终端确认流程（女娲 / asset 共用）：**走通用流程引擎，一套实现**。
+//! 终端确认流程（女娲 / collector 共用）：**走通用流程引擎，一套实现**。
 //!
 //! # 定位（2026-12-06 人性化定调）
 //!
@@ -7,7 +7,8 @@
 //! - **发起人 = 第一登录人**（不是 1 号匿名）：用户在女娲登录后，壳在后台采集
 //!   本机指纹并以该登录身份提交。payload 里的 `submitter` 就是「提交人自荐的
 //!   拥有者」，IT 确认时默认沿用它，可改。
-//! - **第一棒 = IT 拥有者**（`receiver_of`）：只有他能拉、能确认。
+//! - **第一棒 = IT 资源拥有人**（`receiver_of` 读 `resources.owner_id`）：只有他能拉、能确认；
+//!   开天期 owner = PANGU(11)，移交后随 owner 变化，不按账号姓名查找。
 //! - **确认即入库**（`resolve_flow`）：IT 确认前设备只在 `terminal_requests`
 //!   暂存（握手不写台账，见 `api_terminal`）；确认时同一事务把行搬进 11 列
 //!   `main.terminals`，资产增量随 0 包进 `chain.deltas`（IT 资产关系副本已废除），然后关单。
@@ -59,21 +60,15 @@ impl ConfirmPayload {
     }
 }
 
-/// 流程接收人 = "IT管理员"账号（IT 资源的拥有人、确认者）。
+/// 流程接收人 = IT 资源的拥有人（`resources.owner_id` 唯一真源）。
 ///
-/// 优先按姓名精确匹配 `IT管理员`；找不到时回退 IT 资源的 `resources.owner_id`
-/// （移交后即 IT 管理员）；都没有则拒绝发流程——避免发进无人认领的黑洞。
+/// 建议修改方（collector / 女娲）只把流程发给 **IT 资源本身**，收件人就是该资源的
+/// owner：开天期是 PANGU(11)，移交后是谁就发给谁（如果恰好是 IT管理员，也是
+/// 因为他是 owner，**不按 `users.name='IT管理员'` 查找**）。没有 owner 则拒绝
+/// 发流程，避免发进无人认领的黑洞。
 fn receiver_of(state: &AppState) -> Result<i64> {
-    let db = state.db.lock().unwrap();
-    let admin: Option<i64> = db
-        .query_row("SELECT id FROM main.users WHERE name='IT管理员' LIMIT 1", [], |r| r.get(0))
-        .ok();
-    drop(db);
-    if let Some(id) = admin {
-        return Ok(id);
-    }
     crate::api_resource::resource_owner(state, crate::api_resource::RES_IT)?
-        .ok_or_else(|| anyhow!("身份库没有 IT管理员账号且 IT 资源尚无 owner，无法接收流程"))
+        .ok_or_else(|| anyhow!("IT 资源尚无 owner，无法接收流程"))
 }
 
 /// 设备此刻在哪：台账命中 → (id, true)；暂存命中 → (id, false)。
@@ -165,7 +160,7 @@ fn supersede_others(state: &AppState, machine_guid: &str, by: i64, keep: i64) ->
     Ok(n)
 }
 
-/// 提交终端确认流程（女娲登录后在后台自动发；asset 应急通道同接口）。
+/// 提交终端确认流程（女娲登录后在后台自动发；collector 应急通道同接口）。
 pub(crate) fn submit_flow(
     state: &AppState,
     session: &Arc<Session>,
@@ -668,6 +663,7 @@ mod tests {
     fn confirm_admits_device_and_sets_owner() {
         let (st, dir) = slim_state("confirm_admit");
         add_user(&st, 100, "张三");
+        // 200 是 IT 资源 owner；名字恰好叫 IT管理员，但判权只认 owner 不认姓名。
         add_user(&st, 200, "IT管理员");
         add_user(&st, 300, "李四");
         let it_res =
@@ -801,6 +797,15 @@ mod tests {
     fn anon_submit_requires_owner_on_confirm() {
         let (st, dir) = slim_state("anon_owner");
         add_user(&st, 200, "IT管理员");
+        // 收件人只认 owner（姓名不参与查找）：这里把 IT 资源 owner 设为 200。
+        {
+            let db = st.db.lock().unwrap();
+            db.execute(
+                "UPDATE main.resources SET owner_id=200 WHERE id=?1",
+                params![crate::api_resource::RES_IT],
+            )
+            .unwrap();
+        }
         let guid = "22222222-3333-4444-5555-666666666666";
         let tid = ack_tid(&crate::api_terminal::terminal_hello(&st, &hello_msg(guid), "127.0.0.1").unwrap());
         let s1 = session_of(&st, "1");

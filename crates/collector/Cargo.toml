@@ -1,13 +1,13 @@
-# asset：独立资产盘点工具（原 pc_ledger），采集核心复用 a11-terminal
+# collector：独立终端信息采集工具（原 asset / pc_ledger），采集核心复用 a11-terminal
 
 [package]
-name = "asset"
+name = "collector"
 version.workspace = true
 edition.workspace = true
-description = "asset：独立资产盘点工具，导出设备信息登记表.xlsx / 指纹 JSON / terminal_hello 报文"
+description = "collector：终端信息采集工具，导出设备信息登记表.xlsx / 指纹 JSON / terminal_hello 报文"
 
 [[bin]]
-name = "asset"
+name = "collector"
 path = "src/main.rs"
 
 [dependencies]
@@ -21,6 +21,10 @@ chrono.workspace = true
 reqwest.workspace = true
 # egui 窗口：承接原盘古的「设备信息提取 / 采集样本查看 / 台账只读」
 eframe = "0.31"
+
+# 单实例：Windows 命名互斥体（仅 GUI 模式检查，CLI 调用不受限）
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
 
 [build-dependencies]
 embed-resource = "3"

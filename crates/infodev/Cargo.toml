@@ -3,7 +3,7 @@
 # 两个入口，共用 lib.rs 核心链路：
 #   infodev     — CLI（大赛演示脚本、批处理）
 #   infodev-gui — 独立 GUI 离线版（双击运行，选文件、点按钮）
-# 与 asset 完全隔离：不依赖 a11-terminal 采集、不上传、不碰 nvwa。asset 本体一行不动。
+# 与 collector（原 asset）完全隔离：不依赖 a11-terminal 采集、不上传、不碰 nvwa。collector 本体一行不动。
 #
 # 链路：读 Excel → 字段语义对齐 → 品牌型号归一 → 置信度标记 → 导出标准表 / 报告。
 
@@ -26,6 +26,7 @@ name = "infodev-gui"
 path = "src/gui.rs"
 
 [dependencies]
+a11-core.workspace = true
 a11-plugin.workspace = true
 a11-semantic.workspace = true
 anyhow.workspace = true
@@ -33,6 +34,6 @@ calamine.workspace = true
 rust_xlsxwriter.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# GUI 离线版：eframe/egui 与 asset 同版本（0.31），rfd 走 workspace 已有依赖
+# GUI 离线版：eframe/egui 与 collector 同版本（0.31），rfd 走 workspace 已有依赖
 eframe = "0.31"
 rfd.workspace = true

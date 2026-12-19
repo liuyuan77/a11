@@ -2,7 +2,7 @@
 //!
 //! 唯一建库入口：花名册解析、批量写库、设备补录、移交只在这里做；服务端只打开
 //! 既有库，不建库、不迁移、不注入种子（避免服务端自动生成身份的后门）。
-//! 设备信息的独立提取与样本查看已移交 `asset.exe`；开天时只顺手补录本机设备。
+//! 设备信息的独立提取与样本查看已移交 `collector.exe`（原 asset.exe）；开天时只顺手补录本机设备。
 //!
 //! 保留号：0 = 无资源哨兵，1 = 资产匿名用户，11 = 创世账号 PANGU。
 //! 四个固定资源锚点（信息 1 / 调度 2 / HR 3 / IT 4）owner 均挂 PANGU。
@@ -51,7 +51,7 @@ mod dispatch;
 mod migration;
 use db_preview::DbPreview;
 
-// build.rs 生成：开天时释放到安装目录的运行时程序（server/nvwa/asset）。
+// build.rs 生成：开天时释放到安装目录的运行时程序（server/nvwa/collector）。
 // 发布包由 scripts/sync-release.ps1 把 exe 放进 crates/pangu/assets/ 编进本工具；
 // 开发构建缺资源时为空切片，释放逻辑跳过。
 mod embedded_runtime {
@@ -219,7 +219,7 @@ fn release_runtime(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
     let mut notes = Vec::new();
     for (name, bytes) in [
         ("server.exe", embedded_runtime::SERVER_EXE),
-        ("asset.exe", embedded_runtime::ASSET_EXE),
+        ("collector.exe", embedded_runtime::COLLECTOR_EXE),
         ("nvwa.exe", embedded_runtime::NVWA_EXE),
     ] {
         if bytes.is_empty() {
@@ -231,6 +231,45 @@ fn release_runtime(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
             .with_context(|| format!("释放 {name} 失败：{}", target.display()))?;
         notes.push(format!("[安装] 已释放 {name} → {}", target.display()));
     }
+    // IT 编辑插件随开天释放到独立 IT 资源区（可整体移交，与服务端程序分离）。
+    let center = dir.join("a11_center.db").display().to_string();
+    let it_db = a11::db::resource_db_path(&center);
+    let it_res_dir = it_db.parent().unwrap_or(dir);
+    fs::create_dir_all(it_res_dir)
+        .with_context(|| format!("创建 IT 资源目录失败：{}", it_res_dir.display()))?;
+    for (name, bytes) in [
+        ("infodev.exe", embedded_runtime::INFODEV_EXE),
+        ("infodev-gui.exe", embedded_runtime::INFODEV_GUI_EXE),
+    ] {
+        if bytes.is_empty() {
+            notes.push(format!("[安装] {name} 未打包（开发构建），跳过"));
+            continue;
+        }
+        let target = it_res_dir.join(name);
+        fs::write(&target, bytes)
+            .with_context(|| format!("释放 {name} 失败：{}", target.display()))?;
+        notes.push(format!("[安装] 已释放 {name} → {}", target.display()));
+    }
+    // 插件图标：与 nvwa.exe 同级的「资源 ID 十进制」目录下，统一文件名 icon.svg。
+    // 目录口径见《女娲资源目录与装机定调.md》：HR id=3 → 562949953421315，
+    // IT id=4 → 562949953421316；前端「有就显示、没有就不显示」。
+    for (area, rid, bytes) in [
+        ("HR", a11::model::RESOURCE_ID_HR, embedded_runtime::HR_ICON_SVG),
+        ("IT", a11::model::RESOURCE_ID_IT, embedded_runtime::IT_ICON_SVG),
+    ] {
+        if bytes.is_empty() {
+            notes.push(format!("[安装] {area} 图标未打包（开发构建），跳过"));
+            continue;
+        }
+        let target_dir = dir.join(rid.as_i64().to_string());
+        fs::create_dir_all(&target_dir)
+            .with_context(|| format!("创建 {area} 资源目录失败：{}", target_dir.display()))?;
+        let target = target_dir.join("icon.svg");
+        fs::write(&target, bytes)
+            .with_context(|| format!("释放 {area} 图标失败：{}", target.display()))?;
+        notes.push(format!("[安装] 已释放 {area} 图标 → {}", target.display()));
+    }
+
     // server.json 不覆盖用户已有配置（拷到服务端后可能已按现场改过）。
     let cfg = dir.join("server.json");
     if !cfg.exists() {
@@ -415,7 +454,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     if let Some(first) = args.first() {
-        eprintln!("[pangu] 未知参数：{first}（设备提取/查看已移交 asset.exe；建库用 --init）");
+        eprintln!("[pangu] 未知参数：{first}（设备提取/查看已移交 collector.exe；建库用 --init）");
         std::process::exit(1);
     }
     // 窗口图标用 a11 紫点，覆盖 eframe 默认的 "e" 图标（exe 文件图标由 build.rs 嵌入）。
@@ -1757,7 +1796,7 @@ impl eframe::App for PanguApp {
                         format!("📄 号码对照表：{p}"),
                     );
                 }
-                ui.label(format!("📦 安装目录：{install_dir}（含身份库 + server/nvwa/asset.exe + server.json）"));
+                ui.label(format!("📦 安装目录：{install_dir}（含身份库 + server/nvwa/collector.exe + server.json）"));
                 ui.label(
                     "已完成：起服务器 → 注入通讯录 → 盘古首次全量包 → 启动女娲桌面。整目录可拷到服务端部署。",
                 );

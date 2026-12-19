@@ -48,5 +48,10 @@ __pycache__/
 Thumbs.db
 desktop.ini
 
+# ---- 开天/演示临时产物（本地验证用，含数据库与构建副本，不入库）----
+/demo-stage-*/
+/pangu-init*.out
+/pangu-init*.err
+
 # WorkBuddy 会话内部数据
 .workbuddy/

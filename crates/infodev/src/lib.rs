@@ -9,6 +9,7 @@
 //! 角色定位：这是 IT 资源拥有者（女娲桌面 IT 权限）使用的辅助插件——
 //! AI 只做提示与建议，确认权始终在 IT 人员。
 
+pub mod it_flow;
 pub mod plugin;
 
 pub use plugin::{serve_managed, InfodevPlugin};

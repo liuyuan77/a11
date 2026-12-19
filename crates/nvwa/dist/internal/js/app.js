@@ -86,7 +86,7 @@ function handleEvent(e) {
       if (!S.convs.some(c => c.id === e.conversation.id)) S.convs.unshift(e.conversation);
       renderConvs();
       openConv(e.conversation.id);
-      toast('会话已创建', 'ok');
+      // 点通讯录成员即"我和他聊"，会话载体自动复用/创建，不提示"已创建"。
       break;
     case 'message': {
       const m = e.message;
@@ -170,6 +170,7 @@ function enterWorkbench() {
   renderConvs();
   renderUsers();
   if (window.Workbench) Workbench.reset();
+  if (typeof loadPluginIcons === 'function') loadPluginIcons();
   if (typeof HrPanel !== 'undefined') HrPanel.init();
   if (typeof WebMd !== 'undefined') WebMd.init();
   if (S.offline) {
@@ -243,25 +244,34 @@ function hideBoot() {
   try {
     await invoke('resume');
     // 成功：ready 事件已在 handleEvent 里 hideBoot + 进入工作台。
-  } catch (_) {
-    // 内部页面 resume 失败（多为断网）：回退读本地通讯录副本，
-    // 让约定时间内的 APP 端断网也能查看上次同步过的通讯录（只读）。
-    const offlineEvents = await takeOfflineReady();
-    const localReady = offlineEvents.find(e => e.evt === 'ready');
-    if (localReady) {
-      // 不走 handleEvent 的在线 ready 分支（那会清掉离线标记、触发在线专属动作），
-      // 只填通讯录状态，交给 enterWorkbench 按离线态渲染。
-      S.offline = true;
-      S.me = localReady.me;
-      S.users = localReady.users;
-      S.departments = localReady.departments || [];
-      S.convs = localReady.conversations || [];
-      enterWorkbench();
-      return;
+  } catch (err) {
+    // resume 失败有两种，必须分开处理（2026-12-19 修正）：
+    //   ① 真断网（连不上服务器）→ 回退本地副本，进离线只读态；
+    //   ② 服务器可达但没登录（新进程无会话 / 会话过期，错误为"尚未登录"）
+    //      → 显示登录页。否则用户会卡在"看得见通讯录却发不出消息"的离线态：
+    //      S.me/通讯录来自本地副本看似已登录，但建会话/发消息全部报"尚未登录"，
+    //      发送按钮一直灰，且没有任何提示——历史多次被误报为"按钮坏了"。
+    const msg = String((err && err.message) || err || '');
+    const networkDown = /无法连接|连接服务器|网络|ECONN|timeout|Failed to fetch|fetch failed/i.test(msg);
+    if (networkDown) {
+      const offlineEvents = await takeOfflineReady();
+      const localReady = offlineEvents.find(e => e.evt === 'ready');
+      if (localReady) {
+        // 不走 handleEvent 的在线 ready 分支（那会清掉离线标记、触发在线专属动作），
+        // 只填通讯录状态，交给 enterWorkbench 按离线态渲染。
+        S.offline = true;
+        S.me = localReady.me;
+        S.users = localReady.users;
+        S.departments = localReady.departments || [];
+        S.convs = localReady.conversations || [];
+        enterWorkbench();
+        toast('当前离线：仅可查看通讯录，联网并重新登录后可收发消息', 'err');
+        return;
+      }
     }
-    // 未登录 / 会话已过期 / 无本地副本：显示登录页（CSS 默认隐藏，需显式打开）。
+    // 服务器可达但未登录 / 会话过期 / 断网且无本地副本：显示登录页。
     const auth = $('auth');
-    if (auth && !S.me) auth.style.display = 'flex';
+    if (auth) { auth.style.display = 'flex'; S.me = null; }
   } finally {
     clearTimeout(fallback);
     hideBoot();

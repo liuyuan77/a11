@@ -163,6 +163,21 @@ async function takeOfflineReady() {
   }
 }
 
+/** 插件图标：从 nvwa.exe 同级的「资源 ID 十进制」目录读 icon.svg，
+ *  有就显示（注入 SVG），没有就不显示（留空）。仅内部页有本机命令可用；
+ *  外链网页壳读不到客户端目录，保持无图标——这正是"没有就不显示"。
+ *  HR id=3 → 562949953421315；IT id=4 → 562949953421316。 */
+async function loadPluginIcons() {
+  if (!INTERNAL || !window.__TAURI__) return;
+  document.querySelectorAll('[data-plugin-icon-id]').forEach(async el => {
+    const id = el.getAttribute('data-plugin-icon-id');
+    try {
+      const svg = await window.__TAURI__.core.invoke('plugin_icon', { resourceId: Number(id) });
+      if (svg) el.innerHTML = svg;
+    } catch (e) { /* 无图标：保持空，由文字标签承担可识别性 */ }
+  });
+}
+
 /* ---------- 人事增量：编辑动作暂存 / 点保存压缩上传（仅内部页面） ----------
    每个编辑动作经 hrStageAction 落本地待上传队列；点保存时 hrSave 把这段时间
    的动作压缩成一条增量上传服务器，成功后清空队列。外链网页壳无写权，调用会被拒。 */
@@ -202,7 +217,7 @@ const S = {
   // 形如 { [resourceIdWire]: nextIdWire }，不同资源的区间不混用
   blockCursors: {},
   active: null,
-  tool: 'chat',
+  tool: 'contacts',   // 聊天与通讯录合一后的唯一入口
   unread: {}
 };
 

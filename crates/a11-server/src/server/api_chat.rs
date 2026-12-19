@@ -172,7 +172,14 @@ pub(crate) fn create_conversation(
             },
         );
     }
-    Ok(Vec::new())
+    // 发起者必须在同步响应里也拿到这一棒：前端 invoke() 只分发 /api/cmd 的
+    // responses，广播事件走另一条 /api/events 轮询线，时序上可能慢一拍甚至漏掉，
+    // 导致 conversation_created 迟迟不到 → S.active 空 → 发送按钮一直灰。
+    // 这里直接回传，dispatchResponses 当场 handleEvent → openConv；app.js 的
+    // conversation_created 处理幂等（判重 + 重复 openConv 无害）， broadcasts 重复安全。
+    Ok(vec![ServerMsg::ConversationCreated {
+        conversation: conv,
+    }])
 }
 
 /// 发消息 = **上行流程**（客户端 → 服务器）。
@@ -585,6 +592,22 @@ mod tests {
         let db = state.db.lock().unwrap();
         db.query_row("SELECT to_id FROM flow.flows WHERE id=?1", params![flow_id], |r| r.get(0))
             .unwrap()
+    }
+
+    /// 守护（2026-12-19）：create_conversation 必须在同步响应里回传 ConversationCreated，
+    /// 否则前端 invoke() 只分发 /api/cmd responses，广播事件走另一条轮询线可能慢一拍，
+    /// 导致 S.active 迟迟为空、发送按钮一直灰。
+    #[test]
+    fn create_conversation_returns_created_in_sync_response() {
+        let (st, dir) = test_state("conv_sync");
+        add_user(&st, 100, "甲");
+        add_user(&st, 101, "乙");
+        let s = session(&st, "100");
+        let out = create_conversation(&st, &s, "", vec![to_wire(101)]).unwrap();
+        let hit = out.iter().any(|m| matches!(m, ServerMsg::ConversationCreated { .. }));
+        assert!(hit, "同步响应必须含 ConversationCreated：{out:?}");
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 守护（2026-12-18 定调）：无默认终端时发送必须在流程库接收前阻断，错误回原网页。

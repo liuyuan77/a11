@@ -91,7 +91,7 @@ pub enum ClientMsg {
     ///
     /// `device_id`（机器 MachineGuid）是**登录的必要条件**（用户 2026-12-07 定调）：
     /// 设备身份决定「这台机器给谁用」——拥有人完整权限、被授权人只读、
-    /// 未确认设备仅限提交确认。为空只允许 1 号匿名通道（asset 资产报送）。
+    /// 未确认设备仅限提交确认。为空只允许 1 号匿名通道（collector 资产报送）。
     Login {
         id: String,
         password: String,
@@ -170,7 +170,7 @@ pub enum ClientMsg {
     /// 拉取身份库全量副本增量（服务器投影产物，全体可读）。
     PullIdentityDelta {},
     /// ===== 流程（Git 式 PR）：1 号资产工具匿名账号发"终端确认流程" =====
-    /// asset / nvwa 共用本接口，只是 GUI 不同。1 号不是资源 owner——只发流程，
+    /// collector / nvwa 共用本接口，只是 GUI 不同。1 号不是资源 owner——只发流程，
     /// 服务器只缓存转发、不解读不合并；IT 拥有者拉取后在其设备做三方合并。
     /// `device_id` 为设备线凭据（hello 登记）；`block` 为采集变更增量（原文）。
     SubmitFlow {

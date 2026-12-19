@@ -2,7 +2,7 @@
 """生成 a11 全套程序图标：蓝色圆 + 白色字母（免 PIL，手工构造 PNG-in-ICO）。
 
  - pangu：蓝圆 + 大写 A（建库工具，主入口）
- - nvwa / asset / server：蓝圆 + 小写 a（统一品牌标记）
+ - nvwa / collector / server：蓝圆 + 小写 a（统一品牌标记）
 
 每个 crate 的 icons/icon.png 与 icon.ico 都由本脚本生成：
  - icon.png 供 eframe/tauri 设为窗口图标（编译期 include_bytes!）
@@ -140,5 +140,5 @@ def write(crate: str, glyph: str) -> None:
 
 if __name__ == "__main__":
     write("pangu", "A")
-    for c in ("nvwa", "asset", "a11-server"):
+    for c in ("nvwa", "collector", "a11-server"):
         write(c, "a")

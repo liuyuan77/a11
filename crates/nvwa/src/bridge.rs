@@ -165,6 +165,42 @@ impl Bridge {
         Err("服务器未返回资源类型清单".to_string())
     }
 
+    /// 拉取需更新的插件包（按登录态权限过滤，只回本地版本落后的）。
+    ///
+    /// `local` 为各插件号当前已激活版本；首次为空时服务端下发全部可见包。
+    /// 返回 `PluginPackages` 事件里的 items。
+    pub fn pull_plugin_packages(
+        &self,
+        local: Vec<a11_plugin::PluginVersion>,
+    ) -> Result<Vec<a11_plugin::PluginPackageView>, String> {
+        let msg = a11::model::ClientMsg::PullPluginPackages { local };
+        let body = serde_json::to_string(&msg).map_err(|e| e.to_string())?;
+        let resp = self.cmd(&body)?;
+        let json: serde_json::Value =
+            serde_json::from_str(&resp).map_err(|e| format!("响应格式错误：{e}"))?;
+        let responses = json
+            .get("responses")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| "响应缺少 responses 数组".to_string())?;
+        for r in responses {
+            if r.get("evt").and_then(|v| v.as_str()) != Some("plugin_packages") {
+                continue;
+            }
+            let items = r
+                .get("items")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| "plugin_packages 响应缺少 items".to_string())?;
+            return items
+                .iter()
+                .map(|item| {
+                    serde_json::from_value(item.clone())
+                        .map_err(|e| format!("插件包解析失败：{e}"))
+                })
+                .collect();
+        }
+        Err("服务器未返回插件包清单".to_string())
+    }
+
     fn post(&self, path: &str, body: &str) -> Result<String, String> {
         let url = format!("{}{}", self.server_url, path);
         let resp = self
