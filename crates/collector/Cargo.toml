@@ -19,7 +19,7 @@ rust_xlsxwriter.workspace = true
 chrono.workspace = true
 # 直传服务端（女娲补充通道）：hello → login → push_it_block
 reqwest.workspace = true
-# egui 窗口：承接原盘古的「设备信息提取 / 采集样本查看 / 台账只读」
+# egui 窗口：导出资产表 / 指纹，或以 1 号匿名用户发终端确认流程
 eframe = "0.31"
 
 # 单实例：Windows 命名互斥体（仅 GUI 模式检查，CLI 调用不受限）

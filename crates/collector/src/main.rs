@@ -1,16 +1,16 @@
-//! collector：独立终端信息采集工具（egui GUI + CLI），设备信息的提取与查看入口。
+//! collector：独立终端信息采集工具（egui GUI + CLI），本机设备采集与发送入口。
 //! 原名 asset（更早 pc_ledger），2026-12-19 按用户定调统一更名为 collector。
 //!
 //! 采集核心只此一份，放在 `a11-terminal`：pangu / nvwa / collector 三方共用。
-//! 盘古只在开天时把当前设备补录进身份库并绑 owner=PANGU；设备信息的独立提取、
-//! 采集样本查看已完全从盘古移交到本工具（同为 egui）。
-//! 本工具不写身份库——建库补录仍由盘古负责，握手仍由 nvwa 负责。
+//! 盘古只在开天时把当前设备补录进身份库并绑 owner=PANGU；本工具不写身份库、
+//! 不做建库补录（仍由盘古负责），握手仍由 nvwa 负责。
+//! 采集样本查看、身份库台账面板已按用户定调取消，界面只留「导出」与「登录·发送」。
 //! 资产表沿用原版「设备信息登记表.xlsx」的列结构与颜色标记：
 //! 主机一行，每个外接显示器再占一行；式样与原 `asset.rs` 对齐（列名属业务字段，不随工具更名）。
 //!
 //! 用法：
-//!   双击 / collector             打开 egui 窗口：查看采集样本、导出资产表 / 指纹、
-//!                                **上传给 IT 确认**（女娲补充通道，网络可达时首选）
+//!   双击 / collector             打开 egui 窗口：导出资产表 / 指纹，
+//!                                **以 1 号匿名用户发终端确认流程**（网络可达时首选）
 //!   collector --json             打印本机资产指纹 JSON（命令行）
 //!   collector --hello            打印可直接 POST /api/cmd 的 `terminal_hello` 报文
 //!   collector --out <文件>       把指纹 JSON 写到文件（UTF-8）
@@ -207,9 +207,9 @@ fn save_xlsx(d: &LocalTerminal, path: &str) -> Result<()> {
 
 fn usage() {
     println!(
-        "collector —— 终端信息采集（原 asset / pc_ledger），双击打开 egui 窗口查看采集样本并导出\n\
+        "collector —— 终端信息采集（原 asset / pc_ledger），双击打开 egui 窗口导出资产表 / 发送终端确认流程\n\
          用法：\n\
-           双击 / collector         打开 egui 窗口（采集样本 / 导出资产表）\n\
+           双击 / collector         打开 egui 窗口（导出资产表 / 登录发送）\n\
            collector --json         打印本机资产指纹 JSON\n\
            collector --hello        打印 terminal_hello 报文（POST /api/cmd 的请求体）\n\
            collector --out <文件>   把指纹 JSON 写到文件\n\
@@ -272,7 +272,7 @@ enum Action {
 
 #[derive(Default)]
 struct CollectorApp {
-    /// 启动即采集的本机指纹样本（原盘古「本机设备采集」面板已移到这里）。
+    /// 启动即采集的本机指纹，供导出资产表 / 指纹 JSON 使用（发送时重新采集）。
     local: LocalTerminal,
     logs: Vec<String>,
     last_xlsx: Option<String>,
@@ -384,7 +384,6 @@ impl CollectorApp {
 impl eframe::App for CollectorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // 先克隆出展示数据，避免与下面各面板闭包里的 &mut self 借用冲突。
-        let local = self.local.clone();
         let logs = self.logs.clone();
         let last_xlsx = self.last_xlsx.clone();
         let last_json = self.last_json.clone();
@@ -400,36 +399,9 @@ impl eframe::App for CollectorApp {
             ui.horizontal(|ui| {
                 ui.heading("collector · 终端信息采集");
                 ui.separator();
-                ui.label("设备信息提取 / 样本查看（建库补录仍由盘古负责）");
+                ui.label("导出资产表 / 以 1 号匿名用户发终端确认流程");
             });
             ui.add_space(6.0);
-        });
-
-        egui::SidePanel::right("sample").show(ctx, |ui| {
-            ui.heading("本机设备采集样本");
-            ui.label("与服务端共用采集规则；品牌型号需人工确认，不参与指纹认定。");
-            if ui.button("重新采集").clicked() {
-                actions.push(Action::Refresh);
-            }
-            ui.separator();
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                egui::Grid::new("local_dev_grid").striped(true).show(ui, |ui| {
-                    ui.label("machine_guid"); ui.label(&local.machine_guid); ui.end_row();
-                    ui.label("system_uuid"); ui.label(&local.system_uuid); ui.end_row();
-                    ui.label("cpu"); ui.label(&local.cpu); ui.end_row();
-                    ui.label("cpu_model"); ui.label(&local.cpu_model); ui.end_row();
-                    ui.label("mac_set"); ui.label(&local.mac_set); ui.end_row();
-                    ui.label("disk_serial_set"); ui.label(&local.disk_serial_set); ui.end_row();
-                    ui.label("brand_model"); ui.label(&local.brand_model); ui.end_row();
-                    ui.label("terminal_kind"); ui.label(format!("{} ({})", local.terminal_kind, a11::terminal::terminal_kind_text(local.terminal_kind))); ui.end_row();
-                    ui.label("memory"); ui.label(&local.memory); ui.end_row();
-                    ui.label("gpu"); ui.label(&local.gpu); ui.end_row();
-                    ui.label("disk_capacities"); ui.label(&local.disk_capacity); ui.end_row();
-                    ui.label("os_version"); ui.label(&local.os_version); ui.end_row();
-                    ui.label("os_install_time"); ui.label(datetime_text(datetime_i64_from_text(&local.os_install_time))); ui.end_row();
-                    ui.label("monitors"); ui.label(&local.monitors); ui.end_row();
-                });
-            });
         });
 
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
@@ -453,6 +425,9 @@ impl eframe::App for CollectorApp {
                         }
                         if ui.button("导出指纹 JSON").clicked() {
                             actions.push(Action::ExportJson);
+                        }
+                        if ui.button("重新采集").clicked() {
+                            actions.push(Action::Refresh);
                         }
                     });
                     if let Some(p) = &last_xlsx {
@@ -567,7 +542,7 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_default();
     match mode.as_str() {
-        // 双击 / 无参数：打开 egui 窗口，查看采集样本并导出（发布版 GUI 子系统不弹 cmd）。
+        // 双击 / 无参数：打开 egui 窗口，导出资产表 / 登录发送（发布版 GUI 子系统不弹 cmd）。
         "" => {
             if !acquire_single_instance() {
                 return Ok(()); // 已有一个 collector 窗口，静默退出

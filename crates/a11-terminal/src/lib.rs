@@ -4,8 +4,8 @@
 //! - **pangu**：开天时把当前运行的一台补录进 `terminals`（confirmed）并绑 owner=PANGU；
 //!   设备信息的独立提取/查看已移交 collector，盘古不再提供设备面板或 `--device`；
 //! - **nvwa**：桌面壳采集本机指纹，供 `terminal_hello` 暗线上报；
-//! - **collector**：终端信息采集工具（egui GUI，原 asset / `pc_ledger`），查看采集样本、只读台账，
-//!   导出设备信息登记表.xlsx / JSON / 握手报文。
+//! - **collector**：终端信息采集工具（egui GUI，原 asset / `pc_ledger`），导出设备信息登记表.xlsx /
+//!   JSON / 握手报文，或以 1 号匿名用户发终端确认流程；样本查看与台账面板已取消。
 //!
 //! 认定规则（主锚点 / 核对字段 / 显示器辅助项）与规范化都在 `a11::terminal`，
 //! 本库只负责「本机取值」和「写库 / 组报文」，不再把采集逻辑埋在某个工具里。
