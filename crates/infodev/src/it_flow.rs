@@ -127,9 +127,22 @@ impl FlowDraft {
         let first = changes.first().ok_or_else(|| anyhow!("流程负载为空"))?;
         let row: Map<String, Value> =
             serde_json::from_slice(&first.payload).context("采集行不是 JSON 对象")?;
+        // collector 采集行用 __rid / terminal_id 携带终端 id，没有 25 列里的 "id"。
+        // 不回填的话编辑保存时 row_json() 取 id=0 → 报「终端 ID 必须为正」。
+        let rid = row
+            .get("id")
+            .filter(|v| v.is_number())
+            .or_else(|| row.get("__rid"))
+            .or_else(|| row.get("terminal_id"));
         let values = TERMINAL_COLUMNS
             .iter()
-            .map(|k| value_to_text(row.get(*k)))
+            .map(|k| {
+                if *k == "id" {
+                    value_to_text(rid)
+                } else {
+                    value_to_text(row.get(*k))
+                }
+            })
             .collect();
         Ok(Self { flow_id, device_id, base, delta, values })
     }
@@ -307,6 +320,33 @@ mod tests {
             "delta": delta,
         });
         FlowDraft::from_json(&flow.to_string()).unwrap()
+    }
+
+    #[test]
+    fn draft_from_collector_row_backfills_id() {
+        // 采集行只有 __rid / terminal_id，没有 25 列的 id —— from_json 必须回填。
+        let mut row = Map::new();
+        row.insert("__rid".into(), Value::from(282320820929156i64));
+        row.insert("terminal_id".into(), Value::from(282320820929156i64));
+        row.insert("brand_model".into(), Value::from("LENOVO 7D4ZCTO1WW"));
+        let delta = Delta::from_value(
+            a11::model::RESOURCE_ID_IT,
+            SystemTimeId::new(100).to_id(IdKind::Delta),
+            SystemTimeId::new(101).to_id(IdKind::Delta),
+            &[RawChange::new(ChangeOp::Update, 282320820929156, serde_json::to_vec(&row).unwrap())],
+        )
+        .unwrap();
+        let flow = serde_json::json!({
+            "id": "4785920448299737",
+            "device_id": "c12d6597-9e65-4d93-a695-9361a0366044",
+            "base": "100",
+            "delta": delta,
+        });
+        let draft = FlowDraft::from_json(&flow.to_string()).unwrap();
+        let idx = TERMINAL_COLUMNS.iter().position(|c| *c == "id").unwrap();
+        assert_eq!(draft.values[idx], "282320820929156", "id 应从 __rid 回填");
+        // 回填后 row_json 能拿到正 id，保存链路不会断。
+        assert_eq!(draft.row_json().unwrap()["id"].as_i64(), Some(282320820929156));
     }
 
     #[test]

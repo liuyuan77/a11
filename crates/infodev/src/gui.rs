@@ -452,36 +452,41 @@ fn run_gui_with(initial: GuiApp) -> eframe::Result {
     )
 }
 
-/// 打开 GUI（阻塞至窗口关闭）。--standalone 与 --managed 共用的入口。
+/// 按扩展名/内容分流：女娲下发的 IT 流程单是 JSON（含 delta），台账是 Excel。
+/// managed（open_window）与独立模式（main --in）共用，避免流程草稿被当 Excel 用 zip 解析报 EOCD。
+fn initial_from_input(auto_in: Option<PathBuf>, auto_model: PathBuf) -> GuiApp {
+    let p = match auto_in {
+        Some(p) => p,
+        None => return GuiApp::default(),
+    };
+    let is_json = p.extension().and_then(|e| e.to_str()) == Some("json")
+        || std::fs::read_to_string(&p)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .map(|v| v.get("delta").is_some())
+            .unwrap_or(false);
+    if is_json {
+        match std::fs::read_to_string(&p)
+            .map_err(|e| e.to_string())
+            .and_then(|s| FlowDraft::from_json(&s).map_err(|e| format!("{e:#}")))
+        {
+            Ok(draft) => GuiApp::with_flow(draft, auto_model),
+            Err(e) => {
+                let mut app = GuiApp::default();
+                app.flow_status = format!("流程单读取失败：{e}");
+                app
+            }
+        }
+    } else {
+        GuiApp::with_auto(p, auto_model)
+    }
+}
+
+/// 打开 GUI（阻塞至窗口关闭）。--managed 模式的入口。
 fn open_window(input: Option<String>, model_dir: Option<String>) -> Result<(), String> {
     let auto_in = input.map(PathBuf::from);
     let auto_model = model_dir.map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_MODEL));
-    // 女娲下发的 asset 流程单是 JSON；台账是 Excel。按扩展名/内容分流。
-    let initial = if let Some(p) = &auto_in {
-        let is_json = p.extension().and_then(|e| e.to_str()) == Some("json")
-            || std::fs::read_to_string(p)
-                .ok()
-                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                .map(|v| v.get("delta").is_some())
-                .unwrap_or(false);
-        if is_json {
-            match std::fs::read_to_string(p)
-                .map_err(|e| e.to_string())
-                .and_then(|s| FlowDraft::from_json(&s).map_err(|e| format!("{e:#}")))
-            {
-                Ok(draft) => GuiApp::with_flow(draft, auto_model),
-                Err(e) => {
-                    let mut app = GuiApp::default();
-                    app.flow_status = format!("流程单读取失败：{e}");
-                    app
-                }
-            }
-        } else {
-            GuiApp::with_auto(p.clone(), auto_model)
-        }
-    } else {
-        GuiApp::default()
-    };
+    let initial = initial_from_input(auto_in, auto_model);
     run_gui_with(initial).map_err(|e| format!("GUI 启动失败：{e}"))
 }
 
@@ -518,10 +523,8 @@ fn main() -> eframe::Result {
         }
         i += 1;
     }
-    let initial = match auto_in {
-        Some(p) => GuiApp::with_auto(p, auto_model.unwrap_or_else(|| PathBuf::from(DEFAULT_MODEL))),
-        None => GuiApp::default(),
-    };
+    // 与 managed 模式共用分流：IT 流程草稿 json 走流程编辑视图，Excel 台账才走对齐视图。
+    let initial = initial_from_input(auto_in, auto_model.unwrap_or_else(|| PathBuf::from(DEFAULT_MODEL)));
     run_gui_with(initial)
 }
 
