@@ -219,7 +219,7 @@ function showFlowPanel(flows) {
     edit.onclick = async () => {
       edit.disabled = true;
       try {
-        const msg = await invoke('it_flow_editor', { flow });
+        const msg = await itFlowEditor(flow);
         toast(msg, 'ok');
       } catch (e) {
         toast(e, 'err');
@@ -240,7 +240,7 @@ function showFlowPanel(flows) {
       }
       upload.disabled = true;
       try {
-        await invoke('it_flow_upload', { flowId: flow.id, owner: sel.value });
+        await itFlowUpload(flow.id, sel.value);
         row.remove();
         toast('Delta 已上传，流程关单：拥有者 ' + sel.options[sel.selectedIndex].textContent, 'ok');
         if (!body.querySelector('div[style*="border"]')) {

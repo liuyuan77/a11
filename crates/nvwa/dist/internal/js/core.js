@@ -199,6 +199,20 @@ async function hrSave() {
   return window.__TAURI__.core.invoke('hr_save');
 }
 
+/* ---------- IT 终端确认流程：编辑插件 / 上传 Delta（仅内部页面，本地命令） ----------
+   这两个是 nvwa 本地 Tauri 命令（写 IT 资源目录、拉起 infodev-gui、ResolveFlow），
+   不是服务端 /api/cmd 命令——必须直连 window.__TAURI__.core.invoke，
+   若走通用 invoke() 会被转发到服务端当成未知 cmd 报「协议格式错误」。 */
+async function itFlowEditor(flow) {
+  if (!INTERNAL || !window.__TAURI__) throw 'IT 编辑插件仅在女娲内部页面可用';
+  return window.__TAURI__.core.invoke('it_flow_editor', { flow });
+}
+
+async function itFlowUpload(flowId, owner) {
+  if (!INTERNAL || !window.__TAURI__) throw 'IT 流程上传仅在女娲内部页面可用';
+  return window.__TAURI__.core.invoke('it_flow_upload', { flowId, owner });
+}
+
 /** 部门树根节点 id：Department kind(0x0004) 高位 + time 0，十进制串。 */
 const DEPT_ROOT_ID = '1125899906842624';
 
