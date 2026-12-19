@@ -4,7 +4,7 @@
 //! 采集核心只此一份，放在 `a11-terminal`：pangu / nvwa / collector 三方共用。
 //! 盘古只在开天时把当前设备补录进身份库并绑 owner=PANGU；本工具不写身份库、
 //! 不做建库补录（仍由盘古负责），握手仍由 nvwa 负责。
-//! 采集样本查看、身份库台账面板已按用户定调取消，界面只留「导出」与「登录·发送」。
+//! 界面左右两栏：左=本机采集信息（可重新采集），右=导出与「登录·发送」；身份库台账面板已取消。
 //! 资产表沿用原版「设备信息登记表.xlsx」的列结构与颜色标记：
 //! 主机一行，每个外接显示器再占一行；式样与原 `asset.rs` 对齐（列名属业务字段，不随工具更名）。
 //!
@@ -384,6 +384,7 @@ impl CollectorApp {
 impl eframe::App for CollectorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // 先克隆出展示数据，避免与下面各面板闭包里的 &mut self 借用冲突。
+        let local = self.local.clone();
         let logs = self.logs.clone();
         let last_xlsx = self.last_xlsx.clone();
         let last_json = self.last_json.clone();
@@ -399,7 +400,7 @@ impl eframe::App for CollectorApp {
             ui.horizontal(|ui| {
                 ui.heading("collector · 终端信息采集");
                 ui.separator();
-                ui.label("导出资产表 / 以 1 号匿名用户发终端确认流程");
+                ui.label("本机采集信息 · 导出资产表 · 以 1 号匿名用户发终端确认流程");
             });
             ui.add_space(6.0);
         });
@@ -417,65 +418,95 @@ impl eframe::App for CollectorApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.add_space(8.0);
-                ui.group(|ui| {
-                    ui.heading("导出");
-                    ui.horizontal(|ui| {
-                        if ui.button("生成设备信息登记表.xlsx").clicked() {
-                            actions.push(Action::ExportXlsx);
-                        }
-                        if ui.button("导出指纹 JSON").clicked() {
-                            actions.push(Action::ExportJson);
-                        }
-                        if ui.button("重新采集").clicked() {
-                            actions.push(Action::Refresh);
-                        }
+                // 左右两栏：左=本机采集信息（可重新采集），右=导出 + 登录发送。
+                ui.columns(2, |cols| {
+                    // ---- 左栏：本机采集信息 ----
+                    cols[0].group(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.heading("本机采集信息");
+                            if ui.button("重新采集").clicked() {
+                                actions.push(Action::Refresh);
+                            }
+                        });
+                        ui.label("与服务端共用采集规则；品牌型号需人工确认，不参与指纹认定。");
+                        ui.separator();
+                        egui::Grid::new("local_dev_grid").striped(true).show(ui, |ui| {
+                            ui.label("machine_guid"); ui.label(&local.machine_guid); ui.end_row();
+                            ui.label("system_uuid"); ui.label(&local.system_uuid); ui.end_row();
+                            ui.label("cpu"); ui.label(&local.cpu); ui.end_row();
+                            ui.label("cpu_model"); ui.label(&local.cpu_model); ui.end_row();
+                            ui.label("mac_set"); ui.label(&local.mac_set); ui.end_row();
+                            ui.label("disk_serial_set"); ui.label(&local.disk_serial_set); ui.end_row();
+                            ui.label("brand_model"); ui.label(&local.brand_model); ui.end_row();
+                            ui.label("terminal_kind"); ui.label(format!("{} ({})", local.terminal_kind, a11::terminal::terminal_kind_text(local.terminal_kind))); ui.end_row();
+                            ui.label("memory"); ui.label(&local.memory); ui.end_row();
+                            ui.label("gpu"); ui.label(&local.gpu); ui.end_row();
+                            ui.label("disk_capacity"); ui.label(&local.disk_capacity); ui.end_row();
+                            ui.label("os_version"); ui.label(&local.os_version); ui.end_row();
+                            ui.label("os_install_time"); ui.label(datetime_text(datetime_i64_from_text(&local.os_install_time))); ui.end_row();
+                            ui.label("monitors"); ui.label(&local.monitors); ui.end_row();
+                        });
                     });
-                    if let Some(p) = &last_xlsx {
-                        ui.colored_label(egui::Color32::LIGHT_BLUE, format!("📄 资产表：{p}"));
-                    }
-                    if let Some(p) = &last_json {
-                        ui.colored_label(egui::Color32::LIGHT_BLUE, format!("📄 指纹：{p}"));
-                    }
-                    ui.label("表落在 exe 同目录；命令行还可用 --xlsx / --json / --out / --hello / --push。");
-                });
 
-                ui.add_space(10.0);
-                ui.group(|ui| {
-                    ui.heading("登录 · 采集 · 发送（与女娲同一服务端接口）");
-                    ui.label("1 号是资产工具专用匿名用户（预填 1/1，不是资源拥有者，只发流程）。\
-                             点确定后后台：判断服务器可达 → 登录 → 发终端确认流程 → 退出登录；\
-                             服务器只缓存，IT 拥有者上线后拉取并在其设备做 Git 式三方合并。\
-                             机器采集字段自动填，人工字段由 IT 合并时确认。");
-                    ui.horizontal(|ui| {
-                        ui.label("服务器：");
-                        ui.add_sized([220.0, 20.0], egui::TextEdit::singleline(&mut up_server));
-                        ui.label("工号：");
-                        ui.add_sized([90.0, 20.0], egui::TextEdit::singleline(&mut up_login_id));
-                        ui.label("密码：");
-                        ui.add_sized([110.0, 20.0],
-                            egui::TextEdit::singleline(&mut up_password).password(true));
-                    });
-                    ui.horizontal(|ui| {
-                        let btn = if self_uploading {
-                            "发送中…"
-                        } else {
-                            "确定：登录并发送终端确认流程"
-                        };
-                        if ui.add_enabled(!self_uploading, egui::Button::new(btn)).clicked() {
-                            actions.push(Action::Upload);
+                    // ---- 右栏：导出 + 登录发送 ----
+                    cols[1].group(|ui| {
+                        ui.heading("导出");
+                        ui.horizontal(|ui| {
+                            if ui.button("生成设备信息登记表.xlsx").clicked() {
+                                actions.push(Action::ExportXlsx);
+                            }
+                            if ui.button("导出指纹 JSON").clicked() {
+                                actions.push(Action::ExportJson);
+                            }
+                        });
+                        if let Some(p) = &last_xlsx {
+                            ui.colored_label(egui::Color32::LIGHT_BLUE, format!("📄 资产表：{p}"));
                         }
+                        if let Some(p) = &last_json {
+                            ui.colored_label(egui::Color32::LIGHT_BLUE, format!("📄 指纹：{p}"));
+                        }
+                        ui.label("表落在 exe 同目录；命令行还可用 --xlsx / --json / --out / --hello / --push。");
+                    });
+
+                    cols[1].add_space(10.0);
+                    cols[1].group(|ui| {
+                        ui.heading("登录 · 发送（与女娲同一服务端接口）");
+                        ui.label("1 号是资产工具专用匿名用户（预填 1/1，不是资源拥有者，只发流程）。\
+                                 点确定后后台：判断服务器可达 → 登录 → 发终端确认流程 → 退出登录；\
+                                 服务器只缓存，IT 拥有者上线后拉取并在其设备做 Git 式三方合并。\
+                                 机器采集字段自动填，人工字段由 IT 合并时确认。");
+                        ui.horizontal(|ui| {
+                            ui.label("服务器：");
+                            ui.add_sized([180.0, 20.0], egui::TextEdit::singleline(&mut up_server));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("工号：");
+                            ui.add_sized([90.0, 20.0], egui::TextEdit::singleline(&mut up_login_id));
+                            ui.label("密码：");
+                            ui.add_sized([110.0, 20.0],
+                                egui::TextEdit::singleline(&mut up_password).password(true));
+                        });
+                        ui.horizontal(|ui| {
+                            let btn = if self_uploading {
+                                "发送中…"
+                            } else {
+                                "确定：登录并发送终端确认流程"
+                            };
+                            if ui.add_enabled(!self_uploading, egui::Button::new(btn)).clicked() {
+                                actions.push(Action::Upload);
+                            }
+                        });
                         if !self_uploading {
-                            ui.weak("（网络不可达请改用上方 Excel 导出）");
+                            ui.weak("（网络不可达请改用导出 Excel 人工报送）");
+                        }
+                        if let Some(r) = &upload_done_display {
+                            ui.colored_label(egui::Color32::LIGHT_GREEN, r.clone());
+                            if ui.button("退出").clicked() {
+                                actions.push(Action::Quit);
+                            }
                         }
                     });
-                    if let Some(r) = &upload_done_display {
-                        ui.colored_label(egui::Color32::LIGHT_GREEN, r.clone());
-                        if ui.button("退出").clicked() {
-                            actions.push(Action::Quit);
-                        }
-                    }
                 });
-
             });
         });
 
@@ -506,7 +537,7 @@ fn run_gui() -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(ICON_PNG).expect("内置 a11 图标损坏");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1000.0, 720.0])
+            .with_inner_size([1080.0, 760.0])
             .with_title("collector · 终端信息采集")
             .with_icon(icon),
         ..Default::default()
