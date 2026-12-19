@@ -2,7 +2,7 @@
 //!
 //! # 为什么需要它
 //!
-//! infodev 是独立 exe，女娲不能（也不该）依赖它的重型语义栈（fastembed / calamine /
+//! it_owner 是独立 exe，女娲不能（也不该）依赖它的重型语义栈（fastembed / calamine /
 //! eframe）。宿主侧只持有一份"外挂描述"——实现同一个 [`Plugin`] trait，但内部记录的
 //! 是 exe 路径与受管启动方式，真正的计算在对面进程完成。
 //!
@@ -15,7 +15,7 @@ use crate::{Capability, Plugin};
 pub const RES_IT_TYPE_ID: i64 = 2;
 
 /// 信息设备台账外挂的能力集（AI 只提示不越权，确认权在 IT）。
-pub const INFODEV_CAPABILITIES: &[Capability] = &[
+pub const IT_OWNER_CAPABILITIES: &[Capability] = &[
     Capability::Read,
     Capability::Import,
     Capability::Align,
@@ -29,7 +29,7 @@ pub struct ExternalPlugin {
     code: String,
     name: String,
     capabilities: Vec<Capability>,
-    /// 受管启动时使用的 exe 路径（缺省 = 同目录 infodev.exe）。
+    /// 受管启动时使用的 exe 路径（缺省 = 同目录 it_owner.exe）。
     exe: String,
 }
 
@@ -51,12 +51,12 @@ impl ExternalPlugin {
     }
 
     /// 造一个 info 设备台账外挂的宿主描述（res_it / id=2）。
-    pub fn infodev(exe: impl Into<String>) -> Self {
+    pub fn it_owner(exe: impl Into<String>) -> Self {
         Self::new(
             RES_IT_TYPE_ID,
             "res_it",
-            "信息设备台账插件",
-            INFODEV_CAPABILITIES,
+            "IT 拥有人插件",
+            IT_OWNER_CAPABILITIES,
             exe,
         )
     }
@@ -87,12 +87,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn infodev_descriptor() {
-        let p = ExternalPlugin::infodev("infodev.exe");
+    fn it_owner_descriptor() {
+        let p = ExternalPlugin::it_owner("it_owner.exe");
         assert_eq!(p.type_id(), 2);
         assert_eq!(p.code(), "res_it");
         assert!(p.capabilities().contains(&Capability::Align));
         assert!(!p.capabilities().contains(&Capability::Upload));
-        assert_eq!(p.exe(), "infodev.exe");
+        assert_eq!(p.exe(), "it_owner.exe");
     }
 }

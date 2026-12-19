@@ -1,21 +1,21 @@
-//! infodev：信息设备台账智能对齐工具（大赛演示子程序，CLI 入口）。
+//! it_owner：信息设备台账智能对齐工具（大赛演示子程序，CLI 入口）。
 //!
 //! 把外部异构台账 Excel 经「字段语义对齐 + 品牌型号归一」导出为标准表，
 //! 全程复用 a11-semantic 的本地语义能力，不采集、不上传、不联网。
 //! 核心链路在 lib.rs，GUI（gui.rs）与 CLI 共用同一套函数。
 //!
 //! 用法（大赛演示）：
-//!   infodev --list-fields
+//!   it_owner --list-fields
 //!       打印内置标准字段与别名（无需模型）
-//!   infodev --model <目录> --in <台账.xlsx> --dry-run
+//!   it_owner --model <目录> --in <台账.xlsx> --dry-run
 //!       探测表头 → 字段对齐 → 品牌归一，打印结果不写文件（演示首选）
-//!   infodev --model <目录> --in <台账.xlsx> --out <标准表.xlsx> [--report <报告.json>]
+//!   it_owner --model <目录> --in <台账.xlsx> --out <标准表.xlsx> [--report <报告.json>]
 //!       完整链路：对齐归一后导出标准表 + 对齐报告
 
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use infodev::{export_report, export_standard, missing_model_files, process, standard_fields, ProcessOptions};
+use it_owner::{export_report, export_standard, missing_model_files, process, standard_fields, ProcessOptions};
 
 #[derive(Debug, Default)]
 struct Args {
@@ -62,11 +62,11 @@ fn next(it: &mut impl Iterator<Item = String>, flag: &str) -> Result<String> {
 
 fn print_help() {
     println!(
-        "infodev — 信息设备台账智能对齐工具\n\n\
+        "it_owner — 信息设备台账智能对齐工具\n\n\
          用法：\n\
-           infodev --list-fields\n\
-           infodev --model <目录> --in <台账.xlsx> --dry-run\n\
-           infodev --model <目录> --in <台账.xlsx> --out <标准表.xlsx> [--report <报告.json>]\n\n\
+           it_owner --list-fields\n\
+           it_owner --model <目录> --in <台账.xlsx> --dry-run\n\
+           it_owner --model <目录> --in <台账.xlsx> --out <标准表.xlsx> [--report <报告.json>]\n\n\
          选项：\n\
            --model <目录>      模型目录（含 model.onnx 等 5 文件），默认 ./model\n\
            --in <台账.xlsx>    外部异构台账 Excel\n\
@@ -76,7 +76,7 @@ fn print_help() {
            --dry-run           只打印结果，不写文件\n\
            --list-fields       打印内置标准字段词典（无需模型）\n\
            --managed           受管模式：被女娲拉起，走 stdio 协议循环\n\n\
-         图形界面：infodev-gui（双击运行，选文件、点按钮即可）"
+         图形界面：it_owner-gui（双击运行，选文件、点按钮即可）"
     );
 }
 
@@ -84,10 +84,10 @@ fn main() -> Result<()> {
     let args = parse_args()?;
 
     // 受管模式：被女娲宿主拉起，走 stdio 换行 JSON 协议循环。
-    // CLI 版不拉 GUI 窗口（窗口能力在 infodev-gui），收到 OpenWindow 时只记审计、
+    // CLI 版不拉 GUI 窗口（窗口能力在 it_owner-gui），收到 OpenWindow 时只记审计、
     // 不往 stdout 写任何内容（stdout 是协议通道）。
     if args.managed {
-        return infodev::serve_managed(|_input, _model_dir| Ok(()))
+        return it_owner::serve_managed(|_input, _model_dir| Ok(()))
             .map_err(|e| anyhow::anyhow!("受管协议循环异常：{e}"));
     }
 

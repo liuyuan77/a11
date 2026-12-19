@@ -1,4 +1,4 @@
-//! infodev 的插件身份与受管（--managed）模式循环。
+//! it_owner 的插件身份与受管（--managed）模式循环。
 //!
 //! # 一个 exe 两种模式
 //!
@@ -23,7 +23,7 @@ use a11_plugin::{
 };
 use a11_plugin::sync::{now_ms, ActivationGate, GateError};
 
-/// infodev 的插件身份（进程内实现，与宿主侧 ExternalPlugin 描述对应）。
+/// it_owner 的插件身份（进程内实现，与宿主侧 ExternalPlugin 描述对应）。
 pub struct InfodevPlugin;
 
 impl Plugin for InfodevPlugin {
@@ -34,7 +34,7 @@ impl Plugin for InfodevPlugin {
         "res_it"
     }
     fn name(&self) -> &str {
-        "信息设备台账插件"
+        "IT 拥有人插件"
     }
     fn capabilities(&self) -> &[Capability] {
         &[

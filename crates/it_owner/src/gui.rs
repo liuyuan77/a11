@@ -1,4 +1,4 @@
-//! infodev-gui：信息设备台账智能对齐工具 —— 独立 GUI 离线版。
+//! it_owner-gui：信息设备台账智能对齐工具 —— 独立 GUI 离线版。
 //!
 //! 双击运行：选台账 Excel →（可选）指定模型目录/表头行 → 点「开始对齐」
 //! → 查看字段对齐与品牌归一结果 → 点「导出标准表 / 对齐报告」。
@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 
 use eframe::egui;
-use infodev::{
+use it_owner::{
     export_report, export_standard, it_flow::{self, FlowDraft}, missing_model_files, process,
     AlignResult, ProcessOptions,
 };
@@ -439,11 +439,11 @@ fn run_gui_with(initial: GuiApp) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1080.0, 760.0])
-            .with_title("infodev · 信息设备台账智能对齐（IT 辅助插件）"),
+            .with_title("it_owner · 信息设备台账智能对齐（IT 辅助插件）"),
         ..Default::default()
     };
     eframe::run_native(
-        "infodev-gui",
+        "it_owner-gui",
         options,
         Box::new(move |cc| {
             load_cjk_fonts(&cc.egui_ctx);
@@ -491,20 +491,20 @@ fn open_window(input: Option<String>, model_dir: Option<String>) -> Result<(), S
 }
 
 fn main() -> eframe::Result {
-    // 受管模式：infodev-gui --managed —— 被女娲拉起，走 stdio 协议循环。
+    // 受管模式：it_owner-gui --managed —— 被女娲拉起，走 stdio 协议循环。
     // 注意：协议循环返回 io::Result，与 GUI 的 eframe::Result 不同，此处就地处理退出。
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     if raw_args.iter().any(|a| a == "--managed") {
-        match infodev::serve_managed(open_window) {
+        match it_owner::serve_managed(open_window) {
             Ok(()) => return Ok(()),
             Err(e) => {
-                eprintln!("[infodev managed] 协议循环异常：{e}");
+                eprintln!("[it_owner managed] 协议循环异常：{e}");
                 return Ok(());
             }
         }
     }
 
-    // 独立模式：infodev-gui [--in <台账.xlsx>] [--model <目录>] 双击即用
+    // 独立模式：it_owner-gui [--in <台账.xlsx>] [--model <目录>] 双击即用
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut auto_in: Option<PathBuf> = None;
     let mut auto_model: Option<PathBuf> = None;

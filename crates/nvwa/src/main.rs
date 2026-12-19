@@ -729,7 +729,7 @@ fn sync_plugins_once(rt: &AppRuntime) {
         return;
     }
 
-    let exe = std::env::var("A11_INFODEV_EXE").unwrap_or_else(|_| "infodev.exe".into());
+    let exe = std::env::var("A11_IT_OWNER_EXE").unwrap_or_else(|_| "it_owner.exe".into());
     // 开天期插件释放到 IT 资源目录；老部署只有安装目录副本，按优先级回落。
     let it_exe = it_flow::it_dir().map(|d| d.join(&exe)).unwrap_or_default();
     let exe_path = if std::path::Path::new(&exe).is_absolute() {

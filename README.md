@@ -80,7 +80,7 @@ a11/
 │   │   │                     # api_device / api_terminal / api_migration / api_dispatch / util
 │   │   └── tests/            # e2e.py、e2e_enroll.py、e2e_hr_sync.py、e2e_md.py、e2e_identity_view.py 等
 │   ├── collector/            # 终端信息采集工具（egui GUI + CLI，原 asset / pc_ledger）：导出资产表 / 指纹，或以 1 号匿名用户发终端确认流程
-│   ├── infodev/              # 信息中心本地写入工具（bin + GUI）
+│   ├── it_owner/              # 信息中心本地写入工具（bin + GUI）
 │   ├── pangu/                # 盘古：本地建库工具（GUI 预览「开天」+ --init / --init-slim CLI；唯一建库/移交/写花名册入口）
 │   │                         #  exe 内嵌 a11 图标（蓝圆+大写 A）、GUI 子系统不弹 cmd；
 │   │                         #  GUI 不选花名册也能「开天」建空库，之后在网页逐人录入；

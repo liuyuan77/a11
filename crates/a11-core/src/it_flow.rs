@@ -1,11 +1,11 @@
 //! IT 终端确认流程：流程草稿解析 → 25 列字段 → 保存本机 IT 库 → 暂存上传 Delta。
-//! 从 infodev 下沉到 a11-core，女娲(网页版编辑)与 infodev-gui(独立版)共用同一份实现。
+//! 从 it_owner 下沉到 a11-core，女娲(网页版编辑)与 it_owner-gui(独立版)共用同一份实现。
 //!
 //! IT 编辑插件：处理 collector 流程单 → 修改并保存到本地 25 列 IT 源库 → 生成待上传 Delta。
 //!
 //! 定位（2026-12-19 用户定调）：
 //! - collector 只采集并把流程发给 **IT 资源拥有人**；开天期 owner = PANGU(11)。
-//! - 女娲在该 owner 下把流程交给 IT 编辑插件（infodev-gui）；插件是"修改并保存"的执行者。
+//! - 女娲在该 owner 下把流程交给 IT 编辑插件（it_owner-gui）；插件是"修改并保存"的执行者。
 //! - 保存落在 IT 资源目录 `a11_it.db`（完整 25 列 terminals），**不立即联网**。
 //! - Delta 先暂存为 `a11_it_flow_pending.json`，女娲点"上传"时才发给服务器。
 
@@ -75,7 +75,7 @@ pub fn field_labels() -> &'static [(&'static str, &'static str)] {
         ("memory", "内存"),
         ("gpu", "显卡"),
         ("os_version", "操作系统"),
-        ("os_install_time", "安装时间(ms)"),
+        ("os_install_time", "安装时间"),
         ("no", "序号"),
         ("asset_no", "资产编号"),
         ("department", "部门 ID"),
@@ -85,12 +85,59 @@ pub fn field_labels() -> &'static [(&'static str, &'static str)] {
         ("usage", "用途"),
         ("location", "放置地点"),
         ("usage_state", "使用情况"),
-        ("purchase_date", "购机日期(ms)"),
+        ("purchase_date", "购机日期"),
         ("state", "状态位"),
         ("edit_mask", "人工确认位"),
-        ("last_hello", "最近握手(ms)"),
+        ("last_hello", "最近握手"),
         ("audit", "审计 JSON"),
     ]
+}
+
+/// 三个时间列：底层存毫秒 i64，界面显示 ISO `YYYY-MM-DDTHH:MM:SS`（T 分隔）。
+const TIME_COLUMNS: &[&str] = &["os_install_time", "purchase_date", "last_hello"];
+
+/// 存储值 → 界面展示值：毫秒列转 ISO，设备类型代码转"台式机/笔记本"。
+/// 无法识别的原样保留，避免损坏人工填写的内容。
+fn to_display(key: &str, text: &str) -> String {
+    if TIME_COLUMNS.contains(&key) {
+        if text.trim().is_empty() {
+            return String::new();
+        }
+        return match text.trim().parse::<i64>() {
+            Ok(ms) if ms > 0 => crate::util::datetime_iso(ms),
+            _ => text.to_string(),
+        };
+    }
+    if key == "terminal_kind" {
+        if let Ok(code) = text.trim().parse::<i64>() {
+            let label = crate::terminal::terminal_kind_text(code);
+            if !label.is_empty() {
+                return label.to_string();
+            }
+        }
+    }
+    text.to_string()
+}
+
+/// 界面展示值 → 存储值：ISO 转回毫秒，设备类型中文转回代码。
+/// 已是数字的原样保留（兼容未编辑直接保存、外部传入存储值）。
+fn from_display(key: &str, text: &str) -> String {
+    if TIME_COLUMNS.contains(&key) {
+        if text.trim().is_empty() {
+            return "0".to_string();
+        }
+        if let Ok(ms) = text.trim().parse::<i64>() {
+            return ms.to_string(); // 已是毫秒
+        }
+        return crate::util::datetime_i64_from_text(text).to_string();
+    }
+    if key == "terminal_kind" {
+        if let Ok(code) = text.trim().parse::<i64>() {
+            return code.to_string(); // 已是代码
+        }
+        return crate::terminal::terminal_kind_code_from_text(text).to_string();
+    }
+    text.to_string()
 }
 
 /// 一份可编辑的流程草稿（从 `PullFlows` 返回的单条 FlowView 解析）。
@@ -140,11 +187,12 @@ impl FlowDraft {
         let values = TERMINAL_COLUMNS
             .iter()
             .map(|k| {
-                if *k == "id" {
+                let raw = if *k == "id" {
                     value_to_text(rid)
                 } else {
                     value_to_text(row.get(*k))
-                }
+                };
+                to_display(k, &raw)
             })
             .collect();
         Ok(Self { flow_id, device_id, base, delta, values })
@@ -154,7 +202,8 @@ impl FlowDraft {
     pub fn row_json(&self) -> Result<Map<String, Value>> {
         let mut row = Map::new();
         for (k, text) in TERMINAL_COLUMNS.iter().zip(self.values.iter()) {
-            row.insert((*k).to_string(), text_to_value(k, text));
+            // 界面值是 ISO 时间 / 中文设备类型，写库与增量需还原为毫秒 / 代码。
+            row.insert((*k).to_string(), text_to_value(k, &from_display(k, text)));
         }
         let rid = row
             .get("id")
@@ -350,6 +399,31 @@ mod tests {
         assert_eq!(draft.values[idx], "282320820929156", "id 应从 __rid 回填");
         // 回填后 row_json 能拿到正 id，保存链路不会断。
         assert_eq!(draft.row_json().unwrap()["id"].as_i64(), Some(282320820929156));
+    }
+
+    #[test]
+    fn display_time_iso_roundtrip_keeps_millis() {
+        // 三个时间列：底层毫秒 ↔ 界面 ISO(2026-12-20T05:08:47) 往返不丢精度。
+        let ms = crate::util::datetime_i64_from_text("2026-12-20 05:08:47");
+        let iso = to_display("os_install_time", &ms.to_string());
+        assert_eq!(iso, "2026-12-20T05:08:47");
+        assert_eq!(from_display("os_install_time", &iso), ms.to_string());
+        // 数字直传（未编辑保存）也保持原样。
+        assert_eq!(from_display("purchase_date", &ms.to_string()), ms.to_string());
+        assert_eq!(from_display("last_hello", &ms.to_string()), ms.to_string());
+        // 空值 → 0，不产生脏数据。
+        assert_eq!(from_display("os_install_time", ""), "0");
+        assert_eq!(to_display("os_install_time", "0"), "0");
+    }
+
+    #[test]
+    fn display_kind_roundtrip_desktop_laptop() {
+        assert_eq!(to_display("terminal_kind", "3"), "台式机");
+        assert_eq!(to_display("terminal_kind", "10"), "笔记本");
+        assert_eq!(from_display("terminal_kind", "台式机"), "3");
+        assert_eq!(from_display("terminal_kind", "笔记本"), "10");
+        // 未知代码保留原文本，不误判。
+        assert_eq!(to_display("terminal_kind", "77"), "77");
     }
 
     #[test]

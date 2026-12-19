@@ -3580,22 +3580,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "infodev"
-version = "0.1.1"
-dependencies = [
- "a11-core",
- "a11-plugin",
- "a11-semantic",
- "anyhow",
- "calamine",
- "eframe",
- "rfd",
- "rust_xlsxwriter",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "interpolate_name"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3611,6 +3595,22 @@ name = "ipnet"
 version = "2.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
+
+[[package]]
+name = "it_owner"
+version = "0.1.1"
+dependencies = [
+ "a11-core",
+ "a11-plugin",
+ "a11-semantic",
+ "anyhow",
+ "calamine",
+ "eframe",
+ "rfd",
+ "rust_xlsxwriter",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "itertools"

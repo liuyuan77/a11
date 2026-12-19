@@ -7,7 +7,7 @@ members = [
     "crates/a11-terminal",
     "crates/a11-server",
     "crates/collector",
-    "crates/infodev",
+    "crates/it_owner",
     "crates/pangu",
     "crates/nvwa",
 ]
@@ -51,7 +51,7 @@ const-time = { version = "1.2.2", features = ["win32", "tz-beijing"] }
 a11-core = { path = "crates/a11-core" }
 # 设备采集核心：pangu / nvwa / collector 共用，只此一份
 a11-terminal = { path = "crates/a11-terminal" }
-# 本地语义底座：infodev 使用（大赛成果）
+# 本地语义底座：it_owner 使用（大赛成果）
 a11-semantic = { path = "crates/a11-semantic" }
 # 资源类型插件契约（骨架）：pangu/server/nvwa 共用，按 resource_types.id 装载
 a11-plugin = { path = "crates/a11-plugin" }

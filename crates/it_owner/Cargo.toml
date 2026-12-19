@@ -1,28 +1,28 @@
-# infodev：信息设备台账智能对齐工具（大赛演示子程序）
+# it_owner：信息设备台账智能对齐工具（大赛演示子程序）
 #
 # 两个入口，共用 lib.rs 核心链路：
-#   infodev     — CLI（大赛演示脚本、批处理）
-#   infodev-gui — 独立 GUI 离线版（双击运行，选文件、点按钮）
+#   it_owner     — CLI（大赛演示脚本、批处理）
+#   it_owner-gui — 独立 GUI 离线版（双击运行，选文件、点按钮）
 # 与 collector（原 asset）完全隔离：不依赖 a11-terminal 采集、不上传、不碰 nvwa。collector 本体一行不动。
 #
 # 链路：读 Excel → 字段语义对齐 → 品牌型号归一 → 置信度标记 → 导出标准表 / 报告。
 
 [package]
-name = "infodev"
+name = "it_owner"
 version.workspace = true
 edition.workspace = true
-description = "infodev：信息设备台账智能对齐工具——外部台账 Excel 经语义对齐与品牌归一导出标准表"
+description = "it_owner：信息设备台账智能对齐工具——外部台账 Excel 经语义对齐与品牌归一导出标准表"
 
 [lib]
-name = "infodev"
+name = "it_owner"
 path = "src/lib.rs"
 
 [[bin]]
-name = "infodev"
+name = "it_owner"
 path = "src/main.rs"
 
 [[bin]]
-name = "infodev-gui"
+name = "it_owner-gui"
 path = "src/gui.rs"
 
 [dependencies]

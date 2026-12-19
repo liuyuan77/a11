@@ -50,6 +50,18 @@ pub fn datetime_text(raw: i64) -> String {
     format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
 }
 
+/// 内部 i64 → ISO 8601 `YYYY-MM-DDTHH:MM:SS`（T 分隔）；0 表示未填，显示为空。
+/// 用于 IT 确认界面等需要人可读时间的字段；底层仍存毫秒，展示时格式化。
+pub fn datetime_iso(raw: i64) -> String {
+    if raw == 0 {
+        return String::new();
+    }
+    use const_time::{DefaultDateTime as SystemDateTime, Duration};
+    let dt = SystemDateTime::from_duration(Duration::from_millis(raw));
+    let (y, mo, d, h, mi, s, _) = dt.ymd_hms();
+    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}")
+}
+
 /// 兼容旧 TEXT 时间：既接受 `YYYY-MM-DD HH:MM:SS`，也接受 PowerShell/WMI 的
 /// `YYYYMMDDHHMMSS.mmmmmm+480`；取前 14 位数字就够了。无法解析返回 0。
 pub fn datetime_i64_from_text(text: &str) -> i64 {

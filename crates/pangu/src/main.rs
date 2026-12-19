@@ -238,8 +238,8 @@ fn release_runtime(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
     fs::create_dir_all(it_res_dir)
         .with_context(|| format!("创建 IT 资源目录失败：{}", it_res_dir.display()))?;
     for (name, bytes) in [
-        ("infodev.exe", embedded_runtime::INFODEV_EXE),
-        ("infodev-gui.exe", embedded_runtime::INFODEV_GUI_EXE),
+        ("it_owner.exe", embedded_runtime::IT_OWNER_EXE),
+        ("it_owner-gui.exe", embedded_runtime::IT_OWNER_GUI_EXE),
     ] {
         if bytes.is_empty() {
             notes.push(format!("[安装] {name} 未打包（开发构建），跳过"));

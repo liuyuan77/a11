@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 const PENDING_FILE: &str = "a11_it_flow_pending.json";
-const EDITOR_EXE: &str = "infodev-gui.exe";
+const EDITOR_EXE: &str = "it_owner-gui.exe";
 
 /// nvwa.exe 所在目录（资源目录体系的根，与 exe 同级）。
 pub fn install_dir() -> Result<PathBuf, String> {

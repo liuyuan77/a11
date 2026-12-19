@@ -32,8 +32,8 @@ fn main() {
         ("NVWA_EXE", "nvwa.exe"),
         ("COLLECTOR_EXE", "collector.exe"),
         // IT 编辑插件：开天释放到 IT 资源区（<安装目录名>-resources/it/）。
-        ("INFODEV_EXE", "infodev.exe"),
-        ("INFODEV_GUI_EXE", "infodev-gui.exe"),
+        ("IT_OWNER_EXE", "it_owner.exe"),
+        ("IT_OWNER_GUI_EXE", "it_owner-gui.exe"),
         // 人事 / IT 插件图标：开天释放到对应资源区的统一文件名 icon.svg。
         // 前端按「有就显示、没有就不显示」读取，不内嵌进女娲页面。
         ("HR_ICON_SVG", "plugin-icons/hr/icon.svg"),

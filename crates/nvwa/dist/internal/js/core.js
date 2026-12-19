@@ -200,7 +200,7 @@ async function hrSave() {
 }
 
 /* ---------- IT 终端确认流程：编辑插件 / 上传 Delta（仅内部页面，本地命令） ----------
-   这两个是 nvwa 本地 Tauri 命令（写 IT 资源目录、拉起 infodev-gui、ResolveFlow），
+   这两个是 nvwa 本地 Tauri 命令（写 IT 资源目录、拉起 it_owner-gui、ResolveFlow），
    不是服务端 /api/cmd 命令——必须直连 window.__TAURI__.core.invoke，
    若走通用 invoke() 会被转发到服务端当成未知 cmd 报「协议格式错误」。 */
 async function itFlowEditor(flow) {
@@ -214,7 +214,7 @@ async function itFlowUpload(flowId, owner) {
 }
 
 /* ---------- IT 网页版编辑：草稿载入 / 保存（仅内部页面，本地命令） ----------
-   女娲内已不再拉起独立 infodev-gui；编辑在第三列表单完成，底层复用 a11::it_flow。 */
+   女娲内已不再拉起独立 it_owner-gui；编辑在第三列表单完成，底层复用 a11::it_flow。 */
 async function itDraftLoad(flow) {
   if (!INTERNAL || !window.__TAURI__) throw 'IT 编辑仅在女娲内部页面可用';
   return window.__TAURI__.core.invoke('it_draft_load', { flow });

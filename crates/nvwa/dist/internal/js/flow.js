@@ -120,7 +120,7 @@ async function syncItContent() {
 }
 
 /* ============================================================
-   IT 网页版编辑器（女娲内不再拉独立 infodev-gui）
+   IT 网页版编辑器（女娲内不再拉独立 it_owner-gui）
    第二列：待确认设备列表；第三列：25 列可编辑表单。
    底层命令 itDraftLoad / itDraftSave / itFlowUpload 均为本地 Tauri 命令。
    ============================================================ */
@@ -207,9 +207,22 @@ const ItPanel = {
     const form = $('view-it-form');
     const users = ((typeof S !== 'undefined' && S.users) || [])
       .filter(u => u.id !== '0' && u.id !== '1' && u.id !== '11');
+    // 机器采集的四个身份/指纹字段只看不改；设备类型给台式机/笔记本下拉。
+    const READONLY_KEYS = ['id', 'machine_guid', 'system_uuid', 'cpu'];
+    const KIND_OPTIONS = ['台式机', '笔记本'];
     const fieldHtml = (draft.fields || []).map(f => {
-      const ro = (f.key === 'id' || f.key === 'machine_guid' || f.key === 'system_uuid') ? ' readonly' : '';
-      return `<label class="it-field${ro ? ' ro' : ''}"><span>${esc(f.label || f.key)}</span>
+      const label = esc(f.label || f.key);
+      if (f.key === 'terminal_kind') {
+        const cur = (f.value || '').trim();
+        const opts = KIND_OPTIONS.map(k =>
+          `<option value="${k}"${k === cur ? ' selected' : ''}>${k}</option>`).join('');
+        const extra = cur && !KIND_OPTIONS.includes(cur)
+          ? `<option value="${cur}" selected>${esc(cur)}（原值）</option>` : '';
+        return `<label class="it-field"><span>${label}</span>
+          <select data-key="terminal_kind">${extra}${opts}</select></label>`;
+      }
+      const ro = READONLY_KEYS.includes(f.key) ? ' readonly' : '';
+      return `<label class="it-field${ro ? ' ro' : ''}"><span>${label}</span>
         <input data-key="${esc(f.key)}" value="${esc(f.value || '')}"${ro} spellcheck="false"></label>`;
     }).join('');
     const sender = users.find(u => u.id === flow.sender_id);
@@ -237,10 +250,10 @@ const ItPanel = {
     $('it-upload').onclick = () => this.upload();
   },
 
-  /** 收集表单字段 [{key,value}]。 */
+  /** 收集表单字段 [{key,value}]（input + 设备类型下拉）。 */
   collectFields() {
     const form = $('view-it-form');
-    return [...form.querySelectorAll('input[data-key]')].map(i => ({
+    return [...form.querySelectorAll('input[data-key],select[data-key]')].map(i => ({
       key: i.dataset.key, value: i.value,
     }));
   },

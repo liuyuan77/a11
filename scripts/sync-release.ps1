@@ -21,12 +21,12 @@ Push-Location $project
 try {
     # 两阶段构建：先编运行时三件套（server/collector/nvwa），再填进盘古资源目录，
     # 最后编 pangu——这样开天释放出的 exe 与本次发布同源，安装包自洽。
-    cargo build --release --bin server --bin collector --bin nvwa --bin infodev --bin infodev-gui
+    cargo build --release --bin server --bin collector --bin nvwa --bin it_owner --bin it_owner-gui
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build (runtime) failed with exit code $LASTEXITCODE"
     }
     New-Item -ItemType Directory -Path $assetsSrc -Force | Out-Null
-    foreach ($name in @('server.exe', 'collector.exe', 'nvwa.exe', 'infodev.exe', 'infodev-gui.exe')) {
+    foreach ($name in @('server.exe', 'collector.exe', 'nvwa.exe', 'it_owner.exe', 'it_owner-gui.exe')) {
         Copy-Item -LiteralPath (Join-Path $project "target\release\$name") `
                   -Destination (Join-Path $assetsSrc $name) -Force
     }
@@ -54,7 +54,7 @@ foreach ($name in @('server.exe', 'pangu.exe', 'collector.exe', 'nvwa.exe')) {
 # IT editing plugin lives in the independent IT resource area, not the program root.
 $itDir = Join-Path (Split-Path -Parent $install) ((Split-Path -Leaf $install) + '-resources\it')
 New-Item -ItemType Directory -Path $itDir -Force | Out-Null
-foreach ($name in @('infodev.exe', 'infodev-gui.exe')) {
+foreach ($name in @('it_owner.exe', 'it_owner-gui.exe')) {
     $target = Join-Path $itDir $name
     if (Test-Path -LiteralPath $target) {
         Copy-Item -LiteralPath $target -Destination (Join-Path $itDir "$name.old-$stamp") -Force
