@@ -100,12 +100,10 @@ function startFlowWatcher() {
   }, 4000);
 }
 
-/** IT 插件面板：主动查看待确认设备，无待办时给出明确提示而非空面板。 */
+/** IT 面板：主动查看待确认设备 → 切到 IT 工具并在第二列列出，点某台载入第三列表单。 */
 async function openItFlows() {
-  const flows = await pullItFlows();
-  if (flows === null) { toast('拉取待确认设备失败（请确认已登录）', 'err'); return; }
-  if (!flows.length) { toast('暂无待确认设备', 'ok'); return; }
-  showFlowPanel(flows);
+  if (typeof Workbench !== 'undefined') Workbench.switchTool('it');
+  await ItPanel.refreshList();
 }
 
 /** IT 面板待办数显示（供 ItPanel.onShow 调用）。 */
@@ -121,17 +119,170 @@ async function syncItContent() {
   try { await syncContent(); } catch (e) { toast(String(e), 'err'); }
 }
 
-/** IT 插件视图状态：切到 it 工具时刷新待办数。 */
+/* ============================================================
+   IT 网页版编辑器（女娲内不再拉独立 infodev-gui）
+   第二列：待确认设备列表；第三列：25 列可编辑表单。
+   底层命令 itDraftLoad / itDraftSave / itFlowUpload 均为本地 Tauri 命令。
+   ============================================================ */
 const ItPanel = {
-  async refreshCount() {
-    const el = $('it-pending');
-    if (!el) return;
-    const n = await itPendingCount();
-    el.textContent = n > 0 ? `待确认 ${n} 台` : '无待确认设备';
-    el.className = 'hr-pending' + (n > 0 ? ' has' : '');
-  },
+  current: null,   // 当前载入的 { flow, draft }
+
   onShow() {
-    this.refreshCount();
+    this.refreshList();
+  },
+
+  /** 拉流程 → 渲染第二列列表 + 顶部待办数。 */
+  async refreshList() {
+    const flows = await pullItFlows();
+    const cnt = $('it-pending');
+    if (cnt) {
+      const n = flows ? flows.length : 0;
+      cnt.textContent = flows === null ? '拉取失败' : (n > 0 ? `待确认 ${n} 台` : '无待确认设备');
+      cnt.className = 'hr-pending' + (n > 0 ? ' has' : '');
+    }
+    const box = $('it-flow-list');
+    if (!box) return;
+    if (flows === null) {
+      box.innerHTML = '<div class="it-empty">拉取失败，请确认已登录且服务器可达</div>';
+      return;
+    }
+    if (!flows.length) {
+      box.innerHTML = '<div class="it-empty">暂无待确认设备<br><small>collector 发送终端确认流程后会显示在这里</small></div>';
+      this.showEmpty();
+      return;
+    }
+    const users = ((typeof S !== 'undefined' && S.users) || [])
+      .filter(u => u.id !== '0' && u.id !== '1' && u.id !== '11');
+    box.innerHTML = flows.map(f => {
+      const sender = users.find(u => u.id === f.sender_id);
+      const who = sender ? sender.name : (f.sender_id === '1' ? '匿名采集(1号)' : (f.sender_id || '—'));
+      const active = this.current && this.current.flow.id === f.id ? ' active' : '';
+      return `<div class="it-flow-item${active}" data-fid="${esc(f.id)}">
+        <div class="it-fi-title">${esc(flowSummary(f))}</div>
+        <div class="it-fi-meta">${esc(who)} · ${esc((f.device_id || '').slice(0, 18))}…</div>
+        <button class="btn btn-primary btn-sm" type="button" data-edit="${esc(f.id)}">编辑</button>
+      </div>`;
+    }).join('');
+    box.querySelectorAll('[data-edit]').forEach(btn => {
+      btn.onclick = () => {
+        const f = flows.find(x => x.id === btn.dataset.edit);
+        if (f) this.load(f);
+      };
+    });
+    box.querySelectorAll('.it-flow-item').forEach(item => {
+      item.onclick = () => {
+        const f = flows.find(x => x.id === item.dataset.fid);
+        if (f) this.load(f);
+      };
+    });
+  },
+
+  /** 把某条流程载入第三列表单。 */
+  async load(flow) {
+    const empty = $('view-it-empty');
+    const form = $('view-it-form');
+    if (!form) return;
+    try {
+      const draft = await itDraftLoad(flow);
+      this.current = { flow, draft };
+      if (empty) empty.style.display = 'none';
+      form.style.display = 'flex';
+      this.renderForm(draft, flow);
+      this.refreshList();
+    } catch (e) {
+      toast('载入设备失败：' + (typeof e === 'string' ? e : (e.message || e)), 'err');
+    }
+  },
+
+  showEmpty() {
+    const empty = $('view-it-empty');
+    const form = $('view-it-form');
+    if (empty) empty.style.display = '';
+    if (form) form.style.display = 'none';
+    this.current = null;
+  },
+
+  /** 渲染 25 列表单：顶部设备身份 / 拥有者 / 采集说明，中部字段网格，底部操作。 */
+  renderForm(draft, flow) {
+    const form = $('view-it-form');
+    const users = ((typeof S !== 'undefined' && S.users) || [])
+      .filter(u => u.id !== '0' && u.id !== '1' && u.id !== '11');
+    const fieldHtml = (draft.fields || []).map(f => {
+      const ro = (f.key === 'id' || f.key === 'machine_guid' || f.key === 'system_uuid') ? ' readonly' : '';
+      return `<label class="it-field${ro ? ' ro' : ''}"><span>${esc(f.label || f.key)}</span>
+        <input data-key="${esc(f.key)}" value="${esc(f.value || '')}"${ro} spellcheck="false"></label>`;
+    }).join('');
+    const sender = users.find(u => u.id === flow.sender_id);
+    const defOwner = sender ? sender.id : '';
+    form.innerHTML = `
+      <div class="it-form-head">
+        <div class="it-form-title">设备确认 · 25 列字段</div>
+        <div class="it-form-sub">${esc(flowSummary(flow))}</div>
+        <label class="it-owner">设备拥有者
+          <select id="it-owner">
+            ${defOwner ? '' : '<option value="">请选择拥有者（1 号是占位账号）</option>'}
+            ${users.map(u => `<option value="${esc(u.id)}"${u.id === defOwner ? ' selected' : ''}>${esc(u.name)}（${esc(u.id)}）</option>`).join('')}
+          </select>
+        </label>
+      </div>
+      <div class="it-form-body">${fieldHtml}</div>
+      <div class="it-form-foot">
+        <div class="it-form-msg" id="it-form-msg">机器采集字段自动填；灰底字段只读，其余由你核对确认。</div>
+        <div class="it-form-actions">
+          <button class="btn btn-ghost btn-sm" id="it-save-local" type="button">保存到本机</button>
+          <button class="btn btn-primary btn-sm" id="it-upload" type="button">保存并上传 Delta</button>
+        </div>
+      </div>`;
+    $('it-save-local').onclick = () => this.saveLocal();
+    $('it-upload').onclick = () => this.upload();
+  },
+
+  /** 收集表单字段 [{key,value}]。 */
+  collectFields() {
+    const form = $('view-it-form');
+    return [...form.querySelectorAll('input[data-key]')].map(i => ({
+      key: i.dataset.key, value: i.value,
+    }));
+  },
+
+  msg(text, ok) {
+    const el = $('it-form-msg');
+    if (el) { el.textContent = text; el.className = 'it-form-msg' + (ok ? ' ok' : ' err'); }
+  },
+
+  /** 保存到本机 25 列库 + 暂存 Delta，不上传。 */
+  async saveLocal() {
+    if (!this.current) return;
+    try {
+      const msg = await itDraftSave(this.current.flow, this.collectFields());
+      this.msg(msg, true);
+      toast('已保存到本机并暂存 Delta', 'ok');
+    } catch (e) {
+      this.msg('保存失败：' + (typeof e === 'string' ? e : (e.message || e)), false);
+      toast('保存失败', 'err');
+    }
+  },
+
+  /** 先保存，再把暂存的 Delta 经 ResolveFlow 上传入链、关单。 */
+  async upload() {
+    if (!this.current) return;
+    const owner = $('it-owner') ? $('it-owner').value : '';
+    if (!owner) { toast('请先选择设备拥有者（1 号是占位账号，不能作拥有者）', 'err'); return; }
+    const btn = $('it-upload');
+    if (btn) btn.disabled = true;
+    try {
+      // 先落本机库 + 暂存（含本轮编辑），再上传，确保上传的是最新字段。
+      await itDraftSave(this.current.flow, this.collectFields());
+      await itFlowUpload(this.current.flow.id, owner);
+      toast('Delta 已上传，流程关单：拥有者 ' + ($('it-owner').selectedOptions[0]?.text || owner), 'ok');
+      this.showEmpty();
+      this.refreshList();
+    } catch (e) {
+      this.msg('上传失败：' + (typeof e === 'string' ? e : (e.message || e)), false);
+      toast('上传失败', 'err');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 };
 
@@ -185,42 +336,19 @@ function showFlowPanel(flows) {
     const ops = document.createElement('div');
     ops.style.cssText = 'display:flex;align-items:center;gap:8px;';
 
-    const label = document.createElement('span');
-    label.textContent = '拥有者';
-    label.style.cssText = 'font-size:12px;opacity:.7;';
-
-    const sel = document.createElement('select');
-    sel.style.cssText =
-      'padding:6px 8px;border-radius:8px;border:1px solid var(--line,#ddd);' +
-      'background:transparent;color:inherit;font-size:13px;max-width:220px;';
-    // 默认 = 提交人；其余在职用户都可选（找不到提交人时留一个空选项）
-    users.forEach(u => {
-      const o = document.createElement('option');
-      o.value = u.id;
-      o.textContent = u.name + '（' + u.id + '）';
-      sel.appendChild(o);
-    });
-    if (users.some(u => u.id === flow.sender_id)) {
-      sel.value = flow.sender_id;
-    } else {
-      // 提交人是 1 号（collector 匿名报送）或已离职：不预选，必须显式指定真实拥有者。
-      const ph = document.createElement('option');
-      ph.value = '';
-      ph.textContent = '请选择拥有者（1 号是占位账号）';
-      sel.prepend(ph);
-      sel.value = '';
-    }
-
     const edit = document.createElement('button');
-    edit.textContent = '编辑并保存';
+    edit.textContent = '编辑并确认 →';
     edit.style.cssText =
       'margin-left:auto;padding:6px 12px;border-radius:8px;border:0;' +
       'background:var(--accent,#2563eb);color:#fff;cursor:pointer;font-weight:600;font-size:13px;';
     edit.onclick = async () => {
       edit.disabled = true;
       try {
-        const msg = await itFlowEditor(flow);
-        toast(msg, 'ok');
+        // 网页版编辑：切到 IT 工具，把该流程载入第三列表单；在表单里确认拥有者、
+        // 保存到本机并上传。浮层不再单独上传，避免旧 Delta 误传。
+        closeFlowPanel();
+        if (typeof Workbench !== 'undefined') Workbench.switchTool('it');
+        await ItPanel.load(flow);
       } catch (e) {
         toast(e, 'err');
       } finally {
@@ -228,33 +356,7 @@ function showFlowPanel(flows) {
       }
     };
 
-    const upload = document.createElement('button');
-    upload.textContent = '上传 Delta';
-    upload.style.cssText =
-      'padding:6px 12px;border-radius:8px;border:1px solid var(--accent,#2563eb);' +
-      'background:transparent;color:var(--accent,#2563eb);cursor:pointer;font-weight:600;font-size:13px;';
-    upload.onclick = async () => {
-      if (!sel.value) {
-        toast('请先选择这台设备的拥有者（1 号是占位账号，不能作拥有者）', 'err');
-        return;
-      }
-      upload.disabled = true;
-      try {
-        await itFlowUpload(flow.id, sel.value);
-        row.remove();
-        toast('Delta 已上传，流程关单：拥有者 ' + sel.options[sel.selectedIndex].textContent, 'ok');
-        if (!body.querySelector('div[style*="border"]')) {
-          closeFlowPanel();
-        } else {
-          title.textContent = '待确认设备（' + body.children.length + '）';
-        }
-      } catch (e) {
-        upload.disabled = false;
-        toast(e, 'err');
-      }
-    };
-
-    ops.append(label, sel, edit, upload);
+    ops.append(edit);
     row.append(head, meta, ops);
     body.appendChild(row);
   });

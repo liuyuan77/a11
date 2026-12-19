@@ -53,10 +53,10 @@ const Workbench = {
     if (enrollBtn) enrollBtn.onclick = () => {
       if (typeof showEnrollView === 'function') showEnrollView();
     };
-    // IT 插件面板按钮
-    const itFlows = $('it-open-flows');
-    if (itFlows) itFlows.onclick = () => {
-      if (typeof openItFlows === 'function') openItFlows();
+    // IT 面板：刷新待确认设备列表
+    const itRefresh = $('it-refresh');
+    if (itRefresh) itRefresh.onclick = () => {
+      if (typeof ItPanel !== 'undefined') ItPanel.refreshList();
     };
     const itSync = $('it-sync');
     if (itSync) itSync.onclick = () => {

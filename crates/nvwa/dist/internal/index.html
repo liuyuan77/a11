@@ -357,16 +357,13 @@
 
       <section class="panel-view" id="panel-it" style="display:none">
         <div class="panel-head">
-          <span class="panel-title">IT 资产</span>
+          <span class="panel-title">待确认设备</span>
           <span class="hr-pending" id="it-pending">—</span>
+          <button class="btn-link" id="it-refresh" type="button" title="重新拉取待确认流程">刷新</button>
         </div>
-        <div class="hr-form">
-          <p class="hr-hint" style="margin-top:0">IT 是独立插件：collector 采集的设备建议由 IT 资源拥有人确认入库，修改写入 IT 资源目录的 25 列本机库，点「上传 Delta」才入链。</p>
-          <div class="hr-actions">
-            <button class="btn btn-primary btn-sm" id="it-open-flows" type="button">查看待确认设备</button>
-            <button class="btn btn-ghost btn-sm" id="it-sync" type="button">同步 IT 内容</button>
-          </div>
-          <p class="hr-hint">「查看待确认设备」打开 collector 采集流程；无待办时提示暂无。同步把盘古定向的 IT 内容拉到本机。</p>
+        <div class="list" id="it-flow-list"></div>
+        <div class="it-panel-foot">
+          <button class="btn btn-ghost btn-sm" id="it-sync" type="button">同步 IT 内容</button>
         </div>
       </section>
 
@@ -441,12 +438,14 @@
       </section>
 
       <section class="content-view" id="view-it" style="display:none">
-        <div class="content-empty hr-content">
+        <!-- 未载入草稿时的占位；载入后由 ItPanel 填入 25 列编辑表单 -->
+        <div class="content-empty hr-content" id="view-it-empty">
           <div class="ce-ico"><span class="plugin-ico" data-plugin-icon-id="562949953421316" aria-hidden="true"></span></div>
-          <h2>IT 资产插件</h2>
-          <p>IT 与人事一样是独立插件。collector 采集的设备信息经「待确认设备」流程交给你确认入库；用 IT 编辑插件修改并保存到本机的 25 列 a11_it.db，最后点「上传 Delta」才写入服务器增量链。</p>
-          <div class="ce-tags"><span>独立插件</span><span>collector 采集</span><span>25 列本机库</span><span>点上传才入链</span></div>
+          <h2>IT 资产编辑</h2>
+          <p>collector 采集的设备经「待确认设备」流程交给你确认入库。在流程面板点「编辑并保存」，这台设备的 25 列字段会载入这里；确认后点「保存到本机」写入 25 列 a11_it.db 并暂存 Delta，再回流程面板点「上传 Delta」才入链。</p>
+          <div class="ce-tags"><span>collector 采集</span><span>25 列本机库</span><span>点上传才入链</span></div>
         </div>
+        <div id="view-it-form" class="it-form" style="display:none"></div>
       </section>
 
       <section class="content-view" id="view-doc" style="display:none">

@@ -837,9 +837,23 @@ fn hr_save(app: AppHandle, device_id: Option<String>) -> Result<usize, String> {
 // ---- collector 流程：IT 编辑插件本地保存 → 点上传才发服务器 ----
 
 /// 打开 IT 编辑插件，把 collector 流程单交给它修改/保存到本地 25 列库。
+/// 女娲内已改为网页版编辑（it_draft_load + it_draft_save），此命令保留兼容，
+/// 供仍主动调用独立窗口的场景使用；前端「编辑并保存」不再走这里。
 #[tauri::command]
 fn it_flow_editor(flow: serde_json::Value) -> Result<String, String> {
     it_flow::open_editor(&flow)
+}
+
+/// 网页版编辑：把流程单解析成 25 列字段，交给第三列表单渲染（只读无副作用）。
+#[tauri::command]
+fn it_draft_load(flow: serde_json::Value) -> Result<serde_json::Value, String> {
+    it_flow::load_draft(&flow)
+}
+
+/// 网页版保存：用表单字段覆盖草稿，写本机 25 列库 + 暂存 Delta（不上传）。
+#[tauri::command]
+fn it_draft_save(flow: serde_json::Value, fields: Vec<serde_json::Value>) -> Result<String, String> {
+    it_flow::save_draft(&flow, &fields)
 }
 
 /// 点"上传 Delta"：把插件暂存的增量经 ResolveFlow 发服务器（同一接口负责入链+关单）。
@@ -968,6 +982,8 @@ fn main() {
             hr_pending_count,
             hr_save,
             it_flow_editor,
+            it_draft_load,
+            it_draft_save,
             it_flow_upload,
             open_markdown,
             md_render,

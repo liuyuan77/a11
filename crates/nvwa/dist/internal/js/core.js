@@ -213,6 +213,18 @@ async function itFlowUpload(flowId, owner) {
   return window.__TAURI__.core.invoke('it_flow_upload', { flowId, owner });
 }
 
+/* ---------- IT 网页版编辑：草稿载入 / 保存（仅内部页面，本地命令） ----------
+   女娲内已不再拉起独立 infodev-gui；编辑在第三列表单完成，底层复用 a11::it_flow。 */
+async function itDraftLoad(flow) {
+  if (!INTERNAL || !window.__TAURI__) throw 'IT 编辑仅在女娲内部页面可用';
+  return window.__TAURI__.core.invoke('it_draft_load', { flow });
+}
+
+async function itDraftSave(flow, fields) {
+  if (!INTERNAL || !window.__TAURI__) throw 'IT 保存仅在女娲内部页面可用';
+  return window.__TAURI__.core.invoke('it_draft_save', { flow, fields });
+}
+
 /** 部门树根节点 id：Department kind(0x0004) 高位 + time 0，十进制串。 */
 const DEPT_ROOT_ID = '1125899906842624';
 

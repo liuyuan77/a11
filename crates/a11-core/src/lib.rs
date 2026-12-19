@@ -24,6 +24,8 @@ pub mod area_code;
 pub mod hr_views;
 pub mod hr_import;
 pub mod hr_sync;
+// IT 终端确认流程：FlowDraft 解析 / 25 列字段 / 保存与暂存（女娲网页版与 infodev-gui 共用）
+pub mod it_flow;
 // 花名册 → 人事表导入（依赖 calamine，仅盘古 roster feature）
 #[cfg(feature = "roster")]
 pub mod hr_xlsx;
