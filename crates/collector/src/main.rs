@@ -3,7 +3,7 @@
 //!
 //! 采集核心只此一份，放在 `a11-terminal`：pangu / nvwa / collector 三方共用。
 //! 盘古只在开天时把当前设备补录进身份库并绑 owner=PANGU；设备信息的独立提取、
-//! 采集样本查看、库内设备台账只读查看，已完全从盘古移交到本工具（同为 egui）。
+//! 采集样本查看已完全从盘古移交到本工具（同为 egui）。
 //! 本工具不写身份库——建库补录仍由盘古负责，握手仍由 nvwa 负责。
 //! 资产表沿用原版「设备信息登记表.xlsx」的列结构与颜色标记：
 //! 主机一行，每个外接显示器再占一行；式样与原 `asset.rs` 对齐（列名属业务字段，不随工具更名）。
@@ -27,7 +27,7 @@
 mod upload;
 
 use a11::util::{datetime_i64_from_text, datetime_text};
-use a11_terminal::{LocalTerminal, TerminalBrief};
+use a11_terminal::LocalTerminal;
 use anyhow::{Context, Result};
 use eframe::egui;
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook, Worksheet};
@@ -209,7 +209,7 @@ fn usage() {
     println!(
         "collector —— 终端信息采集（原 asset / pc_ledger），双击打开 egui 窗口查看采集样本并导出\n\
          用法：\n\
-           双击 / collector         打开 egui 窗口（采集样本 / 导出资产表 / 只读台账）\n\
+           双击 / collector         打开 egui 窗口（采集样本 / 导出资产表）\n\
            collector --json         打印本机资产指纹 JSON\n\
            collector --hello        打印 terminal_hello 报文（POST /api/cmd 的请求体）\n\
            collector --out <文件>   把指纹 JSON 写到文件\n\
@@ -265,7 +265,6 @@ enum Action {
     Refresh,
     ExportXlsx,
     ExportJson,
-    ReadLedger,
     Upload,
     /// 发送成功后由人工点"退出"关闭窗口（非自动退出）。
     Quit,
@@ -275,11 +274,6 @@ enum Action {
 struct CollectorApp {
     /// 启动即采集的本机指纹样本（原盘古「本机设备采集」面板已移到这里）。
     local: LocalTerminal,
-    /// 身份库路径（只读查看设备台账用）
-    db_path: String,
-    /// 身份库里的设备台账（只读）
-    devices: Vec<TerminalBrief>,
-    ledger_msg: Option<String>,
     logs: Vec<String>,
     last_xlsx: Option<String>,
     last_json: Option<String>,
@@ -297,7 +291,6 @@ struct CollectorApp {
 impl CollectorApp {
     fn new() -> Self {
         Self {
-            db_path: "a11_center.db".to_string(),
             local: a11_terminal::collect(),
             up_server: a11::DEFAULT_SERVER_URL.to_string(),
             // 1 号 = 资产工具专用匿名用户，GUI 主窗口预填 1/1（用户 2026-12-06 定调）
@@ -384,27 +377,6 @@ impl CollectorApp {
                 // 人工点退出按钮才关闭（发送成功不自动退，符合用户定调）。
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            Action::ReadLedger => {
-                let path = self.db_path.trim().to_string();
-                if !std::path::Path::new(&path).exists() {
-                    self.devices.clear();
-                    self.ledger_msg = Some(format!("身份库不存在：{path}"));
-                    return;
-                }
-                match a11::rusqlite::Connection::open(&path)
-                    .context("打开身份库失败")
-                    .and_then(|conn| a11_terminal::list_terminals(&conn))
-                {
-                    Ok(rows) => {
-                        self.ledger_msg = Some(format!("台账 {} 条（只读）", rows.len()));
-                        self.devices = rows;
-                    }
-                    Err(e) => {
-                        self.devices.clear();
-                        self.ledger_msg = Some(format!("读取台账失败：{e:#}"));
-                    }
-                }
-            }
         }
     }
 }
@@ -413,12 +385,9 @@ impl eframe::App for CollectorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // 先克隆出展示数据，避免与下面各面板闭包里的 &mut self 借用冲突。
         let local = self.local.clone();
-        let devices = self.devices.clone();
         let logs = self.logs.clone();
-        let ledger_msg = self.ledger_msg.clone();
         let last_xlsx = self.last_xlsx.clone();
         let last_json = self.last_json.clone();
-        let mut db_path = self.db_path.clone();
         let mut up_server = self.up_server.clone();
         let mut up_login_id = self.up_login_id.clone();
         let mut up_password = self.up_password.clone();
@@ -431,7 +400,7 @@ impl eframe::App for CollectorApp {
             ui.horizontal(|ui| {
                 ui.heading("collector · 终端信息采集");
                 ui.separator();
-                ui.label("设备信息提取 / 样本查看 / 台账只读（建库补录仍由盘古负责）");
+                ui.label("设备信息提取 / 样本查看（建库补录仍由盘古负责）");
             });
             ui.add_space(6.0);
         });
@@ -532,41 +501,9 @@ impl eframe::App for CollectorApp {
                     }
                 });
 
-                ui.add_space(10.0);
-                ui.group(|ui| {
-                    ui.heading("身份库设备台账（只读）");
-                    ui.horizontal(|ui| {
-                        ui.label("身份库：");
-                        ui.add_sized([ui.available_width() - 90.0, 20.0], egui::TextEdit::singleline(&mut db_path));
-                        if ui.button("读取台账").clicked() {
-                            actions.push(Action::ReadLedger);
-                        }
-                    });
-                    if let Some(msg) = &ledger_msg {
-                        ui.label(msg);
-                    }
-                    if devices.is_empty() {
-                        ui.label(egui::RichText::new("库内暂无设备记录（或尚未读取）").weak());
-                    } else {
-                        egui::Grid::new("devices_grid").striped(true).show(ui, |ui| {
-                            ui.strong("id"); ui.strong("machine_guid"); ui.strong("brand_model");
-                            ui.strong("state"); ui.strong("状态"); ui.strong("建档时间"); ui.end_row();
-                            for t in &devices {
-                                ui.label(t.id.to_string());
-                                ui.label(&t.machine_guid);
-                                ui.label(&t.brand_model);
-                                ui.label(format!("{:#x}", t.state));
-                                ui.label(t.status_text());
-                                ui.label(datetime_text(t.created_at()));
-                                ui.end_row();
-                            }
-                        });
-                    }
-                });
             });
         });
 
-        self.db_path = db_path;
         self.up_server = up_server;
         self.up_login_id = up_login_id;
         self.up_password = up_password;
