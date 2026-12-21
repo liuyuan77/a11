@@ -2,7 +2,7 @@
 //!
 //! 分层：
 //! - `primitives`：自有基元 Rgba8 / SignalStatus / Marked
-//! - `id`       ：IdKind + i64 位编码 Id + TimeId 生成器（带时区泛型）
+//! - `id`       ：IdKind + i64 位编码 Id + TimeId 生成器的重导出层（真源 crates.io `a11-id`）
 //! - 时间类型直接来自 const-time，由 crate 根重导出（`crate::DateTime` 等）
 //! - `principal`：User / Group / Terminal / Relation / RelationSet
 //! - `resource` ：Resource / ResourceKind（资源类型是数据）

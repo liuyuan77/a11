@@ -89,8 +89,9 @@ pub const DEFAULT_TZ_OFFSET_MS: i64 = const_time::DEFAULT_OFFSET_MS;
 pub const DEFAULT_SERVER_URL: &str = "https://10.17.0.55:42024";
 
 /// 默认时区下的时间标识生成器（发号、增量起点、ID 时间解码都用它）。
+/// 真源为 crates.io `a11-id`，`model::id` 只做重导出。
 pub type DefaultTimeId = model::id::TimeId;
-/// 默认时区下的 ID。
+/// 默认时区下的 ID。真源为 crates.io `a11-id`，`model::id` 只做重导出。
 pub type DefaultId = model::id::Id;
 /// 默认时区下的日期时间（显示还原、输入解析）。
 /// 直接重导出 const-time 的 `DefaultDateTime`，随 `tz-*` feature 切换。

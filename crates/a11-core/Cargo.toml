@@ -17,6 +17,8 @@ default = []
 roster = ["dep:calamine"]
 
 [dependencies]
+# ID 类型真源已独立为 crates.io/a11-id；本地 model::id 改为重导出，business 路径不变。
+a11-id.workspace = true
 const-time.workspace = true
 anyhow.workspace = true
 # 资源类型插件契约（ResourceTypeView 等线上清单结构）；plugin 不反依赖 core，单向安全

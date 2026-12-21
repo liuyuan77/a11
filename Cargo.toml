@@ -47,6 +47,9 @@ regex = "1"
 # 1.2.2 起 win32 优化时钟（GetSystemTimePreciseAsFileTime）与 std 可同开且优先，
 # A11 保持 std 开启即可实际生效，无需切 no_std。tz-beijing 需显式开启。
 const-time = { version = "1.2.2", features = ["win32", "tz-beijing"] }
+# ID 类型真源（i64 位编码 / base64 wire / 时间发号器）已独立发布到 crates.io；
+# A11 侧只重导出，业务引用路径 a11::model::Id / a11::DefaultId / a11::system::SystemId 不变。
+a11-id = "0.1.0"
 # 鸿蒙：架构内核（领域模型 / 建库 / 花名册解析），server 与 pangu 共用
 a11-core = { path = "crates/a11-core" }
 # 设备采集核心：pangu / nvwa / collector 共用，只此一份

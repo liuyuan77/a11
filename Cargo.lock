@@ -6,6 +6,7 @@ version = 4
 name = "a11-core"
 version = "0.1.1"
 dependencies = [
+ "a11-id",
  "a11-plugin",
  "ammonia",
  "anyhow",
@@ -18,6 +19,17 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "a11-id"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2cd34991947e7e9fbb639a26a85e82e5acfc6a1dbc832ccb83b8d02f7a29add"
+dependencies = [
+ "base64 0.22.1",
+ "const-time",
+ "serde",
 ]
 
 [[package]]
