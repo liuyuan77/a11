@@ -324,6 +324,12 @@ impl LocalTerminal {
         let payload = serde_json::json!({
             "__rid": terminal_id,
             "terminal_id": terminal_id,
+            // 三个认定锚点：IT 确认流程按 TERMINAL_COLUMNS 逐列取值，缺列会显示为空。
+            // machine_guid/system_uuid 传 36 字符 GUID 文本（db_value 会转 BLOB(16)）；
+            // cpu 传 i64 位模式（hex 串经 cpu_hex_to_i64 编码，与 terminals.cpu 一致）。
+            "machine_guid": self.machine_guid,
+            "system_uuid": self.system_uuid,
+            "cpu": a11::util::cpu_hex_to_i64(&self.cpu),
             "cpu_model": self.cpu_model,
             "brand_model": self.brand_model,
             "terminal_kind": self.terminal_kind,
@@ -758,6 +764,26 @@ mod tests {
     }
 
     #[test]
+    fn asset_block_payload_carries_identity_anchors() {
+        // IT 确认流程按 TERMINAL_COLUMNS 逐列取值：三个锚点缺列会显示为空。
+        // machine_guid/system_uuid 传文本，cpu 传 i64 位模式（与 terminals.cpu 一致）。
+        let d = LocalTerminal {
+            machine_guid: "c12d6597-9e65-4d93-a695-9361a0366044".into(),
+            system_uuid: "904F8C2B-2DA2-EC11-A283-D8BBC1C1BDA2".into(),
+            cpu: "BFEBFBFF000906EA".into(),
+            ..Default::default()
+        };
+        let delta = d.asset_block(11, a11::util::datetime_i64());
+        let changes: Vec<a11::model::RawChange> = delta.into_value().unwrap();
+        let row: serde_json::Value = serde_json::from_slice(&changes[0].payload).unwrap();
+        assert_eq!(row["machine_guid"], "c12d6597-9e65-4d93-a695-9361a0366044");
+        assert_eq!(row["system_uuid"], "904F8C2B-2DA2-EC11-A283-D8BBC1C1BDA2");
+        // cpu 必须是整数 i64 位模式，而非 hex 串（否则 FlowDraft 按 i64 解析得 0）。
+        assert_eq!(row["cpu"], a11::util::cpu_hex_to_i64("BFEBFBFF000906EA"));
+        assert!(row["cpu"].is_i64());
+    }
+
+    #[test]
     fn anchors_normalize_like_server() {
         let d = LocalTerminal {
             machine_guid: "0EA3EA04-1111-2222-3333-444455556666".into(),
@@ -776,7 +802,7 @@ mod tests {
              id INTEGER PRIMARY KEY, machine_guid BLOB, system_uuid BLOB, \
              cpu INTEGER, cpu_model TEXT, brand_model TEXT, terminal_kind INTEGER, \
              memory TEXT, gpu TEXT, os_version TEXT, os_install_time INTEGER, \
-             no INTEGER, asset_no TEXT, department INTEGER, owner INTEGER, owner_suffix TEXT, \
+             no INTEGER, asset_no TEXT, owner INTEGER, owner_suffix TEXT, \
              security_level TEXT, usage TEXT, location TEXT, usage_state TEXT, purchase_date INTEGER, \
              state INTEGER, edit_mask INTEGER, last_hello INTEGER, audit TEXT);\
              CREATE TABLE terminal_macs (\

@@ -159,7 +159,7 @@ const ItPanel = {
       const active = this.current && this.current.flow.id === f.id ? ' active' : '';
       return `<div class="it-flow-item${active}" data-fid="${esc(f.id)}">
         <div class="it-fi-title">${esc(flowSummary(f))}</div>
-        <div class="it-fi-meta">${esc(who)} · ${esc((f.device_id || '').slice(0, 18))}…</div>
+        <div class="it-fi-meta">${esc(who)} · ${esc((f.machine_guid || '').slice(0, 18))}…</div>
         <button class="btn btn-primary btn-sm" type="button" data-edit="${esc(f.id)}">编辑</button>
       </div>`;
     }).join('');
@@ -209,9 +209,99 @@ const ItPanel = {
       .filter(u => u.id !== '0' && u.id !== '1' && u.id !== '11');
     // 机器采集的四个身份/指纹字段只看不改；设备类型给台式机/笔记本下拉。
     const READONLY_KEYS = ['id', 'machine_guid', 'system_uuid', 'cpu'];
+    // 时间列不在前端换算：后端 it_flow.rs::to_display 已在接口处把内部 i64
+    // （const-time 绝对毫秒）转成系统时区可读串，前端直接显示；保存由 from_display 还原。
+    // 遵循约定见《IT资源库与服务器身份设计定稿说明》§19.3/§19.5。
     const KIND_OPTIONS = ['台式机', '笔记本'];
+    const bp = draft.brand_preview || {};
+    const cp = draft.cpu_preview || {};
+    const gp = draft.gpu_preview || {};
+    const op = draft.os_preview || {};
+    // 三档颜色：safe 绿（肯定）、caution 黄（需复核）、danger 红（规则认不出的新写法）。
+    const levelOf = h => (h && ['safe', 'caution', 'danger'].includes(h.level)) ? h.level : 'caution';
+    const badgeOf = h => ({
+      safe: '高置信 · 可确认',
+      caution: '需复核 · 请谨慎',
+      danger: '新写法 · 规则认不出',
+    })[levelOf(h)];
+    const brandHtml = () => {
+      const level = levelOf(bp);
+      const cands = bp.candidates || ['LENOVO', 'Dell', 'HP', 'ASUS', 'HUAWEI', 'Philips', 'AOC', 'Microsoft', 'Lecoo', 'SANC'];
+      const cur = bp.brand || '';
+      // 可输入下拉：既能选 AI 建议/历史品牌，也能敲候选之外的新品牌（IT 确认后自动进候选库）。
+      const dlId = 'it-brand-options';
+      const opts = cands.map(c => `<option value="${esc(c)}"></option>`).join('');
+      const reason = bp.reason ? esc(bp.reason) : '无预判依据';
+      const conf = typeof bp.confidence === 'number' ? Math.round(bp.confidence * 100) : 0;
+      return `<div class="it-brand-ctrl" data-brand-ctrl>
+        <div class="it-brand-head"><span>品牌及型号（AI 预选 · IT 可改/新增）</span>
+          <b class="it-brand-badge ${level}">${badgeOf(bp)}</b></div>
+        <div class="it-brand-row">
+          <label class="it-field"><span>品牌（可输入新品牌）</span>
+            <input data-brand-select list="${dlId}" class="${level}" value="${esc(cur)}" placeholder="选建议或输入新品牌" spellcheck="false">
+            <datalist id="${dlId}">${opts}</datalist></label>
+          <label class="it-field"><span>型号</span>
+            <input data-model-input class="${level}" value="${esc(bp.model || bp.raw || '')}" spellcheck="false"></label>
+        </div>
+        <div class="it-brand-reason">依据：${reason} · 置信度 ${conf}% · 来源 ${esc(bp.source || 'none')}。绿底可确认，黄底请核对，红底是规则认不出的新写法必须人工定；品牌可手动输入，确认后加入候选库。</div>
+        <div class="it-raw-line">采集原文：<code>${esc(bp.raw || '（无）')}</code></div>
+      </div>`;
+    };
+    const cpuHtml = () => {
+      const level = levelOf(cp);
+      const val = cp.short || cp.raw || '';
+      const reason = cp.reason ? esc(cp.reason) : '无简化建议';
+      const conf = typeof cp.confidence === 'number' ? Math.round(cp.confidence * 100) : 0;
+      return `<div class="it-brand-ctrl" data-cpu-ctrl>
+        <div class="it-brand-head"><span>CPU 型号（动态简化 · IT 确认）</span>
+          <b class="it-brand-badge ${level}">${badgeOf(cp)}</b></div>
+        <label class="it-field"><span>简化型号（可改）</span>
+          <input data-cpu-input class="${level}" value="${esc(val)}" spellcheck="false"></label>
+        <div class="it-brand-reason">依据：${reason} · 置信度 ${conf}% · 来源 ${esc(cp.source || 'none')}。红底表示规则认不出的新写法，请手工填写；同款 CPU 确认一次后，下次自动复用你的简化口径。</div>
+        <div class="it-raw-line">采集原文：<code>${esc(cp.raw || '（无）')}</code></div>
+      </div>`;
+    };
+    const gpuHtml = () => {
+      const level = levelOf(gp);
+      const val = gp.short || gp.raw || '';
+      const reason = gp.reason ? esc(gp.reason) : '无简化建议';
+      const conf = typeof gp.confidence === 'number' ? Math.round(gp.confidence * 100) : 0;
+      const srcName = { rule: '老规则', generic: '新写法提取', precedent: '判例' }[gp.source] || '规则';
+      return `<div class="it-brand-ctrl" data-gpu-ctrl>
+        <div class="it-brand-head"><span>显卡（简化建议 · IT 确认）</span>
+          <b class="it-brand-badge ${level}">${badgeOf(gp)}</b></div>
+        <label class="it-field"><span>简化显卡（可改）</span>
+          <input data-gpu-input class="${level}" value="${esc(val)}" spellcheck="false"></label>
+        <div class="it-brand-reason">${srcName}依据：${reason} · 置信度 ${conf}% · 来源 ${esc(gp.source || 'none')}。采集原始串保持不变，这里是给你的简化建议；确认后记入判例，下次同款自动复用。红底为规则认不出的新写法，请手工填写。</div>
+        <div class="it-raw-line">采集原文：<code>${esc(gp.raw || '（无）')}</code></div>
+      </div>`;
+    };
+    const osHtml = () => {
+      const level = levelOf(op);
+      const val = op.value || op.raw || '';
+      const reason = op.reason ? esc(op.reason) : '无预判依据';
+      const conf = typeof op.confidence === 'number' ? Math.round(op.confidence * 100) : 0;
+      const choices = op.choices || ['Win10', 'Win11'];
+      const dlId = 'it-os-options';
+      const opts = choices.map(c => `<option value="${esc(c)}"></option>`).join('');
+      const extra = val && !choices.includes(val)
+        ? `<option value="${esc(val)}"></option>` : '';
+      return `<div class="it-brand-ctrl" data-os-ctrl>
+        <div class="it-brand-head"><span>操作系统（仅 Win10 / Win11 二选一 · 可输入其它）</span>
+          <b class="it-brand-badge ${level}">${badgeOf(op)}</b></div>
+        <label class="it-field"><span>版本（可选可改，如 Win7）</span>
+          <input data-os-input list="${dlId}" class="${level}" value="${esc(val)}" placeholder="Win10 / Win11 或其它版本" spellcheck="false">
+          <datalist id="${dlId}">${opts}${extra}</datalist></label>
+        <div class="it-brand-reason">依据：${reason} · 置信度 ${conf}% · 来源 ${esc(op.source || 'none')}。判定沿用旧台账代码（版本串 + build 号），采集原文保持不变；红底为规则认不出的新版本，请输入实际版本。</div>
+        <div class="it-raw-line">采集原文：<code>${esc(op.raw || '（无）')}</code></div>
+      </div>`;
+    };
     const fieldHtml = (draft.fields || []).map(f => {
       const label = esc(f.label || f.key);
+      if (f.key === 'brand_model') return brandHtml();
+      if (f.key === 'cpu_model') return cpuHtml();
+      if (f.key === 'gpu') return gpuHtml();
+      if (f.key === 'os_version') return osHtml();
       if (f.key === 'terminal_kind') {
         const cur = (f.value || '').trim();
         const opts = KIND_OPTIONS.map(k =>
@@ -222,6 +312,7 @@ const ItPanel = {
           <select data-key="terminal_kind">${extra}${opts}</select></label>`;
       }
       const ro = READONLY_KEYS.includes(f.key) ? ' readonly' : '';
+      // 后端已把时间列换成可读串，前端只显示、不二次换算；脏值在后端已兜底为空。
       return `<label class="it-field${ro ? ' ro' : ''}"><span>${label}</span>
         <input data-key="${esc(f.key)}" value="${esc(f.value || '')}"${ro} spellcheck="false"></label>`;
     }).join('');
@@ -250,12 +341,68 @@ const ItPanel = {
     $('it-upload').onclick = () => this.upload();
   },
 
-  /** 收集表单字段 [{key,value}]（input + 设备类型下拉）。 */
+  /** 收集表单字段 [{key,value}]（input + 设备类型下拉 + 品牌双控件拼回 brand_model）。 */
   collectFields() {
     const form = $('view-it-form');
-    return [...form.querySelectorAll('input[data-key],select[data-key]')].map(i => ({
+    const fields = [...form.querySelectorAll('input[data-key],select[data-key]')].map(i => ({
       key: i.dataset.key, value: i.value,
     }));
+    // 品牌双控件 → 单一 brand_model（逻辑拆列，不动 25 列 schema）。
+    const brandSel = form.querySelector('[data-brand-select]');
+    const modelIn = form.querySelector('[data-model-input]');
+    if (brandSel && modelIn) {
+      const brand = brandSel.value.trim();
+      const model = modelIn.value.trim();
+      const combined = brand ? `${brand} ${model}`.trim() : model;
+      // 去掉原 brand_model，插入拼回值。
+      const rest = fields.filter(f => f.key !== 'brand_model');
+      rest.push({ key: 'brand_model', value: combined });
+      // IT 确认反馈：品牌变化或首次确认都记判例（raw=采集原值，brand=IT 选/输入的标准品牌）。
+      const bpRaw = (this.current && this.current.draft && this.current.draft.brand_preview
+        && this.current.draft.brand_preview.raw) || '';
+      if (brand && bpRaw) rest.push({ key: '__brand_feedback', raw: bpRaw, brand });
+      return rest;
+    }
+    return fields;
+  },
+
+  /** 在已收集字段上叠加 CPU 简化值与反馈（cpu_model 简化框无 data-key，单独处理）。 */
+  withCpuFields(fields) {
+    const form = $('view-it-form');
+    const cpuIn = form.querySelector('[data-cpu-input]');
+    if (!cpuIn) return fields;
+    const short = cpuIn.value.trim();
+    const rest = fields.filter(f => f.key !== 'cpu_model');
+    rest.push({ key: 'cpu_model', value: short });
+    const cpRaw = (this.current && this.current.draft && this.current.draft.cpu_preview
+      && this.current.draft.cpu_preview.raw) || '';
+    if (short && cpRaw) rest.push({ key: '__cpu_feedback', raw: cpRaw, short });
+    return rest;
+  },
+
+  /** 在已收集字段上叠加 GPU 简化值与反馈（gpu 简化框无 data-key，单独处理）。 */
+  withGpuFields(fields) {
+    const form = $('view-it-form');
+    const gpuIn = form.querySelector('[data-gpu-input]');
+    if (!gpuIn) return fields;
+    const short = gpuIn.value.trim();
+    const rest = fields.filter(f => f.key !== 'gpu');
+    rest.push({ key: 'gpu', value: short });
+    const gpRaw = (this.current && this.current.draft && this.current.draft.gpu_preview
+      && this.current.draft.gpu_preview.raw) || '';
+    if (short && gpRaw) rest.push({ key: '__gpu_feedback', raw: gpRaw, short });
+    return rest;
+  },
+
+  /** 操作系统二选一+可输入（无 data-key，单独处理）：IT 的值覆盖 os_version，采集原文不变。 */
+  withOsFields(fields) {
+    const form = $('view-it-form');
+    const osIn = form.querySelector('[data-os-input]');
+    if (!osIn) return fields;
+    const value = osIn.value.trim();
+    const rest = fields.filter(f => f.key !== 'os_version');
+    rest.push({ key: 'os_version', value });
+    return rest;
   },
 
   msg(text, ok) {
@@ -267,7 +414,7 @@ const ItPanel = {
   async saveLocal() {
     if (!this.current) return;
     try {
-      const msg = await itDraftSave(this.current.flow, this.collectFields());
+      const msg = await itDraftSave(this.current.flow, this.withOsFields(this.withGpuFields(this.withCpuFields(this.collectFields()))));
       this.msg(msg, true);
       toast('已保存到本机并暂存 Delta', 'ok');
     } catch (e) {
@@ -285,7 +432,7 @@ const ItPanel = {
     if (btn) btn.disabled = true;
     try {
       // 先落本机库 + 暂存（含本轮编辑），再上传，确保上传的是最新字段。
-      await itDraftSave(this.current.flow, this.collectFields());
+      await itDraftSave(this.current.flow, this.withOsFields(this.withGpuFields(this.withCpuFields(this.collectFields()))));
       await itFlowUpload(this.current.flow.id, owner);
       toast('Delta 已上传，流程关单：拥有者 ' + ($('it-owner').selectedOptions[0]?.text || owner), 'ok');
       this.showEmpty();
@@ -343,7 +490,7 @@ function showFlowPanel(flows) {
     const sender = users.find(u => u.id === flow.sender_id);
     meta.textContent =
       '提交人：' + (sender ? sender.name : flow.sender_id) +
-      '　设备：' + (flow.device_id || '').slice(0, 18) + '…';
+      '　设备：' + (flow.machine_guid || '').slice(0, 18) + '…';
     meta.style.cssText = 'font-size:12px;opacity:.65;margin-bottom:8px;';
 
     const ops = document.createElement('div');

@@ -14,11 +14,11 @@
 //! # 写权
 //!
 //! 定稿口径："拥有者是唯一修改者、权利捆绑其特定设备"，链路
-//! `device_id(machine_guid) → terminals.id → owner`（见知识库《IT资源库与
+//! `machine_guid(machine_guid) → terminals.id → owner`（见知识库《IT资源库与
 //! 服务器身份设计定稿说明》第七章 / 第八章）。
 //!
-//! - 要求已登录且 device_id 非空（空 id 不再兜底放行）；
-//! - device_id 按 machine_guid 反查 `terminals`，要求设备已登记、state bit0
+//! - 要求已登录且 machine_guid 非空（空 id 不再兜底放行）；
+//! - machine_guid 按 machine_guid 反查 `terminals`，要求设备已登记、state bit0
 //!   （核实异常）未置位；
 //! - 0 号（PANGU）是万物起源、移交前的初始拥有人，放行（own=0 阶段）；
 //! - 其余登录者要求 `terminals.owner == 登录 uid`（十进制串比对），即设备
@@ -56,23 +56,23 @@ pub(crate) fn ensure_chain_for(state: &AppState, resource_id: i64) -> Result<()>
     }
 }
 
-/// 设备线核验：`device_id(machine_guid) → terminals(id, owner, state)`。
+/// 设备线核验：`machine_guid(machine_guid) → terminals(id, owner, state)`。
 ///
 /// 登录写权与匿名盘古通道共用的底层核验：
-/// - device_id 非空（不再兜底放行）；
+/// - machine_guid 非空（不再兜底放行）；
 /// - machine_guid 已登记（BLOB(16) 存储）；
 /// - state bit0（核实异常 / 锚点漂移）未置位——异常设备一律不可写。
 pub(crate) fn recognized_device(
     db: &rusqlite::Connection,
-    device_id: &str,
+    machine_guid: &str,
 ) -> Result<(i64, i64, i64)> {
-    if device_id.trim().is_empty() {
-        return Err(anyhow!("设备未认可：缺少 device_id"));
+    if machine_guid.trim().is_empty() {
+        return Err(anyhow!("设备未认可：缺少 machine_guid"));
     }
     let hit: Option<(i64, i64, i64)> = db
         .query_row(
             "SELECT id, owner, state FROM terminals WHERE machine_guid=?1",
-            params![guid_text_to_blob(device_id.trim())],
+            params![guid_text_to_blob(machine_guid.trim())],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
         )
         .ok();
@@ -124,12 +124,12 @@ pub(crate) fn owner_primary_terminal(
 pub(crate) fn check_write_auth(
     state: &AppState,
     session: &Arc<Session>,
-    device_id: &str,
+    machine_guid: &str,
     resource_id: i64,
 ) -> Result<String> {
     let me = session.current_uid()?; // 未登录不可写
-    if device_id.trim().is_empty() {
-        return Err(anyhow!("设备未认可：缺少 device_id"));
+    if machine_guid.trim().is_empty() {
+        return Err(anyhow!("设备未认可：缺少 machine_guid"));
     }
 
     let (res_id, owner, explicit) = crate::api_resource::resource_route(state, resource_id)?;
@@ -162,7 +162,7 @@ pub(crate) fn check_write_auth(
 
     let (tid, dev_owner, _state_bits) = {
         let db = state.db.lock().unwrap();
-        recognized_device(&db, device_id)?
+        recognized_device(&db, machine_guid)?
     };
     if tid != bound {
         return Err(anyhow!(
@@ -186,10 +186,10 @@ pub(crate) fn check_write_auth(
 pub(crate) fn push_hr_block(
     state: &AppState,
     session: &Arc<Session>,
-    device_id: &str,
+    machine_guid: &str,
     block: &Delta,
 ) -> Result<Vec<ServerMsg>> {
-    let uploader = check_write_auth(state, session, device_id, crate::api_resource::RES_HR)?;
+    let uploader = check_write_auth(state, session, machine_guid, crate::api_resource::RES_HR)?;
     ensure_tables(state)?;
 
     let is_full = block.id.time_bits() == 0;
@@ -220,11 +220,20 @@ pub(crate) fn push_hr_block(
             rid_wire,
             block_id_to_wire(block.id.time_bits()),
             block_id_to_wire(block.next_id.time_bits()),
-            payload, device_id, uploader, now
+            payload, machine_guid, uploader, now
         ],
     )?;
     tx.commit()?;
     drop(db);
+
+    // 服务器读者：HR 增量落链后立即从链库重投影中心副本（users/部门），
+    // 并刷新身份快照下发全体——这是「服务器读链库提取到中心库」的关键闭环
+    // （用户 2026-12-20 定调：hr 源库归拥有者本地，服务器拿不到）。事务外执行。
+    {
+        let mut db = state.db.lock().unwrap();
+        a11::db::project_sources(&mut *db)?;
+    }
+    crate::api_resource::emit_identity_snapshot(state)?;
 
     state.audit(
         "hr_block_push",
@@ -233,7 +242,7 @@ pub(crate) fn push_hr_block(
             "start={} next_id={} count={} device={} full={}",
             block_id_to_wire(block.id.time_bits()),
             block_id_to_wire(block.next_id.time_bits()),
-            count, device_id, is_full
+            count, machine_guid, is_full
         ),
     );
 

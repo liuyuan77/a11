@@ -24,8 +24,16 @@ pub mod area_code;
 pub mod hr_views;
 pub mod hr_import;
 pub mod hr_sync;
-// IT 终端确认流程：FlowDraft 解析 / 25 列字段 / 保存与暂存（女娲网页版与 it_owner-gui 共用）
+// IT 终端确认流程：FlowDraft 解析 / 24 列字段 / 保存与暂存（女娲网页版与 it_owner-gui 共用）
 pub mod it_flow;
+// CPU 型号简化判例：动态适配 Intel 各代 / AMD 格式，规则保守兜底 + IT 反馈闭环
+pub mod cpu_hint;
+// 显卡型号简化判例：移植旧 pc_ledger 规则 + 通用型号提取 + IT 反馈闭环（采集层不碰）
+pub mod gpu_hint;
+// 品牌预判（判例反馈闭环）：封闭候选集 + 词典冷启动 + IT 确认判例，纯字符串不依赖模型
+pub mod brand_hint;
+// 操作系统预判：移植旧 pc_ledger 的 Win10/Win11 判定（版本串 + build 号），IT 二选一+可输入
+pub mod os_hint;
 // 花名册 → 人事表导入（依赖 calamine，仅盘古 roster feature）
 #[cfg(feature = "roster")]
 pub mod hr_xlsx;

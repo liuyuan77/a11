@@ -517,18 +517,18 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             guid_cols: &[],
         },
         "terminals" => IdentityTable {
-            label: "终端台账（中心副本：11 列 = 认定锚点 + 归属 + 状态；显示器不收录；资产明细随 0 包进 chain.deltas，不落关系表）",
+            label: "终端台账（中心副本：10 列 = 认定锚点 + 归属 + 状态；部门走 department_members 反查；显示器不收录；资产明细随 0 包进 chain.deltas，不落关系表）",
             headers: &[
-                "id", "machine_guid", "system_uuid", "cpu", "department", "owner",
+                "id", "machine_guid", "system_uuid", "cpu", "owner",
                 "owner_suffix", "state", "edit_mask", "last_hello", "audit",
             ],
-            sql: "SELECT id, machine_guid, system_uuid, cpu, department, owner, \
+            sql: "SELECT id, machine_guid, system_uuid, cpu, owner, \
                   owner_suffix, state, edit_mask, last_hello, audit \
                   FROM terminals ORDER BY id",
             decode_card_col: None,
-            time_cols: &[9],
+            time_cols: &[8],
             id_time_cols: &[],
-            wire_cols: &[0, 4, 5],
+            wire_cols: &[0, 4],
             cpu_cols: &[3],
             mac_cols: &[],
             guid_cols: &[1, 2],
@@ -714,7 +714,7 @@ const EXPECTED_IDENTITY_SCHEMA: &[(&str, &[&str])] = &[
     (
         "terminals",
         &[
-            "id", "machine_guid", "system_uuid", "cpu", "department", "owner",
+            "id", "machine_guid", "system_uuid", "cpu", "owner",
             "owner_suffix", "state", "edit_mask", "last_hello", "audit",
         ],
     ),
@@ -1125,7 +1125,7 @@ mod tests {
 
     /// 守护：可读表的 SQL 必须能在**盘古按现行口径建出的库**上跑通。
     ///
-    /// 2026-12-07 的事故：三库拆分把 `main.terminals` 瘦到 11 列、`monitors` 外迁 res，
+    /// 2026-12-07 的事故：三库拆分把 `main.terminals` 瘦到 10 列、`monitors` 外迁 res，
     /// 阅读页却仍按 25 列拼 SQL，点「终端表」直接报 `no such column`、表头都出不来。
     /// 这条测试把「schema 常量」和「阅读页 SQL」钉在一起，改结构必须同步改阅读页。
     #[test]
@@ -1212,21 +1212,19 @@ mod tests {
         db.execute_batch(
             "CREATE TABLE terminals (\
              id INTEGER PRIMARY KEY, machine_guid BLOB, system_uuid BLOB, \
-             cpu INTEGER, department INTEGER, owner INTEGER, owner_suffix TEXT, \
+             cpu INTEGER, owner INTEGER, owner_suffix TEXT, \
              state INTEGER, edit_mask INTEGER, last_hello INTEGER, audit TEXT)",
         )
         .unwrap();
         let guid = "0ea3ea04-b02a-4155-a749-0e34802eca66";
         let uuid = "abcdef01-2222-3333-4444-555566667777";
-        let dept_id = 0x0004i64 << 48;
         let owner_id = 850123456789i64;
         db.execute(
-            "INSERT INTO terminals (id, machine_guid, system_uuid, department, owner) \
-             VALUES (1, ?1, ?2, ?3, ?4)",
+            "INSERT INTO terminals (id, machine_guid, system_uuid, owner) \
+             VALUES (1, ?1, ?2, ?3)",
             params![
                 a11::util::guid_text_to_blob(guid),
                 a11::util::guid_text_to_blob(uuid),
-                dept_id,
                 owner_id
             ],
         )
@@ -1239,8 +1237,8 @@ mod tests {
         assert_eq!(rows[0][2], json!(uuid));
         // 设备 SN 已取消，不应出现在管理口表头。
         assert!(!spec.headers.iter().any(|h| *h == "terminal_sn"));
-        // 部门/责任人存 i64 领域 id，页面按线上十进制串展示，避免 JS 精度丢失。
-        assert_eq!(rows[0][4], json!(to_wire(dept_id)));
-        assert_eq!(rows[0][5], json!(to_wire(owner_id)));
+        // 责任人存 i64 领域 id，页面按线上十进制串展示，避免 JS 精度丢失；部门已删列。
+        assert_eq!(rows[0][4], json!(to_wire(owner_id)));
+        assert!(!spec.headers.iter().any(|h| *h == "department"));
     }
 }

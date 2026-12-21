@@ -4,8 +4,9 @@
 //! 历史上 full / slim 双版 schema 与重复索引定义并存于 db.rs，是"结构未定稿"的根因；
 //! 本次收敛为单一真源，行为完全不变。
 //!
-//! - full 版（[`IDENTITY_SCHEMA`]）：terminals 25 列，兼容旧建库入口；
-//! - slim 版（[`IDENTITY_SCHEMA_SLIM`]）：terminals 11 列，生产在用；
+//! - full 版（[`IDENTITY_SCHEMA`]）：terminals 24 列，兼容旧建库入口；
+//! - slim 版（[`IDENTITY_SCHEMA_SLIM`]）：terminals 10 列，生产在用；
+//! - 设备部门归属不再冗余存列：责任人 `owner` → `department_members(user_id, dept_id)` 反查（2026-12-20 删除 terminals.department）。
 //! - 定稿结构以 slim 为准（见生产库实测）。显示器 monitors 与 IT 资产副本
 //!   （it_terminals / it_assets）已废除——服务器 IT 资源副本只有增量链 chain.deltas（resource_id=IT 锚点）；
 //!   认定锚点 macs / disks 留 main（见 [`IT_SOURCE_SCHEMA`]）。
@@ -48,8 +49,7 @@ pub const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              os_install_time INTEGER NOT NULL DEFAULT 0, -- 内部 i64 毫秒；主流软件抽、非主流人工（bit4）
              no INTEGER NOT NULL DEFAULT 0,           -- 序号：表格流水号，人工确认（edit_mask bit0）
              asset_no TEXT NOT NULL DEFAULT '',       -- 固定资产编号，字符（edit_mask bit1）
-             department INTEGER NOT NULL DEFAULT 0,   -- 部门 id（领域 Id 原始 i64），实时当前归属
-             owner INTEGER NOT NULL DEFAULT 0,        -- 用户 id（领域 Id 原始 i64），标签印「责任人」
+             owner INTEGER NOT NULL DEFAULT 0,        -- 用户 id（领域 Id 原始 i64），标签印「责任人」；部门归属走 department_members 反查
              owner_suffix TEXT NOT NULL DEFAULT '',   -- 责任人后缀：（公用）/投标专用等
              security_level TEXT NOT NULL DEFAULT '', -- 密级：互联网/内部
              usage TEXT NOT NULL DEFAULT '',          -- 用途：办公等
@@ -378,8 +378,8 @@ pub const RESOURCE_MODEL_SCHEMA: &str = "
 /// 瘦身版身份库主 schema（阶段二，须盘古重建库，不做在线迁移）。
 ///
 /// 相对现行 `IDENTITY_SCHEMA` 的差异：
-/// - `terminals` 25 列 → 11 列：保留 4 认定锚点（id/machine_guid/system_uuid/cpu）
-///   + 归属（department/owner/owner_suffix）+ 状态审计（state/edit_mask/last_hello/audit）；
+/// - `terminals` 24 列 → 10 列：保留 4 认定锚点（id/machine_guid/system_uuid/cpu）
+///   + 归属（owner/owner_suffix；部门走 department_members 反查）+ 状态审计（state/edit_mask/last_hello/audit）；
 /// - 14 个资产参数列外迁到资源库 `res.it_assets`（列集与现行一致，由服务端
 ///   `api_resource` 幂等建表、IT 增量投影写入；见定稿 4.3/7.2）；
 /// - `monitors` 整表外迁到 `res.monitors`（见 [`RESOURCE_SCHEMA_SLIM`]）；
@@ -409,8 +409,7 @@ pub const IDENTITY_SCHEMA_SLIM: &str = "PRAGMA journal_mode=WAL;
              system_uuid BLOB NOT NULL DEFAULT x'',   -- 128 位 UUID 压 BLOB(16)
              cpu INTEGER NOT NULL DEFAULT 0,          -- cpu_id = ProcessorId 的 i64 位模式
              -- 归属（不随资产外迁：owner 决定设备写权与权限归属，2026-12-05 定调）
-             department INTEGER NOT NULL DEFAULT 0,   -- 部门 id（领域 Id 原始 i64），实时当前归属
-             owner INTEGER NOT NULL DEFAULT 0,        -- 用户 id（领域 Id 原始 i64），标签印「责任人」
+             owner INTEGER NOT NULL DEFAULT 0,        -- 用户 id（领域 Id 原始 i64），标签印「责任人」；部门走 department_members 反查
              owner_suffix TEXT NOT NULL DEFAULT '',   -- 责任人后缀：（公用）/投标专用等
              -- 状态与审计
              state INTEGER NOT NULL DEFAULT 0,        -- 状态位（bit0 核实异常/bit1 软件ID变化/bit2 无终端ID拦截）
@@ -483,7 +482,7 @@ pub fn identity_schema() -> String {
     IDENTITY_SCHEMA.replace("__DEPT_ROOT__", &DEPARTMENT_ROOT_ID.to_string())
 }
 
-/// 现行建库 SQL：瘦身身份副本（terminals 11 列、无 monitors、无 hr_*）。
+/// 现行建库 SQL：瘦身身份副本（terminals 10 列、无 monitors、无 hr_*）。
 pub fn identity_schema_slim() -> String {
     IDENTITY_SCHEMA_SLIM.replace("__DEPT_ROOT__", &DEPARTMENT_ROOT_ID.to_string())
 }
@@ -520,9 +519,9 @@ pub fn hr_schema() -> String {
 ///
 /// `a11_it.db` 是**盘古本地 IT 源库**：开天抓本机设备写这里的完整 terminals；
 /// 它不移交给服务器（服务器侧 IT 资源只有 chain 增量链，故 `open_db_at` 不挂 res）。
-/// 结构 = 完整 25 列 terminals + 认定锚点 macs/disks，必须用 full 版——
+/// 结构 = 完整 24 列 terminals + 认定锚点 macs/disks，必须用 full 版——
 /// `a11_terminal::seed_local_terminal` 写的是 cpu_model/brand_model/memory 等全部资产列，
-/// slim 11 列副本装不下（slim 版只用于中心库，不影响本源库）。
+/// slim 10 列副本装不下（slim 版只用于中心库，不影响本源库）。
 pub fn it_source_schema() -> String {
     // 复用 full 版身份结构（压缩前），把建表/索引全部限定到 res schema。
     qualify_create(&identity_schema(), "res")

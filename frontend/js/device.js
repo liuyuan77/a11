@@ -85,7 +85,7 @@ async function openDevicePanel() {
   info.style.cssText =
     'font-size:13px;line-height:1.8;padding:10px 12px;border-radius:10px;' +
     'background:rgba(127,127,127,.08);';
-  const devShort = (d.device_id || '').slice(0, 18) + (d.device_id ? '…' : '');
+  const devShort = (d.machine_guid || '').slice(0, 18) + (d.machine_guid ? '…' : '');
   info.innerHTML =
     '设备：<b>' + devShort + '</b>（terminal ' + (d.terminal_id || '—') + '）<br>' +
     '拥有人：<b>' + ownerName + '</b><br>' +
@@ -228,8 +228,8 @@ const MIGRATION_STAGE_TEXT = {
 };
 
 function myDeviceId() {
-  if (typeof S !== 'undefined' && S.device && S.device.device_id) return S.device.device_id;
-  return (typeof window !== 'undefined' && window.__A11_DEVICE_ID__) || '';
+  if (typeof S !== 'undefined' && S.device && S.device.machine_guid) return S.device.machine_guid;
+  return (typeof window !== 'undefined' && window.__A11_MACHINE_GUID__) || '';
 }
 
 async function renderMigrationSection(body) {
@@ -285,7 +285,7 @@ async function renderMigrationSection(body) {
           try {
             await invoke('accept_migration', {
               migrationId: it.migration_id,
-              deviceId: myDeviceId()
+              machineGuid: myDeviceId()
             });
             toast('已确认接收：资源开始冻结并搬迁', 'ok');
             openDevicePanel();

@@ -174,10 +174,10 @@ fn raw_id(wire: &str, what: &str) -> Result<i64> {
 }
 
 /// 解析设备并要求它等于期望终端（各步「谁有权做这一步」的唯一依据）。
-fn require_device(state: &AppState, device_id: &str, want: i64) -> Result<i64> {
+fn require_device(state: &AppState, machine_guid: &str, want: i64) -> Result<i64> {
     let (tid, _owner, _bits) = {
         let db = state.db.lock().unwrap();
-        crate::api_sync::recognized_device(&db, device_id)?
+        crate::api_sync::recognized_device(&db, machine_guid)?
     };
     if want != 0 && tid != want {
         return Err(anyhow!(
@@ -533,7 +533,7 @@ pub(crate) fn propose_migration(
     resource_id: &str,
     to_owner: &str,
     to_terminal: &str,
-    device_id: &str,
+    machine_guid: &str,
     note: &str,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
@@ -578,10 +578,10 @@ pub(crate) fn propose_migration(
         Err(e) => return Err(e),
     };
     if !pangu {
-        if device_id.trim().is_empty() {
+        if machine_guid.trim().is_empty() {
             return Err(anyhow!("请先完成资源绑定，在修改终端上发起移交"));
         }
-        require_device(state, device_id, from_term)?;
+        require_device(state, machine_guid, from_term)?;
     }
 
     require_receiver(state, target, want_term)?;
@@ -677,7 +677,7 @@ pub(crate) fn accept_migration(
     state: &AppState,
     session: &Arc<Session>,
     migration_id: &str,
-    device_id: &str,
+    machine_guid: &str,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
     let me_raw = to_raw(&me)?;
@@ -698,7 +698,7 @@ pub(crate) fn accept_migration(
     // 受理必须发生在其**已确认**的终端上：这台机器从此就是资源的修改终端。
     let (tid, dev_owner, _bits) = {
         let db = state.db.lock().unwrap();
-        crate::api_sync::recognized_device(&db, device_id)?
+        crate::api_sync::recognized_device(&db, machine_guid)?
     };
     if dev_owner != mig.to_owner {
         return Err(anyhow!(
@@ -707,7 +707,7 @@ pub(crate) fn accept_migration(
         ));
     }
     if mig.to_terminal != 0 {
-        require_device(state, device_id, mig.to_terminal)?;
+        require_device(state, machine_guid, mig.to_terminal)?;
     }
     let to_term = if mig.to_terminal == 0 { tid } else { mig.to_terminal };
 
@@ -802,7 +802,7 @@ pub(crate) fn seal_migration(
     state: &AppState,
     session: &Arc<Session>,
     migration_id: &str,
-    device_id: &str,
+    machine_guid: &str,
     block: &Delta,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
@@ -826,7 +826,7 @@ pub(crate) fn seal_migration(
             "该移交单未记录老终端，只能由盘古通道封存；请让老拥有者在其修改终端上封存"
         ));
     } else {
-        require_device(state, device_id, mig.from_terminal)?;
+        require_device(state, machine_guid, mig.from_terminal)?;
     }
 
     // 第 2 步 排空：该资源不得再有流转中的流程（本移交单自身不算）
@@ -897,7 +897,7 @@ pub(crate) fn confirm_migration(
     state: &AppState,
     session: &Arc<Session>,
     migration_id: &str,
-    device_id: &str,
+    machine_guid: &str,
     cursor: &str,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
@@ -909,7 +909,7 @@ pub(crate) fn confirm_migration(
             stage_text(mig.stage)
         ));
     }
-    require_device(state, device_id, mig.to_terminal)?;
+    require_device(state, machine_guid, mig.to_terminal)?;
 
     let got: i64 = cursor.trim().parse().unwrap_or(0);
     if got == 0 {
@@ -967,7 +967,7 @@ pub(crate) fn commit_migration(
     state: &AppState,
     session: &Arc<Session>,
     migration_id: &str,
-    device_id: &str,
+    machine_guid: &str,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
     let mig_id = raw_id(migration_id, "移交单 id")?;
@@ -978,7 +978,7 @@ pub(crate) fn commit_migration(
             stage_text(mig.stage)
         ));
     }
-    require_device(state, device_id, mig.to_terminal)?;
+    require_device(state, machine_guid, mig.to_terminal)?;
 
     let anchor = anchor_of_resource(state, mig.resource_id)
         .ok_or_else(|| anyhow!("资源未登记类型，无法同步读者名单"))?;

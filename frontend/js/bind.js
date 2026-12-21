@@ -3,13 +3,13 @@
    ------------------------------------------------------------
    设备经 IT 确认入库后，由本人决定哪些资源用这台机器改：
    没绑定就没有写权（服务端不再偷偷取「名下第一台设备」）。
-   浏览器直连拿不到设备身份（window.__A11_DEVICE_ID__ 为空），
+   浏览器直连拿不到设备身份（window.__A11_MACHINE_GUID__ 为空），
    只提示去女娲客户端绑定；女娲注入后弹勾选面板。
    ============================================================ */
 
 /** 当前设备 id（女娲壳注入；浏览器直连为空） */
 function currentDeviceId() {
-  return (typeof window !== 'undefined' && window.__A11_DEVICE_ID__) || '';
+  return (typeof window !== 'undefined' && window.__A11_MACHINE_GUID__) || '';
 }
 
 /** 登录后调用：有未绑定资源就提示（女娲里弹面板，浏览器里只提示）。 */
@@ -103,7 +103,7 @@ function showBindPanel(list, dev) {
     let done = 0, fail = 0;
     for (const id of ids) {
       try {
-        await invoke('bind_resource', { resourceId: id, deviceId: dev });
+        await invoke('bind_resource', { resourceId: id, machineGuid: dev });
         done++;
       } catch (e) {
         fail++;

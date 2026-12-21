@@ -29,11 +29,13 @@
 
 # ---- 工具下载产物（启动页 dl/ 下的 pangu/nvwa/asset exe，由 sync-release.ps1 从构建产物复制，不入库）----
 /frontend/dl/*.exe
+/frontend/dl/*.exe.bak.*
 
 # ---- 注意：crates/pangu/assets/*.exe 是编进盘古的安装包运行时资源，必须入库 ----
 # （开天时释放到安装目录，随 pangu.exe 分发；不要加到上面的忽略规则里）
-# 但改名/发版时的 .old-<时间戳> 备份不入库
+# 但改名/发版时的 .old-<时间戳> 与 .bak.<epoch> 备份不入库
 crates/pangu/assets/*.exe.old-*
+crates/pangu/assets/*.exe.bak.*
 
 # ---- 含真实姓名/工号的导出数据（敏感，不入库）----
 *.csv
@@ -57,3 +59,6 @@ desktop.ini
 
 # WorkBuddy 会话内部数据
 .workbuddy/
+
+# 建库/删列前的库备份（含真实人员数据，绝不入 git）
+_db_backup_*/

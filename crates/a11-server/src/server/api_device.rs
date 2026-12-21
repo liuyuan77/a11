@@ -2,7 +2,7 @@
 //!
 //! # 规则
 //!
-//! 1. **设备身份是登录的必要条件**：`Login.device_id` 携带机器 MachineGuid，
+//! 1. **设备身份是登录的必要条件**：`Login.machine_guid` 携带机器 MachineGuid，
 //!    浏览器直连拿不到设备指纹 → 拒绝登录，必须在女娲内。
 //! 2. **写权唯一属设备拥有人**（`terminals.owner`）。非拥有人要在这台机器上登录，
 //!    必须由拥有人授权；授权只给「读」，写权不随授权转移（与人的读范围无关）。
@@ -35,9 +35,9 @@ use crate::state::{AppState, DeviceCtx, DeviceRole, Session};
 pub(crate) fn resolve_device(
     state: &AppState,
     me: i64,
-    device_id: &str,
+    machine_guid: &str,
 ) -> Result<Option<DeviceCtx>> {
-    let guid = device_id.trim();
+    let guid = machine_guid.trim();
     if guid.is_empty() {
         if me == ASSET_ANON_ID {
             return Ok(None); // collector 资产报送的匿名通道
@@ -132,7 +132,7 @@ pub(crate) fn device_info(state: &AppState, ctx: &DeviceCtx) -> DeviceInfo {
         String::new()
     };
     DeviceInfo {
-        device_id: ctx.guid.clone(),
+        machine_guid: ctx.guid.clone(),
         terminal_id: to_wire(ctx.terminal_id),
         owner_id: if unknown_owner {
             String::new()
@@ -212,7 +212,7 @@ pub(crate) fn list_device_users(state: &AppState, session: &Session) -> Result<V
         .ok_or_else(|| anyhow!("当前会话未绑定设备（1 号匿名通道），无法查询设备名单"))?;
     let info = device_info(state, &ctx);
     Ok(vec![ServerMsg::DeviceUsers {
-        device_id: ctx.guid.clone(),
+        machine_guid: ctx.guid.clone(),
         terminal_id: to_wire(ctx.terminal_id),
         owner_id: info.owner_id.clone(),
         owner_name: info.owner_name.clone(),
@@ -387,8 +387,8 @@ mod tests {
         let db = state.db.lock().unwrap();
         db.execute(
             "INSERT INTO main.terminals \
-             (id,machine_guid,system_uuid,cpu,department,owner,owner_suffix,state,edit_mask,last_hello,audit) \
-             VALUES (?1,?2,x'',0,0,?3,'',0,0,0,'[]')",
+             (id,machine_guid,system_uuid,cpu,owner,owner_suffix,state,edit_mask,last_hello,audit) \
+             VALUES (?1,?2,x'',0,?3,'',0,0,0,'[]')",
             params![id, guid_text_to_blob(guid), owner],
         )
         .unwrap();

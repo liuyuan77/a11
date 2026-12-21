@@ -1,12 +1,12 @@
-//! IT 终端确认流程：流程草稿解析 → 25 列字段 → 保存本机 IT 库 → 暂存上传 Delta。
+//! IT 终端确认流程：流程草稿解析 → 24 列字段 → 保存本机 IT 库 → 暂存上传 Delta。
 //! 从 it_owner 下沉到 a11-core，女娲(网页版编辑)与 it_owner-gui(独立版)共用同一份实现。
 //!
-//! IT 编辑插件：处理 collector 流程单 → 修改并保存到本地 25 列 IT 源库 → 生成待上传 Delta。
+//! IT 编辑插件：处理 collector 流程单 → 修改并保存到本地 24 列 IT 源库 → 生成待上传 Delta。
 //!
 //! 定位（2026-12-19 用户定调）：
 //! - collector 只采集并把流程发给 **IT 资源拥有人**；开天期 owner = PANGU(11)。
 //! - 女娲在该 owner 下把流程交给 IT 编辑插件（it_owner-gui）；插件是"修改并保存"的执行者。
-//! - 保存落在 IT 资源目录 `a11_it.db`（完整 25 列 terminals），**不立即联网**。
+//! - 保存落在 IT 资源目录 `a11_it.db`（完整 24 列 terminals），**不立即联网**。
 //! - Delta 先暂存为 `a11_it_flow_pending.json`，女娲点"上传"时才发给服务器。
 
 use anyhow::{anyhow, Context, Result};
@@ -16,7 +16,7 @@ use crate::util::guid_text_to_blob;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// 完整 25 列 `terminals` 列序（与 `a11-core/schema.rs::IDENTITY_SCHEMA` 一致）。
+/// 完整 24 列 `terminals` 列序（与 `a11-core/schema.rs::IDENTITY_SCHEMA` 一致）。
 pub const TERMINAL_COLUMNS: &[&str] = &[
     "id",
     "machine_guid",
@@ -31,7 +31,6 @@ pub const TERMINAL_COLUMNS: &[&str] = &[
     "os_install_time",
     "no",
     "asset_no",
-    "department",
     "owner",
     "owner_suffix",
     "security_level",
@@ -51,7 +50,6 @@ const NUMERIC_COLUMNS: &[&str] = &[
     "terminal_kind",
     "os_install_time",
     "no",
-    "department",
     "owner",
     "purchase_date",
     "state",
@@ -62,7 +60,7 @@ const NUMERIC_COLUMNS: &[&str] = &[
 const DB_FILE: &str = "a11_it.db";
 const PENDING_FILE: &str = "a11_it_flow_pending.json";
 
-/// 给界面展示的字段（key 与 25 列同名，label 是中文说明）。
+/// 给界面展示的字段（key 与 24 列同名，label 是中文说明）。
 pub fn field_labels() -> &'static [(&'static str, &'static str)] {
     &[
         ("id", "终端 ID"),
@@ -78,7 +76,6 @@ pub fn field_labels() -> &'static [(&'static str, &'static str)] {
         ("os_install_time", "安装时间"),
         ("no", "序号"),
         ("asset_no", "资产编号"),
-        ("department", "部门 ID"),
         ("owner", "责任人 ID"),
         ("owner_suffix", "责任人后缀"),
         ("security_level", "密级"),
@@ -104,7 +101,12 @@ fn to_display(key: &str, text: &str) -> String {
             return String::new();
         }
         return match text.trim().parse::<i64>() {
-            Ok(ms) if ms > 0 => crate::util::datetime_iso(ms),
+            // 接口处换算：内部 i64（const-time 绝对毫秒）→ 系统时区可读串再下发；
+            // 前端只做显示，不再二次换算（约定见《IT资源库与服务器身份设计定稿说明》§19.3/§19.5）。
+            Ok(ms) if ms > 0 => crate::util::datetime_text(ms),
+            // 0=未填、负毫秒=历史脏值（seed 期写入），一律显示为空，绝不把原始数字暴露给 IT。
+            Ok(ms) if ms <= 0 => String::new(),
+            // 非纯数字（历史 ISO / WMI / 人工文本）原样下发，由 from_display 解析回 i64。
             _ => text.to_string(),
         };
     }
@@ -144,10 +146,10 @@ fn from_display(key: &str, text: &str) -> String {
 #[derive(Debug, Clone)]
 pub struct FlowDraft {
     pub flow_id: String,
-    pub device_id: String,
+    pub machine_guid: String,
     pub base: String,
     pub delta: Delta,
-    /// 25 列字段的当前文本值（与 `TERMINAL_COLUMNS` 同序）。
+    /// 24 列字段的当前文本值（与 `TERMINAL_COLUMNS` 同序）。
     pub values: Vec<String>,
 }
 
@@ -159,8 +161,8 @@ impl FlowDraft {
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("流程缺 id"))?
             .to_string();
-        let device_id = v
-            .get("device_id")
+        let machine_guid = v
+            .get("machine_guid")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
@@ -177,7 +179,7 @@ impl FlowDraft {
         let first = changes.first().ok_or_else(|| anyhow!("流程负载为空"))?;
         let row: Map<String, Value> =
             serde_json::from_slice(&first.payload).context("采集行不是 JSON 对象")?;
-        // collector 采集行用 __rid / terminal_id 携带终端 id，没有 25 列里的 "id"。
+        // collector 采集行用 __rid / terminal_id 携带终端 id，没有 24 列里的 "id"。
         // 不回填的话编辑保存时 row_json() 取 id=0 → 报「终端 ID 必须为正」。
         let rid = row
             .get("id")
@@ -195,7 +197,7 @@ impl FlowDraft {
                 to_display(k, &raw)
             })
             .collect();
-        Ok(Self { flow_id, device_id, base, delta, values })
+        Ok(Self { flow_id, machine_guid, base, delta, values })
     }
 
     /// 用界面当前文本重建整行 JSON（含 `__rid` / `terminal_id`）。
@@ -258,7 +260,7 @@ fn db_value(key: &str, text: &str) -> crate::rusqlite::types::Value {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingItFlow {
     pub flow_id: String,
-    pub device_id: String,
+    pub machine_guid: String,
     pub delta: Delta,
     pub saved_at: i64,
 }
@@ -267,7 +269,7 @@ pub fn pending_path(dir: &std::path::Path) -> std::path::PathBuf {
     dir.join(PENDING_FILE)
 }
 
-/// 插件保存：整行写入本地 25 列 `a11_it.db`，并把修改后的 Delta 暂存待上传。
+/// 插件保存：整行写入本地 24 列 `a11_it.db`，并把修改后的 Delta 暂存待上传。
 pub fn save(draft: &FlowDraft, dir: &std::path::Path) -> Result<String> {
     let row = draft.row_json()?;
     let db_path = dir.join(DB_FILE);
@@ -297,7 +299,7 @@ pub fn save(draft: &FlowDraft, dir: &std::path::Path) -> Result<String> {
         .map(|k| db_value(k, &value_to_text(row.get(*k))))
         .collect();
     conn.execute(&sql, crate::rusqlite::params_from_iter(values.iter()))
-        .context("写入本地 25 列 IT 源库失败")?;
+        .context("写入本地 24 列 IT 源库失败")?;
 
     // 用修改后的整行替换采集增量的首条 payload，其余字段与区间坐标保持不变。
     let mut changes: Vec<RawChange> = draft
@@ -315,7 +317,7 @@ pub fn save(draft: &FlowDraft, dir: &std::path::Path) -> Result<String> {
 
     let pending = PendingItFlow {
         flow_id: draft.flow_id.clone(),
-        device_id: draft.device_id.clone(),
+        machine_guid: draft.machine_guid.clone(),
         delta,
         saved_at: crate::util::datetime_i64(),
     };
@@ -323,7 +325,7 @@ pub fn save(draft: &FlowDraft, dir: &std::path::Path) -> Result<String> {
     std::fs::write(&path, serde_json::to_string_pretty(&pending)?)
         .with_context(|| format!("写待上传 Delta 失败：{}", path.display()))?;
     Ok(format!(
-        "已保存到本地 IT 源库（id={rid}，25 列），Delta 暂存于 {}，等待女娲点上传",
+        "已保存到本地 IT 源库（id={rid}，24 列），Delta 暂存于 {}，等待女娲点上传",
         path.display()
     ))
 }
@@ -367,7 +369,7 @@ mod tests {
         .unwrap();
         let flow = serde_json::json!({
             "id": "flow-1",
-            "device_id": "11111111-2222-3333-4444-555555555555",
+            "machine_guid": "11111111-2222-3333-4444-555555555555",
             "base": "100",
             "delta": delta,
         });
@@ -376,7 +378,7 @@ mod tests {
 
     #[test]
     fn draft_from_collector_row_backfills_id() {
-        // 采集行只有 __rid / terminal_id，没有 25 列的 id —— from_json 必须回填。
+        // 采集行只有 __rid / terminal_id，没有 24 列的 id —— from_json 必须回填。
         let mut row = Map::new();
         row.insert("__rid".into(), Value::from(282320820929156i64));
         row.insert("terminal_id".into(), Value::from(282320820929156i64));
@@ -390,7 +392,7 @@ mod tests {
         .unwrap();
         let flow = serde_json::json!({
             "id": "4785920448299737",
-            "device_id": "c12d6597-9e65-4d93-a695-9361a0366044",
+            "machine_guid": "c12d6597-9e65-4d93-a695-9361a0366044",
             "base": "100",
             "delta": delta,
         });
@@ -402,18 +404,23 @@ mod tests {
     }
 
     #[test]
-    fn display_time_iso_roundtrip_keeps_millis() {
-        // 三个时间列：底层毫秒 ↔ 界面 ISO(2026-12-20T05:08:47) 往返不丢精度。
+    fn display_time_text_roundtrip_keeps_millis() {
+        // 三个时间列：接口处把内部 i64（const-time 绝对毫秒）换成系统时区可读串再下发；
+        // 前端只显示、不二次换算；保存时 from_display 把可读串解析回毫秒，往返不丢到秒。
         let ms = crate::util::datetime_i64_from_text("2026-12-20 05:08:47");
-        let iso = to_display("os_install_time", &ms.to_string());
-        assert_eq!(iso, "2026-12-20T05:08:47");
+        let text = to_display("os_install_time", &ms.to_string());
+        assert_eq!(text, "2026-12-20 05:08:47");
+        assert_eq!(from_display("os_install_time", &text), ms.to_string());
+        // 历史 ISO 串也能被 from_display 解析回同一时刻（兼容老数据）。
+        let iso = crate::util::datetime_iso(ms);
         assert_eq!(from_display("os_install_time", &iso), ms.to_string());
         // 数字直传（未编辑保存）也保持原样。
         assert_eq!(from_display("purchase_date", &ms.to_string()), ms.to_string());
         assert_eq!(from_display("last_hello", &ms.to_string()), ms.to_string());
-        // 空值 → 0，不产生脏数据。
+        // 空值 → 0，不产生脏数据；0 与负毫秒（历史脏值）显示为空，不暴露原始数字。
         assert_eq!(from_display("os_install_time", ""), "0");
-        assert_eq!(to_display("os_install_time", "0"), "0");
+        assert_eq!(to_display("os_install_time", "0"), "");
+        assert_eq!(to_display("os_install_time", "-27502277397000"), "");
     }
 
     #[test]
@@ -435,7 +442,7 @@ mod tests {
         draft.values[idx] = "ZC-001".into();
 
         let msg = save(&draft, &dir).unwrap();
-        assert!(msg.contains("25 列"));
+        assert!(msg.contains("24 列"));
         let conn = Connection::open(dir.join(DB_FILE)).unwrap();
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM main.terminals WHERE id=12345", [], |r| r.get(0))

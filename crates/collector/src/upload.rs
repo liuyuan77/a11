@@ -111,7 +111,7 @@ pub fn push_local_assets(p: &UploadParams) -> Result<String> {
     let v: serde_json::Value = client
         .post(&url)
         .json(&serde_json::json!({
-            "cmd": "submit_flow", "device_id": d.machine_guid, "delta": block
+            "cmd": "submit_flow", "machine_guid": d.machine_guid, "delta": block
         }))
         .send()?
         .error_for_status()?

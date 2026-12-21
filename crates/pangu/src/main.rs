@@ -75,7 +75,7 @@ fn install_dir_of(db_path: &str) -> std::path::PathBuf {
 /// 服务端 `terminal_hello` 靠 `main.terminals` 的 MachineGuid 认定设备是否已入库，
 /// 而 `project_sources` 只投影人/部门、不投影终端——所以中心库必须在这里直接补录，
 /// 否则服务端终端表为空、设备登录被拦为「尚未登记」（Terminal:0 只是协议哨兵、不落库）。
-/// `center` 为 Some 写中心库（full 25 列）；slim 中心库仅 11 列装不下补录字段，传 None。
+/// `center` 为 Some 写中心库（full 24 列）；slim 中心库仅 10 列装不下补录字段，传 None。
 fn seed_local_terminals(
     db_path: &str,
     center: Option<&a11::rusqlite::Connection>,
@@ -370,8 +370,8 @@ fn upload_full_and_launch_nvwa(
     if !wait_for_server_ready(log) {
         return Ok(()); // 库已建好、服务可能由计划任务稍后拉起；不阻断装机
     }
-    let device_id = a11_terminal::collect().machine_guid.trim().to_string();
-    if device_id.is_empty() {
+    let machine_guid = a11_terminal::collect().machine_guid.trim().to_string();
+    if machine_guid.is_empty() {
         log("[全量包] 未取到本机 MachineGuid，跳过首次全量包上传".to_string());
     } else {
         let now = a11::util::datetime_i64();
@@ -380,7 +380,7 @@ fn upload_full_and_launch_nvwa(
         let hr_block = dispatch::build_hr_full(&hr_db, now)?;
         let it_block = dispatch::build_it_full(&it_db, now)?;
         dispatch::upload_full_blocks(
-            &device_id,
+            &machine_guid,
             a11::db::PANGU_INITIAL_PASSWORD,
             &hr_block,
             &it_block,
@@ -527,7 +527,7 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
     // 人事 / IT 源库投影刷新中心副本（建库骨架：创世账号/本机设备进派生库）。
     // 注意：花名册"注入通讯录"按 12-18 定调挪到服务器启动之后，以便导入后直接上传。
     // 链库全量包不在建库期离线写；由盘古在服务器起来后走普通上传接口发 start=0 全量包。
-    a11::db::project_sources(&conn)?;
+    a11::db::project_sources_from_hr(&conn)?;
     drop(conn);
     // 释放运行时三件套到中心库同目录：整目录拷到服务端即为安装包。
     let install_dir = install_dir_of(db_path);
@@ -574,9 +574,9 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
                 Err(e) => eprintln!("[pangu] 对照表导出失败：{e:#}"),
             }
         }
-        // 注入后刷新中心副本，使上传前派生库与人事源库一致。
+        // 注入后刷新中心副本，使上传前派生库与人事源库一致（建库期链库尚无全量包）。
         let conn = a11::db::open_db_at(db_path)?;
-        a11::db::project_sources(&conn)?;
+        a11::db::project_sources_from_hr(&conn)?;
     }
     // ③ 盘古发首次全量包（start=0，带设备、普通判权）→ 启动女娲桌面。
     let log = |s: String| println!("[pangu] {s}");
@@ -586,7 +586,7 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 瘦身建库：terminals 11 列、monitors 外迁资源库。
+/// 瘦身建库：terminals 10 列、monitors 外迁资源库。
 /// 须停服重建，不做在线迁移；数据搬库是独立工作，本命令只建空结构。
 /// 现行库仍用 `--init`。
 fn cli_init_slim(args: &[String]) -> anyhow::Result<()> {
@@ -600,13 +600,13 @@ fn cli_init_slim(args: &[String]) -> anyhow::Result<()> {
     let mut ids = SystemTimeId::new(0);
     let conn = a11::db::create_db_at_slim(db_path, &mut ids)
         .with_context(|| format!("瘦身建库失败：{db_path}"))?;
-    // 瘦库中心库 terminals 仅 11 列、装不下补录字段，只写 IT 源库（完整字段）。
+    // 瘦库中心库 terminals 仅 10 列、装不下补录字段，只写 IT 源库（完整字段）。
     // 终端信息非必需：采不到（无 MachineGuid/WMI）不影响建库与移交。
     seed_local_terminals(db_path, None, &mut ids, "pangu", |s| println!("[pangu] {s}"));
-    a11::db::project_sources(&conn).context("本机终端投影进身份副本失败")?;
+    a11::db::project_sources_from_hr(&conn).context("本机终端投影进身份副本失败")?;
     // 移交前置：读者表就绪（三类 own 挂 PANGU，幂等；见 a11::transfer）。
     a11::transfer::ensure_block_readers(&conn)?;
-    println!("[pangu] 瘦身调度中心就绪：{db_path}（terminals 11 列；IT 资产副本已废除，只有 chain.deltas 增量链；认定锚点 main.terminal_macs / main.terminal_disks；读者表已初始化）");
+    println!("[pangu] 瘦身调度中心就绪：{db_path}（terminals 10 列；IT 资产副本已废除，只有 chain.deltas 增量链；认定锚点 main.terminal_macs / main.terminal_disks；读者表已初始化）");
     Ok(())
 }
 
@@ -1027,7 +1027,7 @@ impl PanguApp {
                 });
                 // 建库骨架投影（创世账号 / 本机设备进派生中心副本）。
                 // 花名册"注入通讯录"按 12-18 定调挪到服务器启动之后。
-                a11::db::project_sources(&conn)?;
+                a11::db::project_sources_from_hr(&conn)?;
                 drop(conn);
                 // 释放运行时三件套到中心库同目录：整目录拷到服务端即为安装包。
                 let dir = install_dir_of(&db_path);
@@ -1076,7 +1076,7 @@ impl PanguApp {
                 drop(hr_conn);
                 // 注入后刷新中心副本 + 导出「姓名-号码」对照 CSV。
                 let conn2 = a11::db::open_db_at(&db_path)?;
-                a11::db::project_sources(&conn2)?;
+                a11::db::project_sources_from_hr(&conn2)?;
                 let csv = if created > 0 {
                     match export_number_csv(&conn2, &db_path) {
                         Ok(p) => {

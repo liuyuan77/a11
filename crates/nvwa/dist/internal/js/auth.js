@@ -30,11 +30,11 @@ $('btn-login').onclick = async () => {
     setApiBase($('server').value);
     // 设备身份是登录的必要条件（用户 2026-12-07 定调）：女娲壳注入 MachineGuid，
     // 浏览器直连没有这个值，服务端会拒绝登录。
-    const dev = (typeof window !== 'undefined' && window.__A11_DEVICE_ID__) || '';
+    const dev = (typeof window !== 'undefined' && window.__A11_MACHINE_GUID__) || '';
     await invokeEvents('login', {
       id: $('user').value.replace(/[\s\-]/g, '').trim(),
       password: $('pass').value,
-      deviceId: dev
+      machineGuid: dev
     });
     // 成功后由 app.js 的 ready 事件切换界面
   } catch (e) {

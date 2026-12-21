@@ -26,7 +26,7 @@
 
 mod upload;
 
-use a11::util::{datetime_i64_from_text, datetime_text};
+use a11::util::{datetime_i64_from_text, datetime_iso};
 use a11_terminal::LocalTerminal;
 use anyhow::{Context, Result};
 use eframe::egui;
@@ -34,11 +34,10 @@ use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook, Worksh
 
 /// (列名, 列宽) —— 在原版基础上把 cpu 列改为可读型号短名，末列补 ProcessorId（i64 还原的 hex）。
 /// 设备 SN 已取消：不进资产表，也不在采集/协议/身份库中保留。
-const COLUMNS: [(&str, u16); 22] = [
+const COLUMNS: [(&str, u16); 21] = [
     ("no", 6),
     ("asset_no", 12),
     ("device_name", 15),
-    ("department", 12),
     ("owner", 12),
     ("brand_model", 25),
     ("cpu", 25),
@@ -93,7 +92,6 @@ fn build_rows(d: &LocalTerminal) -> Vec<Vec<(String, Mark)>> {
         blank(),                  // 序号
         blank(),                  // 设备编号
         (a11::terminal::terminal_kind_text(d.terminal_kind).to_string(), Mark::Normal), // 设备名称：i64 换算
-        blank(),                  // 部门
         blank(),                  // 责任人
         (d.brand_model.clone(), Mark::Warn), // 品牌及型号（可能读到 SKU，提示复核）
         // CPU 列显示可读型号短名（如 i5-4590）；缺型号时回退到 ProcessorId 短名，避免整列红。
@@ -112,7 +110,7 @@ fn build_rows(d: &LocalTerminal) -> Vec<Vec<(String, Mark)>> {
         marked(list(&d.disk_serial_set)),
         marked(list(&d.mac_set)),
         marked(d.os_version.clone()),
-        marked(datetime_text(datetime_i64_from_text(&d.os_install_time))),
+        marked(datetime_iso(datetime_i64_from_text(&d.os_install_time))),
         ("互联网".to_string(), Mark::Normal), // 密级
         ("办公".to_string(), Mark::Normal),   // 用途
         blank(),                  // 放置地点
@@ -132,7 +130,7 @@ fn build_rows(d: &LocalTerminal) -> Vec<Vec<(String, Mark)>> {
         .filter(|v| !v.is_empty())
     {
         let mut row = vec![blank(), blank(), ("monitor".to_string(), Mark::Normal)];
-        row.extend(std::iter::repeat_n(blank(), 2)); // 部门 / 责任人
+        row.extend(std::iter::repeat_n(blank(), 1)); // 责任人
         row.push((name.to_string(), Mark::Normal));  // 品牌及型号
         row.extend(std::iter::repeat_n(blank(), 8)); // CPU … 安装时间
         row.push(blank());                 // 密级
@@ -443,7 +441,7 @@ impl eframe::App for CollectorApp {
                             ui.label("gpu"); ui.label(&local.gpu); ui.end_row();
                             ui.label("disk_capacity"); ui.label(&local.disk_capacity); ui.end_row();
                             ui.label("os_version"); ui.label(&local.os_version); ui.end_row();
-                            ui.label("os_install_time"); ui.label(datetime_text(datetime_i64_from_text(&local.os_install_time))); ui.end_row();
+                            ui.label("os_install_time"); ui.label(datetime_iso(datetime_i64_from_text(&local.os_install_time))); ui.end_row();
                             ui.label("monitors"); ui.label(&local.monitors); ui.end_row();
                         });
                     });
@@ -637,7 +635,7 @@ mod tests {
     fn asset_columns_exclude_terminal_sn() {
         // 设备 SN 已彻底取消，不是固定资产项，也不应出现在资产表中。
         assert!(!COLUMNS.iter().any(|(name, _)| *name == "terminal_sn"));
-        assert_eq!(COLUMNS.len(), 22);
+        assert_eq!(COLUMNS.len(), 21);
     }
 
     #[test]

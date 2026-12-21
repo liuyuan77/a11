@@ -15,11 +15,14 @@ use std::sync::mpsc::{self, Receiver};
 use eframe::egui;
 use it_owner::{
     export_report, export_standard, it_flow::{self, FlowDraft}, missing_model_files, process,
-    AlignResult, ProcessOptions,
+    AlignResult, ProcessOptions, REVIEW_GROUP,
 };
 
 /// 默认模型目录（与生产部署一致，程序旁 model 文件夹）。
 const DEFAULT_MODEL: &str = r"D:\Program Files\a11\model";
+
+/// 明细表最多显示行数（筛选后仍截断，避免大台账拖慢界面）。
+const DETAIL_LIMIT: usize = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Tab {
@@ -37,9 +40,11 @@ struct GuiApp {
     busy: bool,
     result: Option<AlignResult>,
     rx: Option<Receiver<Result<AlignResult, String>>>,
-    /// asset 流程草稿：有值时进入"IT 编辑并保存到本地 25 列库"模式。
+    /// asset 流程草稿：有值时进入"IT 编辑并保存到本地 24 列库"模式。
     draft: Option<FlowDraft>,
     flow_status: String,
+    /// 品牌筛选：None=全部品牌，Some(品牌名)=只看该组，"待复核"=低置信待确认组。
+    brand_filter: Option<String>,
 }
 
 impl Default for GuiApp {
@@ -55,6 +60,7 @@ impl Default for GuiApp {
             rx: None,
             draft: None,
             flow_status: String::new(),
+            brand_filter: None,
         }
     }
 }
@@ -153,6 +159,7 @@ impl GuiApp {
                         r.normalized_rows,
                         r.low_confidence_rows
                     );
+                    self.brand_filter = None;
                     self.result = Some(r);
                 }
                 Err(e) => self.status = format!("对齐失败：{}", e),
@@ -220,7 +227,7 @@ impl eframe::App for GuiApp {
                 ui.heading("asset 流程 · IT 编辑保存");
                 ui.label(
                     egui::RichText::new(
-                        "修改字段后保存到 IT 资源目录的 25 列 a11_it.db；Delta 只暂存，不立即上传。",
+                        "修改字段后保存到 IT 资源目录的 24 列 a11_it.db；Delta 只暂存，不立即上传。",
                     )
                     .small()
                     .weak(),
@@ -341,9 +348,78 @@ impl eframe::App for GuiApp {
                             });
                     }
                     Tab::Models => {
-                        if r.normalize_preview.is_empty() {
+                        if r.normalize_rows.is_empty() {
                             ui.label("（未识别到「品牌及型号」列）");
                         } else {
+                            ui.strong(format!(
+                                "品牌统计（IT 确认后标准品牌）：共 {} 组，{} 台；{} 台待复核",
+                                r.brand_groups.len().saturating_sub(usize::from(
+                                    r.low_confidence_rows > 0
+                                )),
+                                r.normalized_rows,
+                                r.low_confidence_rows
+                            ));
+
+                            egui::Grid::new("brand_groups_grid")
+                                .striped(true)
+                                .num_columns(3)
+                                .show(ui, |ui| {
+                                    ui.strong("标准品牌");
+                                    ui.strong("台数");
+                                    ui.strong("状态");
+                                    ui.end_row();
+                                    for g in &r.brand_groups {
+                                        let label = format!("{}  {}", g.brand, g.count);
+                                        ui.selectable_value(
+                                            &mut self.brand_filter,
+                                            Some(g.brand.clone()),
+                                            label,
+                                        );
+                                        ui.label(format!("{} 台", g.count));
+                                        if g.needs_review {
+                                            ui.colored_label(
+                                                egui::Color32::from_rgb(200, 130, 0),
+                                                "⚠ 待 IT 确认",
+                                            );
+                                        } else {
+                                            ui.label("已确认");
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
+
+                            ui.horizontal(|ui| {
+                                ui.label("筛选品牌：");
+                                let selected = self.brand_filter.clone().unwrap_or_else(|| "全部".into());
+                                egui::ComboBox::from_id_salt("brand_filter_combo")
+                                    .selected_text(&selected)
+                                    .show_ui(ui, |ui| {
+                                        if ui.selectable_value(&mut self.brand_filter, None, "全部").clicked() {}
+                                        for g in &r.brand_groups {
+                                            if ui.selectable_value(
+                                                &mut self.brand_filter,
+                                                Some(g.brand.clone()),
+                                                &g.brand,
+                                            ).clicked() {}
+                                        }
+                                    });
+                                if ui.button("清除筛选").clicked() {
+                                    self.brand_filter = None;
+                                }
+                            });
+
+                            let filtered: Vec<&it_owner::NormalizeRow> = r.normalize_rows
+                                .iter()
+                                .filter(|m| match &self.brand_filter {
+                                    None => true,
+                                    Some(b) if b == REVIEW_GROUP => m.needs_review,
+                                    Some(b) => {
+                                        !m.needs_review
+                                            && m.brand.as_deref().unwrap_or("未识别") == b.as_str()
+                                    }
+                                })
+                                .collect();
+
                             egui::Grid::new("models_grid")
                                 .striped(true)
                                 .num_columns(4)
@@ -353,7 +429,7 @@ impl eframe::App for GuiApp {
                                     ui.strong("置信度");
                                     ui.strong("状态");
                                     ui.end_row();
-                                    for m in &r.normalize_preview {
+                                    for m in filtered.iter().take(DETAIL_LIMIT) {
                                         ui.label(truncate(&m.raw, 46));
                                         ui.label(&m.short);
                                         ui.label(format!("{:.2}", m.confidence));
@@ -369,10 +445,11 @@ impl eframe::App for GuiApp {
                                     }
                                 });
                             ui.label(format!(
-                                "共归一 {} 行，其中 {} 行低置信待人工确认（上表仅显示前 {} 行）",
-                                r.normalized_rows,
-                                r.low_confidence_rows,
-                                r.normalize_preview.len()
+                                "当前筛选：{}，显示 {} / {} 行（共归一 {} 行）",
+                                self.brand_filter.clone().unwrap_or_else(|| "全部".into()),
+                                filtered.len().min(DETAIL_LIMIT),
+                                filtered.len(),
+                                r.normalized_rows
                             ));
                         }
                     }

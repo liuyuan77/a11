@@ -10,7 +10,7 @@
 //! - **第一棒 = IT 资源拥有人**（`receiver_of` 读 `resources.owner_id`）：只有他能拉、能确认；
 //!   开天期 owner = PANGU(11)，移交后随 owner 变化，不按账号姓名查找。
 //! - **确认即入库**（`resolve_flow`）：IT 确认前设备只在 `terminal_requests`
-//!   暂存（握手不写台账，见 `api_terminal`）；确认时同一事务把行搬进 11 列
+//!   暂存（握手不写台账，见 `api_terminal`）；确认时同一事务把行搬进 10 列
 //!   `main.terminals`，资产增量随 0 包进 `chain.deltas`（IT 资产关系副本已废除），然后关单。
 //! - **确认后可离线**：设备入库后握手返回 `confirmed`，女娲才签发离线凭据。
 //!
@@ -39,7 +39,7 @@ use crate::util::guid_text_to_blob;
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ConfirmPayload {
     /// 被确认设备的 machine_guid（线上文本）
-    device_id: String,
+    machine_guid: String,
     /// 基线游标（增量的起点 id），供拥有者设备做三方合并的 merge-base。
     base: String,
     delta: Delta,
@@ -77,7 +77,7 @@ fn receiver_of(state: &AppState) -> Result<i64> {
 /// 暂存行只能走流程，不能写资源、不能绑定、不能离线。
 fn device_state(state: &AppState, machine_guid: &str) -> Result<(i64, bool)> {
     if machine_guid.trim().is_empty() {
-        return Err(anyhow!("设备未认可：缺少 device_id"));
+        return Err(anyhow!("设备未认可：缺少 machine_guid"));
     }
     let guid = guid_text_to_blob(machine_guid.trim());
     let db = state.db.lock().unwrap();
@@ -118,7 +118,7 @@ fn active_flow_of_same(state: &AppState, machine_guid: &str, initiator: i64) -> 
             continue;
         }
         if let Ok(p) = ConfirmPayload::parse(&f.content) {
-            if p.device_id == machine_guid {
+            if p.machine_guid == machine_guid {
                 return Ok(Some(f.id));
             }
         }
@@ -140,7 +140,7 @@ fn supersede_others(state: &AppState, machine_guid: &str, by: i64, keep: i64) ->
             continue;
         }
         if let Ok(p) = ConfirmPayload::parse(&f.content) {
-            if p.device_id == machine_guid {
+            if p.machine_guid == machine_guid {
                 let now = a11::util::datetime_i64();
                 let db = state.db.lock().unwrap();
                 flow_engine::flow_mark_closed_in(
@@ -164,19 +164,19 @@ fn supersede_others(state: &AppState, machine_guid: &str, by: i64, keep: i64) ->
 pub(crate) fn submit_flow(
     state: &AppState,
     session: &Arc<Session>,
-    device_id: &str,
+    machine_guid: &str,
     block: &Delta,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
     let me_raw = to_raw(&me)?;
-    if device_id.trim().is_empty() {
-        return Err(anyhow!("设备未认可：缺少 device_id"));
+    if machine_guid.trim().is_empty() {
+        return Err(anyhow!("设备未认可：缺少 machine_guid"));
     }
     let count: usize = block.into_value::<Vec<RawChange>>()?.len();
     if count == 0 {
         return Err(anyhow!("流程不能为空（无采集变更）"));
     }
-    let guid = device_id.trim();
+    let guid = machine_guid.trim();
     // 必须先握手：没有暂存行/台账行就无从确认这是哪台机器。
     let (tid, in_ledger) = device_state(state, guid)?;
 
@@ -186,7 +186,7 @@ pub(crate) fn submit_flow(
     let owner_candidate = if me_raw == a11::db::ASSET_ANON_ID { 0 } else { me_raw };
 
     let payload = serde_json::to_string(&ConfirmPayload {
-        device_id: guid.to_string(),
+        machine_guid: guid.to_string(),
         base: block_id_to_wire(block.id.time_bits()),
         delta: block.clone(),
         submitter: me_raw,
@@ -296,7 +296,7 @@ pub(crate) fn pull_flows(
         flows.push(FlowView {
             id: to_wire(f.id),
             sender_id: to_wire(f.owner_id),
-            device_id: p.device_id,
+            machine_guid: p.machine_guid,
             delta: p.delta,
             base: p.base,
             created_at: f.created_at.to_string(),
@@ -353,25 +353,25 @@ fn decide_owner(
 ///
 /// 确认动作由**人**做，人多设备是常态（办公机 + 笔记本），所以**不查
 /// 「owner 名下唯一设备」**。安全边界由 `holder_id` 承担：`holder != me`
-/// 直接拒绝，非持棒者一条都写不进去。`device_id` 只要求非空（记录在哪台机器上确认）。
+/// 直接拒绝，非持棒者一条都写不进去。`machine_guid` 只要求非空（记录在哪台机器上确认）。
 ///
 /// # 入库（用户 2026-12-06 定调）
 ///
 /// 确认前设备只在 `terminal_requests` 暂存。确认时同一事务完成：
-/// 搬行进 11 列 `main.terminals`（锚点 + owner = 刚定的归属）→ 暂存行置 1
+/// 搬行进 10 列 `main.terminals`（锚点 + owner = 刚定的归属）→ 暂存行置 1
 /// （已入库）→ 关单。资产字段随 0 包进 `chain.deltas`，IT 资产关系副本已废除。
 /// 之后握手才会返回 confirmed、才允许离线。
 pub(crate) fn resolve_flow(
     state: &AppState,
     session: &Arc<Session>,
     flow_id: &str,
-    device_id: &str,
+    machine_guid: &str,
     block: &Delta,
     owner_wire: &str,
 ) -> Result<Vec<ServerMsg>> {
     let uploader = session.current_uid()?;
-    if device_id.trim().is_empty() {
-        return Err(anyhow!("设备未认可：缺少 device_id"));
+    if machine_guid.trim().is_empty() {
+        return Err(anyhow!("设备未认可：缺少 machine_guid"));
     }
     let me_raw = to_raw(&session.current_uid()?)?;
     let flow_raw = block_id_from_wire(flow_id.trim())
@@ -406,7 +406,7 @@ pub(crate) fn resolve_flow(
         }
         let payload = ConfirmPayload::parse(&raw)?;
         let owner = decide_owner(&tx, requested, &payload, initiator)?;
-        let guid = guid_text_to_blob(&payload.device_id);
+        let guid = guid_text_to_blob(&payload.machine_guid);
 
         // ① 设备是否已入库；未入库则从暂存搬行（同一事务，要么全成要么全退）。
         let known: Option<i64> = tx
@@ -450,23 +450,16 @@ pub(crate) fn resolve_flow(
                 let (id, mguid, uuid, cpu_i) = req.ok_or_else(|| {
                     anyhow!("设备既不在台账也不在待确认暂存，无法确认入库")
                 })?;
-                let dept: i64 = tx
-                    .query_row(
-                        "SELECT dept_id FROM main.department_members WHERE user_id=?1 LIMIT 1",
-                        params![owner],
-                        |r| r.get(0),
-                    )
-                    .unwrap_or(0);
                 let audit = serde_json::json!([{
                     "type": "approved", "at": now, "by": me_raw, "owner": owner
                 }])
                 .to_string();
                 tx.execute(
                     "INSERT INTO main.terminals \
-                     (id,machine_guid,system_uuid,cpu,department,owner,owner_suffix,\
+                     (id,machine_guid,system_uuid,cpu,owner,owner_suffix,\
                       state,edit_mask,last_hello,audit) \
-                     VALUES (?1,?2,?3,?4,?5,?6,'',0,0,?7,?8)",
-                    params![id, mguid, uuid, cpu_i, dept, owner, now, audit],
+                     VALUES (?1,?2,?3,?4,?5,'',0,0,?6,?7)",
+                    params![id, mguid, uuid, cpu_i, owner, now, audit],
                 )?;
                 id
             }
@@ -477,7 +470,7 @@ pub(crate) fn resolve_flow(
              WHERE machine_guid=?4 AND state<>1",
             params![owner, now, me_raw, guid],
         )?;
-        // 归属只在 11 列 terminals 上维护：it_terminals 副本已废除（2026-12-14），
+        // 归属只在 10 列 terminals 上维护：it_terminals 副本已废除（2026-12-14），
         // 不再有「副本改 owner 被 project_sources 覆盖回 0」的问题。
         // ③ 合并结果按增量追加进 it 链（与 push_it_block 同存储语义，不解读）。
         // 单表 deltas 按 resource_id（IT 锚点 wire 串）分区。
@@ -490,7 +483,7 @@ pub(crate) fn resolve_flow(
                 rid_wire,
                 block_id_to_wire(block.id.time_bits()),
                 block_id_to_wire(block.next_id.time_bits()),
-                block_json, device_id, uploader, now
+                block_json, machine_guid, uploader, now
             ],
         )?;
         // ④ 关单，棒回发起人。
@@ -506,15 +499,15 @@ pub(crate) fn resolve_flow(
             now,
         )?;
         tx.commit()?;
-        (payload.device_id, owner)
+        (payload.machine_guid, owner)
     };
 
     // ⑤ 投影（事务外，与 push_it_block 一致）：只投影人事副本。
     //    资产明细随 0 包进 chain.deltas，it_terminals / it_assets 副本已废除；
-    //    设备锚点/归属由本流程与握手直接写入 11 列 terminals（2026-12-14 定调）。
+    //    设备锚点/归属由本流程与握手直接写入 10 列 terminals（2026-12-14 定调）。
     {
-        let db = state.db.lock().unwrap();
-        a11::db::project_sources(&db)?;
+        let mut db = state.db.lock().unwrap();
+        a11::db::project_sources(&mut *db)?;
     }
     crate::api_resource::emit_identity_snapshot(state)?;
 
@@ -733,7 +726,7 @@ mod tests {
                     params![tid], |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(anchored, 1, "锚点应直接写进 11 列 terminals（it_terminals 已废除）");
+            assert_eq!(anchored, 1, "锚点应直接写进 10 列 terminals（it_terminals 已废除）");
             let (state, req_owner): (i64, i64) = db
                 .query_row(
                     "SELECT state, owner_id FROM main.terminal_requests WHERE id=?1",
@@ -825,7 +818,7 @@ mod tests {
     #[test]
     fn payload_roundtrip_keeps_block_and_owner() {
         let raw = serde_json::to_string(&ConfirmPayload {
-            device_id: "guid-1".to_string(),
+            machine_guid: "guid-1".to_string(),
             base: "100".to_string(),
             delta: sample_block(),
             submitter: 42,
@@ -834,7 +827,7 @@ mod tests {
         })
         .unwrap();
         let p = ConfirmPayload::parse(&raw).unwrap();
-        assert_eq!(p.device_id, "guid-1");
+        assert_eq!(p.machine_guid, "guid-1");
         assert_eq!(p.base, "100");
         assert_eq!(p.delta.id.time_bits(), 100);
         let changes: Vec<RawChange> = p.delta.into_value().unwrap();
@@ -847,7 +840,7 @@ mod tests {
     fn legacy_payload_without_submitter_still_parses() {
         // 旧版 asset 发的负载没有新增字段：默认 0，不能因此解析失败。
         let raw = serde_json::json!({
-            "device_id": "g", "base": "1",
+            "machine_guid": "g", "base": "1",
             "delta": {"resource_id": "1", "id": "1", "next_id": "2", "payload": "[]"}
         })
         .to_string();
@@ -862,7 +855,7 @@ mod tests {
         let (st, dir) = slim_state("owner_rule");
         add_user(&st, 100, "张三");
         let payload = ConfirmPayload {
-            device_id: "g".to_string(),
+            machine_guid: "g".to_string(),
             base: "1".to_string(),
             delta: sample_block(),
             submitter: a11::db::ASSET_ANON_ID,

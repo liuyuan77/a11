@@ -8,13 +8,13 @@
 //!
 //! # 为什么用「行 → JSON 全列」而不是固定字段
 //!
-//! 人事档案 30 多列、终端 25 列，固定字段表一改就漏。这里用
+//! 人事档案 30 多列、终端 24 列，固定字段表一改就漏。这里用
 //! `pragma_table_info` 拿列名 + `SELECT *` 逐列转 JSON——源库加列，分发自动带上，
 //! 客户端落本地也是「收到什么存什么」，不依赖两端各维护一份字段清单。
 //!
 //! # 上传
 //!
-//! 走业务口 `/api/cmd`：PANGU + **空 device_id**（盘古通道，不参与设备准入），
+//! 走业务口 `/api/cmd`：PANGU + **空 machine_guid**（盘古通道，不参与设备准入），
 //! 登录后发 `dispatch_content`。服务器把增量存进对应链（只投给目标人）并建流程。
 
 use anyhow::{anyhow, Context, Result};
@@ -273,11 +273,11 @@ pub fn upload_dispatch(
         .context("构建 HTTP 客户端失败")?;
     let url = format!("{base}/api/cmd");
 
-    // ① PANGU 登录：device_id 为空 = 盘古通道（服务器据此放行，不做设备准入）。
+    // ① PANGU 登录：machine_guid 为空 = 盘古通道（服务器据此放行，不做设备准入）。
     let v: serde_json::Value = client
         .post(&url)
         .json(&serde_json::json!({
-            "cmd": "login", "id": a11::db::PANGU_ID.to_string(), "password": password, "device_id": ""
+            "cmd": "login", "id": a11::db::PANGU_ID.to_string(), "password": password, "machine_guid": ""
         }))
         .send()
         .with_context(|| format!("连接服务器失败：{base}"))?
@@ -371,7 +371,7 @@ pub fn build_it_full(it_db: &str, now: i64) -> Result<Delta> {
 /// （`start=0`）。服务器把旧链整表转历史、以此为新起点；同时完成首次数据落地，
 /// 女娲起来即可直接增量拉取。口令用建库 seed 的同一初始口令（`PANGU_INITIAL_PASSWORD`）。
 pub fn upload_full_blocks(
-    device_id: &str,
+    machine_guid: &str,
     password: &str,
     hr_block: &Delta,
     it_block: &Delta,
@@ -386,15 +386,15 @@ pub fn upload_full_blocks(
         .context("构建 HTTP 客户端失败")?;
     let url = format!("{LOCAL_SERVER}/api/cmd");
 
-    // ① PANGU 带设备登录：device_id 非空 → resolve_device 命中 owner 分支，
-    //    与日常客户端同一身份链路；空 device_id 的"盘古通道"只用于定向分发，不走这里。
+    // ① PANGU 带设备登录：machine_guid 非空 → resolve_device 命中 owner 分支，
+    //    与日常客户端同一身份链路；空 machine_guid 的"盘古通道"只用于定向分发，不走这里。
     let v: serde_json::Value = client
         .post(&url)
         .json(&serde_json::json!({
             "cmd": "login",
             "id": a11::db::PANGU_ID.to_string(),
             "password": password,
-            "device_id": device_id,
+            "machine_guid": machine_guid,
         }))
         .send()
         .with_context(|| format!("连接服务器失败：{LOCAL_SERVER}"))?
@@ -413,7 +413,7 @@ pub fn upload_full_blocks(
             .post(&url)
             .json(&serde_json::json!({
                 "cmd": cmd,
-                "device_id": device_id,
+                "machine_guid": machine_guid,
                 "delta": block,
             }))
             .send()?

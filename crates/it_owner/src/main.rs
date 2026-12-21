@@ -144,6 +144,12 @@ fn main() -> Result<()> {
             );
         }
         println!("  …… 共归一 {} 行，低置信 {} 行", result.normalized_rows, result.low_confidence_rows);
+
+        println!("\n=== 品牌筛选统计（IT 确认后标准品牌） ===");
+        for g in &result.brand_groups {
+            let flag = if g.needs_review { "  ⚠ 待 IT 确认" } else { "" };
+            println!("  {:<16} {:>4} 台{}", g.brand, g.count, flag);
+        }
     } else {
         println!("（未识别到「品牌及型号」列，跳过型号归一）");
     }

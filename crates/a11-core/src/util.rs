@@ -50,20 +50,22 @@ pub fn datetime_text(raw: i64) -> String {
     format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
 }
 
-/// 内部 i64 → ISO 8601 `YYYY-MM-DDTHH:MM:SS`（T 分隔）；0 表示未填，显示为空。
-/// 用于 IT 确认界面等需要人可读时间的字段；底层仍存毫秒，展示时格式化。
+/// 内部 i64 → ISO 8601（const-time 现成 `to_iso_string()`：毫秒 + 时区后缀，如
+/// `2026-12-20T05:08:47.000+08:00`）；0 表示未填，显示为空。
+/// 用于 IT 确认界面、采集器安装时间等需要人可读时间的字段；底层仍存毫秒，展示时格式化。
 pub fn datetime_iso(raw: i64) -> String {
     if raw == 0 {
         return String::new();
     }
     use const_time::{DefaultDateTime as SystemDateTime, Duration};
-    let dt = SystemDateTime::from_duration(Duration::from_millis(raw));
-    let (y, mo, d, h, mi, s, _) = dt.ymd_hms();
-    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}")
+    SystemDateTime::from_duration(Duration::from_millis(raw)).to_iso_string()
 }
 
-/// 兼容旧 TEXT 时间：既接受 `YYYY-MM-DD HH:MM:SS`，也接受 PowerShell/WMI 的
-/// `YYYYMMDDHHMMSS.mmmmmm+480`；取前 14 位数字就够了。无法解析返回 0。
+/// 兼容三种文本时间，取前 14 位数字即到秒：
+/// - ISO 8601 `YYYY-MM-DDTHH:MM:SS.mmm+08:00`（const-time `to_iso_string()` 输出）；
+/// - 旧 TEXT `YYYY-MM-DD HH:MM:SS`；
+/// - PowerShell/WMI `YYYYMMDDHHMMSS.mmmmmm+480`。
+/// 无法解析返回 0。末尾的毫秒/时区属于展示精度，界面往返不需要（底层存 i64）。
 pub fn datetime_i64_from_text(text: &str) -> i64 {
     let digits: String = text
         .trim()
@@ -269,10 +271,22 @@ mod tests {
     }
 
     #[test]
-    fn datetime_i64_parses_legacy_and_wmi_text() {
+    fn datetime_iso_uses_const_time_iso_string() {
+        use const_time::DefaultDateTime as SystemDateTime;
+        let raw = SystemDateTime::from_ymd(2026, 11, 30)
+            .h(0).min(43).s(10).as_duration().as_millis();
+        // const-time 现成函数：带毫秒与时区后缀；0 仍显示空。
+        assert_eq!(datetime_iso(raw), "2026-11-30T00:43:10.000+08:00");
+        assert_eq!(datetime_iso(0), "");
+    }
+
+    #[test]
+    fn datetime_i64_parses_legacy_wmi_and_iso_text() {
         let expected = datetime_i64_from_text("2026-01-01 12:00:00");
         assert!(expected > 0);
         assert_eq!(datetime_i64_from_text("20260101120000.000000+480"), expected);
+        // ISO 8601（const-time to_iso_string 输出）往返取前 14 位数字到秒。
+        assert_eq!(datetime_i64_from_text("2026-01-01T12:00:00.000+08:00"), expected);
         assert_eq!(datetime_i64_from_text(""), 0);
     }
 

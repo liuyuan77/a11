@@ -37,8 +37,31 @@ pub struct AlignRow {
 pub struct NormalizeRow {
     pub raw: String,
     pub short: String,
+    /// 归一识别出的标准品牌（IT 确认后作为分组依据；未识别为 None）。
+    pub brand: Option<String>,
     pub confidence: f32,
     pub needs_review: bool,
+}
+
+/// 品牌筛选分组：按 IT 确认后的标准品牌聚合，低置信项单列"待复核"组。
+#[derive(Debug, Clone, Serialize)]
+pub struct BrandGroup {
+    /// 标准品牌名；待复核组的固定名为 REVIEW_GROUP。
+    pub brand: String,
+    /// 该组设备行数。
+    pub count: usize,
+    /// 是否待复核组（低置信，未获 IT 确认）。
+    pub needs_review: bool,
+}
+
+/// 待复核组的固定品牌名（不参与标准品牌词典，仅作分组占位）。
+pub const REVIEW_GROUP: &str = "待复核";
+
+impl BrandGroup {
+    /// 构造待复核组。
+    pub fn review(count: usize) -> Self {
+        Self { brand: REVIEW_GROUP.to_string(), count, needs_review: true }
+    }
 }
 
 /// 完整对齐归一结果（CLI 打印 / GUI 展示共用）。
@@ -54,6 +77,10 @@ pub struct AlignResult {
     pub low_confidence_rows: usize,
     /// 品牌型号归一的前若干行预览（供界面展示）。
     pub normalize_preview: Vec<NormalizeRow>,
+    /// 全量归一明细（品牌筛选的数据源；每行含标准品牌与是否需复核）。
+    pub normalize_rows: Vec<NormalizeRow>,
+    /// 按标准品牌聚合的分组统计（高置信入标准品牌组，低置信入待复核组）。
+    pub brand_groups: Vec<BrandGroup>,
     /// 数据总行数（表头之后）。
     pub data_rows: usize,
 }
@@ -190,6 +217,7 @@ pub fn process(input: &Path, opts: &ProcessOptions) -> Result<AlignResult> {
     let mut normalized = 0usize;
     let mut low_conf = 0usize;
     let mut preview = Vec::new();
+    let mut all_rows: Vec<NormalizeRow> = Vec::new();
     let mut data_rows = 0usize;
     if let Some(bc) = brand_col {
         for row in rows.iter().skip(header_idx + 1) {
@@ -203,18 +231,23 @@ pub fn process(input: &Path, opts: &ProcessOptions) -> Result<AlignResult> {
                 low_conf += 1;
             }
             normalized += 1;
+            let item = NormalizeRow {
+                raw: raw.to_string(),
+                short: m.short_form(),
+                brand: m.brand.clone(),
+                confidence: m.confidence,
+                needs_review: m.needs_review,
+            };
             if preview.len() < opts.preview_limit {
-                preview.push(NormalizeRow {
-                    raw: raw.to_string(),
-                    short: m.short_form(),
-                    confidence: m.confidence,
-                    needs_review: m.needs_review,
-                });
+                preview.push(item.clone());
             }
+            all_rows.push(item);
         }
     } else {
         data_rows = rows.len().saturating_sub(header_idx + 1);
     }
+
+    let brand_groups = aggregate_brands(&all_rows);
 
     Ok(AlignResult {
         input: input.display().to_string(),
@@ -226,8 +259,37 @@ pub fn process(input: &Path, opts: &ProcessOptions) -> Result<AlignResult> {
         normalized_rows: normalized,
         low_confidence_rows: low_conf,
         normalize_preview: preview,
+        normalize_rows: all_rows,
+        brand_groups,
         data_rows,
     })
+}
+
+/// 按标准品牌聚合归一明细：低置信（未获 IT 确认）项单列"待复核"组，
+/// 其余按 `brand`（IT 确认后的标准品牌）分组。结果按台数降序，"待复核"排末尾。
+pub fn aggregate_brands(rows: &[NormalizeRow]) -> Vec<BrandGroup> {
+    use std::collections::BTreeMap;
+
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut review_count = 0usize;
+    for r in rows {
+        if r.needs_review {
+            review_count += 1;
+        } else {
+            let brand = r.brand.clone().filter(|b| !b.is_empty()).unwrap_or_else(|| "未识别".into());
+            *counts.entry(brand).or_insert(0) += 1;
+        }
+    }
+
+    let mut groups: Vec<BrandGroup> = counts
+        .into_iter()
+        .map(|(brand, count)| BrandGroup { brand, count, needs_review: false })
+        .collect();
+    groups.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.brand.cmp(&b.brand)));
+    if review_count > 0 {
+        groups.push(BrandGroup::review(review_count));
+    }
+    groups
 }
 
 /// 导出标准表：表头用标准字段名（待确认项保留原文），品牌型号列替换为归一短格式。
@@ -279,4 +341,49 @@ pub fn export_report(path: &Path, result: &AlignResult) -> Result<()> {
 
 fn cell_to_string<T: calamine::DataType>(c: &T) -> String {
     c.as_string().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(brand: &str, needs_review: bool) -> NormalizeRow {
+        NormalizeRow {
+            raw: brand.to_string(),
+            short: brand.to_string(),
+            brand: Some(brand.to_string()),
+            confidence: if needs_review { 0.5 } else { 0.9 },
+            needs_review,
+        }
+    }
+
+    #[test]
+    fn aggregate_brands_groups_by_confirmed_brand_and_puts_review_last() {
+        let rows = vec![
+            row("LENOVO", false),
+            row("LENOVO", false),
+            row("Dell", false),
+            row("LENOVO", true),
+            row("HP", true),
+        ];
+        let groups = aggregate_brands(&rows);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].brand, "LENOVO");
+        assert_eq!(groups[0].count, 2);
+        assert!(!groups[0].needs_review);
+        assert_eq!(groups[1].brand, "Dell");
+        assert_eq!(groups[2].brand, REVIEW_GROUP);
+        assert_eq!(groups[2].count, 2);
+        assert!(groups[2].needs_review);
+    }
+
+    #[test]
+    fn aggregate_brands_treats_missing_brand_as_unrecognized_when_confirmed() {
+        let mut r = row("", false);
+        r.brand = None;
+        let groups = aggregate_brands(&[r]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].brand, "未识别");
+        assert_eq!(groups[0].count, 1);
+    }
 }

@@ -95,16 +95,21 @@ fn sibling_db_path(identity_path: &str, file: &str) -> std::path::PathBuf {
 fn resources_root(identity_path: &str) -> std::path::PathBuf {
     let p = std::path::Path::new(identity_path);
     match p.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => {
-            let name = parent
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "a11".to_string());
-            let grand = parent.parent().unwrap_or(std::path::Path::new("."));
-            grand.join(format!("{name}-resources"))
-        }
+        Some(parent) if !parent.as_os_str().is_empty() => resources_root_of_dir(parent),
         _ => std::path::PathBuf::from("a11-resources"),
     }
+}
+
+/// 由「安装目录」推导同级资源区根 `<安装目录名>-resources`：`<dir>/..` 下的 `<dirname>-resources`。
+/// 公开给客户端（nvwa 等）按同一规则定位资源区——路径真源只此一份，服务端从中心库路径推导、
+/// 客户端从 exe 所在安装目录推导，结果一致。例：`D:\Program Files\a11` → `D:\Program Files\a11-resources`。
+pub fn resources_root_of_dir(dir: &std::path::Path) -> std::path::PathBuf {
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "a11".to_string());
+    let grand = dir.parent().unwrap_or(std::path::Path::new("."));
+    grand.join(format!("{name}-resources"))
 }
 
 /// 由中心库路径推导独立资源区的分库文件：`a11-resources/it/a11_it.db`、`.../hr/a11_hr.db`。
@@ -373,9 +378,9 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
             bail!("身份库 users 含已废弃列 {col}；开发初期不做迁移，请用盘古工具重建库");
         }
     }
-    // 身份副本 terminals 恒为 11 列；IT 资产副本已废除，只剩认定锚点附表。
+    // 身份副本 terminals 恒为 10 列；IT 资产副本已废除，只剩认定锚点附表。
     let terminal_need: Vec<&str> = vec![
-        "id", "machine_guid", "system_uuid", "cpu", "department", "owner",
+        "id", "machine_guid", "system_uuid", "cpu", "owner",
         "owner_suffix", "state", "edit_mask", "last_hello", "audit",
     ];
     for (table, need) in [
@@ -409,10 +414,9 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
             bail!("身份库含已废弃列 terminals.terminal_sn；请用盘古工具重建库");
         }
     }
-    // 归属与枚举列必须是 i64：旧库把 terminals.department/owner 存成 TEXT，显示口径不同，拒绝打开。
-    // slim 版 monitors 的整数列在 res schema 校验；terminals 的资产枚举列
-    // 身份副本 terminals 固定 11 列，整数列只有 department / owner。
-    let terminals_int: Vec<&str> = vec!["department", "owner"];
+    // 归属与枚举列必须是 i64：旧库把 terminals.owner 存成 TEXT，显示口径不同，拒绝打开。
+    // 身份副本 terminals 固定 10 列，整数列只有 owner；部门归属走 department_members。
+    let terminals_int: Vec<&str> = vec!["owner"];
     let int_checks: Vec<(&str, Vec<&str>)> = vec![
         ("terminals", terminals_int),
         ("terminal_macs", vec!["mac", "net_type"]),
@@ -453,7 +457,7 @@ pub fn create_db_at(db_path: &str, _ids: &mut SystemTimeId) -> Result<Connection
     init_db_at(db_path, &identity_schema(), INDEX_SCHEMA, &it_source_schema(), false)
 }
 
-/// 盘古工具专用（阶段二瘦身版）：建瘦身份库（terminals 11 列、monitors 外迁资源库）。
+/// 盘古工具专用（阶段二瘦身版）：建瘦身份库（terminals 10 列、monitors 外迁资源库）。
 ///
 /// 结构见 [`IDENTITY_SCHEMA_SLIM`] / [`RESOURCE_SCHEMA_SLIM`]。**须盘古重建库、
 /// 不做在线迁移**（定稿 4.3）——现行库仍走 [`create_db_at`]，两版并存、互不影响；
@@ -633,7 +637,9 @@ fn init_db_at(
         "DELETE FROM main.terminals WHERE id=?1",
         params![crate::terminal::TERMINAL_FALLBACK_ID],
     )?;
-    project_sources(&conn)?;
+    // 建库期链库尚无全量包：花名册刚写进 hr 源库，先按 hr 投影出中心骨架；
+    // 服务器运行期再走 project_sources() 从链库 HR/IT 包重投影（用户 2026-12-20 定调）。
+    project_sources_from_hr(&conn)?;
 
     verify_identity(&conn, slim)?;
     // 建库/更新库留审计：写进身份库 main.app_log（v3.7 归位），服务端日志随后接着写。
@@ -642,15 +648,13 @@ fn init_db_at(
     Ok(conn)
 }
 
-/// 从人事源库（hr）投影出身份库派生副本（main）。
+/// 从人事源库（hr）投影出身份库派生副本（main）——**仅建库期使用**。
 ///
-/// 规则（用户 2026-12-14 定调）：身份库是服务器拥有的派生副本；服务器上的 IT 资源
-/// 副本只有增量链 chain.deltas（resource_id=IT 锚点），不再保留 it_terminals / it_assets / monitors 关系副本。
-/// - users / departments / department_members ← hr 源库（人员与组织）；
-/// - terminals（11 列锚点+归属+审计）由握手 / IT 确认流程直接读写（服务器拥有），
-///   不再从关系副本回投影——这也消除了「副本改 owner 被回投影覆盖成 0」的隐患。
-/// 投影为幂等覆盖，种子账号 0/1 不在 hr 源库、不会被覆盖。
-pub fn project_sources(conn: &Connection) -> Result<()> {
+/// 盘古开天时花名册先写进本地 hr 源库，此时链库尚无全量包，故建库期仍从 hr 表投影
+/// 生成中心副本骨架（种子账号 + 本机设备）。服务器运行期走 [`project_sources`]，
+/// 从链库 HR/IT 全量包解析——因为 hr/it 源库归拥有者本地、服务器拿不到。
+/// 投影为幂等覆盖，种子账号 1/11 不在 hr 源库、不会被覆盖。
+pub fn project_sources_from_hr(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "INSERT OR IGNORE INTO main.users (id,password,name,phone,email)
              SELECT id,password,name,phone,email FROM hr.users;
@@ -661,6 +665,262 @@ pub fn project_sources(conn: &Connection) -> Result<()> {
              SELECT user_id,dept_id FROM hr.department_members;",
     )
     .context("投影人事源库到身份副本失败")?;
+    Ok(())
+}
+
+/// 增量链中某一资源分区的投影结果（供 [`project_sources`] 装配中心副本）。
+#[derive(Default)]
+struct ChainProjection {
+    /// 是否回放到了全量包（id 裸时间=0）。只有全量包到手才允许整份替换；
+    /// 链上仅有增量包时整份替换会误删未变化的行，此时只跳过投影。
+    has_full: bool,
+    /// user id → (password,name,phone,email)
+    users: std::collections::BTreeMap<i64, (String, String, String, String)>,
+    /// department id → (name,parent_id)
+    departments: std::collections::BTreeMap<i64, (String, i64)>,
+    /// (user id, department id) 成员关系
+    members: std::collections::BTreeSet<(i64, i64)>,
+    /// terminal id → 10 列锚点/归属/审计（machine_guid/system_uuid 为 BLOB 字节）
+    terminals: std::collections::BTreeMap<i64, TerminalProjection>,
+}
+
+#[derive(Default)]
+struct TerminalProjection {
+    machine_guid: Vec<u8>,
+    system_uuid: Vec<u8>,
+    cpu: i64,
+    owner: i64,
+    owner_suffix: String,
+    state: i64,
+    edit_mask: i64,
+    last_hello: i64,
+    audit: String,
+}
+
+/// JSON 数字或十进制字符串 → i64（链库 HR/IT 包里 id 是数字，快照里是字符串）。
+fn chain_i64(v: Option<&serde_json::Value>) -> Option<i64> {
+    match v {
+        Some(serde_json::Value::Number(n)) => n.as_i64(),
+        Some(serde_json::Value::String(s)) => s.parse().ok(),
+        _ => None,
+    }
+}
+
+fn chain_text(v: Option<&serde_json::Value>) -> String {
+    match v {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// 读一条资源链（`chain.deltas` 按 resource_id 分区）并回放：全量包清底、增量包叠加。
+///
+/// 每条 payload 是 `Delta` 的 wire JSON，`Delta::payload` 内是 `Vec<RawChange>`，
+/// 每个 `RawChange.payload` 再解出业务 doc（HR=user / IT=asset）。按 seq 升序回放：
+/// - 全量包（`id` 裸时间为 0）：清空该资源的投影集合后整份装入；
+/// - 增量包：按 `op` 叠加（Insert/Update 覆盖、Delete 移除）。
+fn replay_resource_chain(conn: &Connection, resource_id: crate::DefaultId) -> Result<ChainProjection> {
+    use crate::model::{block_id_to_wire, ChangeOp, Delta, RawChange};
+
+    let mut out = ChainProjection::default();
+    let rid_wire = block_id_to_wire(resource_id.as_i64());
+    let payloads: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT payload FROM chain.deltas WHERE resource_id=?1 ORDER BY seq ASC",
+        )?;
+        stmt.query_map(params![rid_wire], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+
+    for text in payloads {
+        let delta: Delta = match serde_json::from_str(&text) {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
+        let is_full = delta.id.time_bits() == 0;
+        let changes: Vec<RawChange> = match delta.into_value() {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        if is_full {
+            out.has_full = true;
+            match resource_id {
+                crate::model::RESOURCE_ID_HR => {
+                    out.users.clear();
+                    out.departments.clear();
+                    out.members.clear();
+                }
+                crate::model::RESOURCE_ID_IT => out.terminals.clear(),
+                _ => {}
+            }
+        }
+        for ch in changes {
+            let doc: serde_json::Value = match serde_json::from_slice(&ch.payload) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            let kind = doc.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+            let delete = ch.op == ChangeOp::Delete;
+            match (resource_id, kind) {
+                (crate::model::RESOURCE_ID_HR, "user") => {
+                    let Some(uid) = chain_i64(doc.get("user").and_then(|u| u.get("id"))) else {
+                        continue;
+                    };
+                    // 先清该用户旧成员关系，再按本次 doc 重建（整行快照语义）。
+                    out.members.retain(|(u, _)| *u != uid);
+                    if delete {
+                        out.users.remove(&uid);
+                        continue;
+                    }
+                    let u = doc.get("user").unwrap();
+                    out.users.insert(
+                        uid,
+                        (
+                            chain_text(u.get("password")),
+                            chain_text(u.get("name")),
+                            chain_text(u.get("phone")),
+                            chain_text(u.get("email")),
+                        ),
+                    );
+                    if let Some(depts) = doc.get("departments").and_then(|d| d.as_array()) {
+                        for d in depts {
+                            if let Some(did) = chain_i64(d.get("id")) {
+                                out.departments.insert(
+                                    did,
+                                    (
+                                        chain_text(d.get("name")),
+                                        chain_i64(d.get("parent_id")).unwrap_or(crate::model::DEPARTMENT_ROOT_ID),
+                                    ),
+                                );
+                                out.members.insert((uid, did));
+                            }
+                        }
+                    }
+                }
+                (crate::model::RESOURCE_ID_IT, "asset") => {
+                    let Some(tid) = chain_i64(doc.get("terminal").and_then(|t| t.get("id"))) else {
+                        continue;
+                    };
+                    if delete {
+                        out.terminals.remove(&tid);
+                        continue;
+                    }
+                    let t = doc.get("terminal").unwrap();
+                    out.terminals.insert(
+                        tid,
+                        TerminalProjection {
+                            machine_guid: crate::util::guid_text_to_blob(&chain_text(t.get("machine_guid"))),
+                            system_uuid: crate::util::guid_text_to_blob(&chain_text(t.get("system_uuid"))),
+                            cpu: chain_i64(t.get("cpu")).unwrap_or(0),
+                            owner: chain_i64(t.get("owner")).unwrap_or(0),
+                            owner_suffix: chain_text(t.get("owner_suffix")),
+                            state: chain_i64(t.get("state")).unwrap_or(0),
+                            edit_mask: chain_i64(t.get("edit_mask")).unwrap_or(0),
+                            last_hello: chain_i64(t.get("last_hello")).unwrap_or(0),
+                            audit: chain_text(t.get("audit")),
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 服务器运行期：从增量链 HR/IT 包解析出派生副本并投影到中心库（main）。
+///
+/// 设计口径（2026-12-20 用户定调）：HR/IT 源库归拥有者本地，服务器拿不到；
+/// 拥有者把编辑压缩成增量上传 chain.deltas，服务器读链提取人员/部门/设备锚点投影到
+/// 中心库——这才是「服务器从链库提取到中心库」的权威路径，取代旧版直接读本地 hr 表。
+/// - users / departments / department_members ← `chain.deltas` HR 包（整份替换，保留种子）；
+/// - terminals（10 列锚点+归属+审计）← `chain.deltas` IT 包（按 id UPSERT，不误删握手建档设备）。
+/// 种子账号 1/11 不在链库包里、投影不会带走。
+pub fn project_sources(conn: &mut Connection) -> Result<()> {
+    let proj = replay_resource_chain(&*conn, crate::model::RESOURCE_ID_HR)?;
+    // 没有全量包（只有增量或空链）时整份替换会误删全部人员——跳过，等全量包到齐。
+    if proj.has_full {
+        let tx = conn.transaction().context("开启中心库投影事务失败")?;
+        // 人员/部门全量替换：先清掉非种子旧行，再整份写入链库解析结果。
+        tx.execute(
+            &format!("DELETE FROM main.users WHERE id NOT IN ({ASSET_ANON_ID},{PANGU_ID})"),
+            [],
+        )
+        .context("清理中心库旧人员失败")?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO main.users (id,password,name,phone,email)
+                 VALUES (?1,?2,?3,?4,?5)",
+            )?;
+            for (id, (password, name, phone, email)) in &proj.users {
+                stmt.execute(params![id, password, name, phone, email])?;
+            }
+        }
+        tx.execute("DELETE FROM main.departments", [])
+            .context("清理中心库旧部门失败")?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO main.departments (id,name,parent_id) VALUES (?1,?2,?3)",
+            )?;
+            for (id, (name, parent)) in &proj.departments {
+                stmt.execute(params![id, name, parent])?;
+            }
+        }
+        tx.execute("DELETE FROM main.department_members", [])
+            .context("清理中心库旧部门成员失败")?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR IGNORE INTO main.department_members (user_id,dept_id) VALUES (?1,?2)",
+            )?;
+            for (uid, did) in &proj.members {
+                stmt.execute(params![uid, did])?;
+            }
+        }
+        tx.commit().context("提交中心库人员/部门投影失败")?;
+    }
+
+    // 设备锚点：IT 包按 id UPSERT，不整表删除——握手建档但暂未进 IT 包的设备要保留。
+    let proj = replay_resource_chain(&*conn, crate::model::RESOURCE_ID_IT)?;
+    if proj.has_full {
+        let tx = conn.transaction().context("开启设备锚点投影事务失败")?;
+        {
+            let mut find_by_guid = tx.prepare(
+                "SELECT id FROM main.terminals WHERE machine_guid=?1 LIMIT 1",
+            )?;
+            let mut update_by_guid = tx.prepare(
+                "UPDATE main.terminals SET system_uuid=?1,cpu=?2,owner=?3,owner_suffix=?4, \
+                 state=?5,edit_mask=?6,last_hello=?7,audit=?8 WHERE id=?9",
+            )?;
+            let mut insert = tx.prepare(
+                "INSERT INTO main.terminals \
+                 (id,machine_guid,system_uuid,cpu,owner,owner_suffix,state,edit_mask,last_hello,audit) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            )?;
+            for (id, t) in &proj.terminals {
+                // 设备认定口径 = MachineGuid（与握手/流程一致）：包里 id 与中心库历史 id
+                // 可能不同（同一机器两套 id），按 GUID 命中则更新既有行、保留中心库 id，
+                // 避免同一台设备投影出两行。
+                let existing: Option<i64> = if t.machine_guid.is_empty() {
+                    None
+                } else {
+                    find_by_guid.query_row([&t.machine_guid], |r| r.get(0)).ok()
+                };
+                if let Some(existing_id) = existing {
+                    update_by_guid.execute(params![
+                        t.system_uuid, t.cpu, t.owner, t.owner_suffix, t.state,
+                        t.edit_mask, t.last_hello, t.audit, existing_id
+                    ])?;
+                } else {
+                    insert.execute(params![
+                        id, t.machine_guid, t.system_uuid, t.cpu, t.owner, t.owner_suffix,
+                        t.state, t.edit_mask, t.last_hello, t.audit
+                    ])?;
+                }
+            }
+        }
+        tx.commit().context("提交设备锚点投影失败")?;
+    }
     Ok(())
 }
 
@@ -801,7 +1061,7 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
     Ok(conn)
 }
 
-/// 探测身份库结构版本：terminals 为 11 列 = slim 版（生产在用）；25 列 = full 版。
+/// 探测身份库结构版本：terminals 为 10 列 = slim 版（生产在用）；24 列 = full 版。
 /// monitors 表已随 IT 资产副本废除，不能再作为版本判据。
 fn is_slim_db(conn: &Connection) -> bool {
     let cols: Vec<String> = conn
@@ -812,7 +1072,7 @@ fn is_slim_db(conn: &Connection) -> bool {
                 .unwrap_or_default()
         })
         .unwrap_or_default();
-    cols.len() <= 11
+    cols.len() <= 10
 }
 
 /// 服务端入口：按环境变量 `A11_DB`（缺省 `a11_center.db`）打开既有身份库。
@@ -1048,7 +1308,7 @@ mod tests {
         let mut ids = crate::model::SystemTimeId::new(0);
         let conn = create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
 
-        // terminals 瘦身 11 列；IT 资产副本（monitors/it_terminals/it_assets）已废除。
+        // terminals 瘦身 10 列；IT 资产副本（monitors/it_terminals/it_assets）已废除。
         let t_cols: Vec<String> = conn
             .prepare("PRAGMA main.table_info(terminals)")
             .unwrap()
@@ -1056,7 +1316,7 @@ mod tests {
             .unwrap()
             .collect::<std::result::Result<Vec<_>, _>>()
             .unwrap();
-        assert_eq!(t_cols.len(), 11, "terminals 瘦身应为 11 列：{t_cols:?}");
+        assert_eq!(t_cols.len(), 10, "terminals 瘦身应为 10 列：{t_cols:?}");
         assert!(!t_cols.iter().any(|c| c == "terminal_kind"));
         for gone in ["monitors", "it_terminals", "it_assets"] {
             let n: i64 = conn
@@ -1128,7 +1388,7 @@ mod tests {
             assert!(p.exists(), "库文件缺失：{}", p.display());
         }
         assert!(!message_db_path(db_path.to_str().unwrap()).exists(), "会话库已废除，不应建");
-        // IT 源库必须是完整 25 列 terminals（补录函数写全部资产列），不是 slim 11 列。
+        // IT 源库必须是完整 24 列 terminals（补录函数写全部资产列），不是 slim 10 列。
         let it_cols: Vec<String> = conn
             .prepare("PRAGMA res.table_info(terminals)")
             .unwrap()
@@ -1136,7 +1396,7 @@ mod tests {
             .unwrap()
             .filter_map(|r| r.ok())
             .collect();
-        assert_eq!(it_cols.len(), 25, "IT 源库 terminals 应为 full 25 列：{it_cols:?}");
+        assert_eq!(it_cols.len(), 24, "IT 源库 terminals 应为 full 24 列：{it_cols:?}");
         // 旧四源库文件不再创建（资源管理源已并入中心、日志源改名信息中心）。
         assert!(!db_path.with_file_name("a11_resource.db").exists(), "不应再建 a11_resource.db");
         assert!(!db_path.with_file_name("a11_log.db").exists(), "不应再建 a11_log.db");
@@ -1372,7 +1632,7 @@ mod tests {
     }
 
     #[test]
-    fn terminals_store_owner_department_as_i64_ids() {
+    fn terminals_store_owner_as_i64_id_and_no_department() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(&identity_schema()).unwrap();
         let cols: Vec<(String, String)> = conn
@@ -1382,31 +1642,30 @@ mod tests {
             .unwrap()
             .collect::<std::result::Result<Vec<_>, rusqlite::Error>>()
             .unwrap();
-        for name in ["terminal_kind", "department", "owner", "purchase_date"] {
+        for name in ["terminal_kind", "owner", "purchase_date"] {
             assert!(
                 cols.iter().any(|(n, t)| n == name && t == "INTEGER"),
                 "terminals.{name} 应为 INTEGER(i64)"
             );
         }
         assert!(
+            !cols.iter().any(|(n, _)| n == "department"),
+            "部门归属已走 department_members 反查，terminals 不应再存 department"
+        );
+        assert!(
             !cols.iter().any(|(n, _)| n == "disk_capacity"),
             "硬盘容量已移入 terminal_disks，主表不应再存 disk_capacity"
         );
-        let dept_id = 0x0004i64 << 48;
         let user_id = 850123456789i64;
         conn.execute(
-            "INSERT INTO terminals (id, department, owner) VALUES (?1, ?2, ?3)",
-            params![1i64, dept_id, user_id],
+            "INSERT INTO terminals (id, owner) VALUES (?1, ?2)",
+            params![1i64, user_id],
         )
         .unwrap();
-        let got: (i64, i64) = conn
-            .query_row(
-                "SELECT department, owner FROM terminals WHERE id=1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+        let got: i64 = conn
+            .query_row("SELECT owner FROM terminals WHERE id=1", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(got, (dept_id, user_id));
+        assert_eq!(got, user_id);
     }
 
     #[test]
@@ -1426,8 +1685,8 @@ mod tests {
             let conn = create_db_at(&path_s, &mut ids).unwrap();
             conn.execute(
                 "INSERT INTO main.terminals \
-                 (id,machine_guid,system_uuid,cpu,department,owner,owner_suffix,state,edit_mask,last_hello,audit) \
-                 VALUES (?1,x'','',0,0,0,'',0,0,0,'[]')",
+                 (id,machine_guid,system_uuid,cpu,owner,owner_suffix,state,edit_mask,last_hello,audit) \
+                 VALUES (?1,x'','',0,0,'',0,0,0,'[]')",
                 params![crate::terminal::TERMINAL_FALLBACK_ID],
             )
             .unwrap();
@@ -1555,10 +1814,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 架构回归：人事源库（hr）写入 → 投影 → 身份副本（main）得到人员/部门；
-    /// 设备由握手 / IT 确认流程直接写 11 列 terminals，不再经 it_terminals 回投影。
+    /// 建库期投影：人事源库（hr）写入 → project_sources_from_hr → 身份副本（main）得到人员/部门；
+    /// 设备由握手 / IT 确认流程直接写 10 列 terminals，不再经 it_terminals 回投影。
     #[test]
-    fn project_sources_builds_identity_copy_from_hr() {
+    fn project_sources_from_hr_builds_identity_copy() {
         let dir = std::env::temp_dir().join(format!(
             "a11_project_sources_test_{}_{}",
             std::process::id(),
@@ -1588,23 +1847,28 @@ mod tests {
             "INSERT INTO hr.department_members (user_id,dept_id) VALUES (?1,?2)",
             params![uid, did],
         ).unwrap();
-        // IT 确认流程直接写 11 列 terminals（锚点 + 归属）；it_terminals 已废除。
+        // IT 确认流程直接写 10 列 terminals（锚点 + 归属）；it_terminals 已废除。
         let tid = ids.next_id(IdKind::Terminal).as_i64();
         conn.execute(
             "INSERT INTO main.terminals \
-             (id,machine_guid,system_uuid,cpu,department,owner,owner_suffix,state,edit_mask,last_hello,audit) \
-             VALUES (?1,x'0102030405060708090A0B0C0D0E0F10',x'',0,?2,?3,'',0,0,0,'[]')",
-            params![tid, did, uid],
+             (id,machine_guid,system_uuid,cpu,owner,owner_suffix,state,edit_mask,last_hello,audit) \
+             VALUES (?1,x'0102030405060708090A0B0C0D0E0F10',x'',0,?2,'',0,0,0,'[]')",
+            params![tid, uid],
         ).unwrap();
 
-        project_sources(&conn).unwrap();
+        project_sources_from_hr(&conn).unwrap();
 
-        // 身份副本得到人员/部门/归属，但不保留资产列。
-        let (name, dept, owner): (String, i64, i64) = conn.query_row(
-            "SELECT u.name, t.department, t.owner FROM main.users u \
+        // 身份副本得到人员/归属，但不保留资产列；部门走 department_members 反查。
+        let (name, owner): (String, i64) = conn.query_row(
+            "SELECT u.name, t.owner FROM main.users u \
              JOIN main.terminals t ON t.owner=u.id WHERE u.id=?1",
             params![uid],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        let dept: i64 = conn.query_row(
+            "SELECT dept_id FROM main.department_members WHERE user_id=?1 LIMIT 1",
+            params![uid],
+            |r| r.get(0),
         ).unwrap();
         assert_eq!(name, "张三");
         assert_eq!(dept, did);
@@ -1623,6 +1887,128 @@ mod tests {
             "SELECT COUNT(*) FROM main.users WHERE id IN (?1,?2)",
             params![ASSET_ANON_ID, PANGU_ID],
             |r| r.get(0),
+        ).unwrap();
+        assert_eq!(n, 2);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 运行期投影（用户 2026-12-20 定调）：服务器读 chain.deltas 的 HR/IT 全量包，
+    /// 解析出人员/部门/设备锚点写进中心副本——服务器不再依赖本地 hr 源库数据。
+    #[test]
+    fn project_sources_reads_hr_and_it_full_blocks_from_chain() {
+        use crate::model::{
+            block_id_to_wire, ChangeOp, Delta, RawChange, RESOURCE_ID_HR, RESOURCE_ID_IT,
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "a11_chain_project_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let id_path = dir.join("a11_center.db");
+        let path_s = id_path.to_string_lossy().to_string();
+        let mut ids = SystemTimeId::new(0);
+        let mut conn = create_db_at_slim(&path_s, &mut ids).unwrap();
+
+        let uid = ids.next_id(IdKind::User).as_i64();
+        let did = ids.next_id(IdKind::Department).as_i64();
+        let tid = ids.next_id(IdKind::Terminal).as_i64();
+        let pkg_tid = ids.next_id(IdKind::Terminal).as_i64(); // IT 包里的 id 与中心库历史 id 不同
+        let guid = "0a0b0c0d0e0f10111213141516171819";
+        let uuid = "1a1b1c1d1e1f20212223242526272829";
+        // 中心库预置一台同 GUID、旧 id 的设备（历史遗留：两套 id 生成）。
+        conn.execute(
+            "INSERT INTO main.terminals \
+             (id,machine_guid,system_uuid,cpu,owner,owner_suffix,state,edit_mask,last_hello,audit) \
+             VALUES (?1,?2,x'',0,0,'',0,0,0,'[]')",
+            params![tid, crate::util::guid_text_to_blob(guid)],
+        ).unwrap();
+
+        // 构造 HR 全量包：一名员工 + 一个部门（与 dispatch::hr_payload 同构）。
+        let hr_doc = serde_json::json!({
+            "kind": "user",
+            "user": {"id": uid, "password": "hash", "name": "李四", "phone": "138", "email": "li@x.cn"},
+            "departments": [{"id": did, "name": "市场部", "parent_id": DEPARTMENT_ROOT_ID}],
+            "staff": null,
+        });
+        let hr_changes = vec![RawChange::new(ChangeOp::Update, RESOURCE_ID_HR.as_i64(), hr_doc.to_string().into_bytes())];
+        let hr_block = Delta::from_value(
+            RESOURCE_ID_HR,
+            crate::model::SystemTimeId::new(0).to_id(IdKind::Delta),
+            crate::model::SystemTimeId::new(1000).to_id(IdKind::Delta),
+            &hr_changes,
+        ).unwrap();
+
+        // 构造 IT 全量包：一台设备锚点（与 dispatch::it_payload 同构）。
+        let it_doc = serde_json::json!({
+            "kind": "asset",
+            "terminal": {
+                "id": pkg_tid, "machine_guid": guid, "system_uuid": uuid, "cpu": 7,
+                "owner": uid, "owner_suffix": "", "state": 0, "edit_mask": 0,
+                "last_hello": 2000, "audit": "[]",
+            },
+            "asset": null,
+        });
+        let it_changes = vec![RawChange::new(ChangeOp::Update, RESOURCE_ID_IT.as_i64(), it_doc.to_string().into_bytes())];
+        let it_block = Delta::from_value(
+            RESOURCE_ID_IT,
+            crate::model::SystemTimeId::new(0).to_id(IdKind::Delta),
+            crate::model::SystemTimeId::new(1000).to_id(IdKind::Delta),
+            &it_changes,
+        ).unwrap();
+
+        for block in [&hr_block, &it_block] {
+            conn.execute(
+                "INSERT INTO chain.deltas (resource_id,id,next_id,payload,created_at) \
+                 VALUES (?1,'0',?2,?3,1)",
+                params![
+                    block_id_to_wire(block.resource_id.as_i64()),
+                    block_id_to_wire(block.next_id.time_bits()),
+                    serde_json::to_string(block).unwrap(),
+                ],
+            ).unwrap();
+        }
+
+        project_sources(&mut conn).unwrap();
+
+        // 人员/部门/成员关系从 HR 包还原。
+        let (name, phone): (String, String) = conn.query_row(
+            "SELECT name,phone FROM main.users WHERE id=?1",
+            params![uid], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        assert_eq!(name, "李四");
+        assert_eq!(phone, "138");
+        let dept: i64 = conn.query_row(
+            "SELECT dept_id FROM main.department_members WHERE user_id=?1",
+            params![uid], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(dept, did);
+        let dname: String = conn.query_row(
+            "SELECT name FROM main.departments WHERE id=?1", params![did], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(dname, "市场部");
+
+        // 设备锚点按 MachineGuid 命中既有行（保留中心库历史 id=tid，不新增 pkg_tid 行）。
+        let (owner, last_hello, suuid): (i64, i64, Vec<u8>) = conn.query_row(
+            "SELECT owner,last_hello,system_uuid FROM main.terminals WHERE id=?1",
+            params![tid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).unwrap();
+        assert_eq!(owner, uid, "包里的 owner 应更新到同 GUID 的既有设备");
+        assert_eq!(last_hello, 2000);
+        assert_eq!(suuid, crate::util::guid_text_to_blob(uuid));
+        let term_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM main.terminals", [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(term_count, 1, "同 GUID 设备不应因投影产生第二行");
+
+        // 种子账号未被投影冲掉。
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM main.users WHERE id IN (?1,?2)",
+            params![ASSET_ANON_ID, PANGU_ID], |r| r.get(0),
         ).unwrap();
         assert_eq!(n, 2);
         drop(conn);

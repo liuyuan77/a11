@@ -29,7 +29,7 @@ pub(crate) fn login(
     session: &Arc<Session>,
     id: &str,
     password: &str,
-    device_id: &str,
+    machine_guid: &str,
     peer_ip: &str,
 ) -> Result<Vec<ServerMsg>> {
     use a11::db::{parse_login_number, NUMBER_LIMIT};
@@ -97,7 +97,7 @@ pub(crate) fn login(
     }
     // 设备身份是登录的必要条件（用户 2026-12-07 定调）：拥有人完整权限、
     // 被授权人只读（写权不随授权转移）、未确认设备只放行「提交确认」。1 号仅保留 collector 匿名通道。
-    let device = match crate::api_device::resolve_device(state, id_raw, device_id) {
+    let device = match crate::api_device::resolve_device(state, id_raw, machine_guid) {
         Ok(d) => d,
         Err(e) => {
             state.audit(

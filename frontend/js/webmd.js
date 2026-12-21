@@ -73,7 +73,8 @@ const WebMd = {
     list.innerHTML = this.files.map((f) => {
       const active = f.name === this.path ? ' active' : '';
       const size = f.size < 1024 ? f.size + ' B' : (f.size / 1024).toFixed(1) + ' KB';
-      const time = f.modified ? new Date(f.modified).toLocaleDateString('zh-CN', { timeZone: SYSTEM_TZ }) : '';
+      // modified 是文件系统 Unix 毫秒（api_md.rs 取 UNIX_EPOCH），走显示工具带 timeZone，不加 const-time 偏移。
+      const time = DisplayTime.date(f.modified);
       return `<div class="md-item${active}" data-md-name="${esc(f.name)}">
         <div class="md-item-name">${esc(f.name)}</div>
         <div class="md-item-meta">${time} · ${size}</div>

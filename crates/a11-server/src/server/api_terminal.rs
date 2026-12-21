@@ -10,7 +10,7 @@
 //! 上报值须先经 `a11::terminal` 规范化（GUID 小写、MAC 统一 `AA-BB-...`、
 //! 序列号大写），比较全部基于规范化后的值。
 //!
-//! **瘦身库适配（2026-12-14 收口）**：身份库 terminals 只留 11 列（4 锚点 + 归属 +
+//! **瘦身库适配（2026-12-14 收口）**：身份库 terminals 只留 10 列（4 锚点 + 归属 +
 //! 状态审计）；IT 资产关系副本（it_assets / it_terminals / monitors）已全部废除，
 //! 资产信息随 0 包进 `chain.deltas`。本模块只做**设备认定**，不写任何资产副本。
 //! `os_install_time` 的 bit1 软件ID变化判定从 `chain.deltas` 增量读取
@@ -76,7 +76,7 @@ fn stored_install_time(db: &rusqlite::Connection, tid: i64) -> i64 {
 
 /// 处理 `TerminalHello`：认定或登记设备，返回 `TerminalAck`。
 ///
-/// IT 资产副本已废除（2026-12-14 收口），认定状态机直接读写 11 列 `main.terminals`
+/// IT 资产副本已废除（2026-12-14 收口），认定状态机直接读写 10 列 `main.terminals`
 /// 与 macs/disks 锚点表，不再同步任何 IT 资产关系副本。
 pub(crate) fn terminal_hello(
     state: &AppState,
@@ -210,7 +210,7 @@ fn terminal_hello_inner(
                 || to_raw_id(&state.new_id(a11::model::IdKind::Disk)).unwrap_or(0),
             )?;
         }
-        // 瘦身库只写主表 11 列中的可变部分：state / last_hello / audit。
+        // 瘦身库只写主表 10 列中的可变部分：state / last_hello / audit。
         // 资产字段（cpu_model 等）由 IT 合并后的流程增量投影到 main.it_assets，不在此写。
         db.execute(
             "UPDATE terminals SET state=?1, last_hello=?2, audit=?3 WHERE id=?4",
@@ -576,9 +576,9 @@ mod tests {
         {
             let db = state.db.lock().unwrap();
             db.execute(
-                "INSERT INTO terminals (id,machine_guid,system_uuid,cpu,department,owner,\
+                "INSERT INTO terminals (id,machine_guid,system_uuid,cpu,owner,\
                  owner_suffix,state,edit_mask,last_hello,audit) \
-                 VALUES (?1,?2,?3,?4,0,0,'',0,0,0,'[]')",
+                 VALUES (?1,?2,?3,?4,0,'',0,0,0,'[]')",
                 params![
                     tid.parse::<i64>().unwrap(),
                     guid_text_to_blob(guid),

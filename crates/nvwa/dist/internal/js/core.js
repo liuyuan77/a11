@@ -11,6 +11,15 @@
    cookie 由 Rust cookie jar 维护。外链网页壳该标记为 false，行为完全不变。 */
 const INTERNAL = typeof window !== 'undefined' && window.__A11_INTERNAL__ === true;
 
+/* ---------- 女娲离线版：隐藏背景舞台的「配套工具」下载区 ----------
+   外链网页版里这两个 chip 是浏览器用户获取客户端/采集器的有效入口，保留；
+   但女娲离线版（内部页）用户已经在客户端内，「下载女娲桌面 / 终端信息采集」
+   是摆设（点开只是本地副本下载），因此在内部页直接移除整块。 */
+if (INTERNAL && typeof document !== 'undefined') {
+  const stageTools = document.querySelector('.stage-tools');
+  if (stageTools) stageTools.remove();
+}
+
 /* ---------- 系统时区（前端唯一来源）----------
    与 Rust 侧 `a11::system::SYSTEM_TZ_OFFSET_MS` 一个口径：北京时间 UTC+8。
    规则：**凡是对本机时间做格式化（toLocale*），必须显式带 timeZone**。
@@ -223,6 +232,30 @@ async function itDraftLoad(flow) {
 async function itDraftSave(flow, fields) {
   if (!INTERNAL || !window.__TAURI__) throw 'IT 保存仅在女娲内部页面可用';
   return window.__TAURI__.core.invoke('it_draft_save', { flow, fields });
+}
+
+/** 品牌预判：原始「品牌及型号」串 → 预选品牌 + 型号 + 背景色档位（只读，本地判例库）。 */
+async function itBrandPreview(raw) {
+  if (!INTERNAL || !window.__TAURI__) throw '品牌预判仅在女娲内部页面可用';
+  return window.__TAURI__.core.invoke('it_brand_preview', { raw });
+}
+
+/** CPU 型号简化预判：采集长串 → 简化建议 + 背景色档位（只读，本地判例库）。 */
+async function itCpuPreview(raw) {
+  if (!INTERNAL || !window.__TAURI__) throw 'CPU 简化预判仅在女娲内部页面可用';
+  return window.__TAURI__.core.invoke('it_cpu_preview', { raw });
+}
+
+/** GPU 型号简化预判：采集原始串 → 简化建议 + 背景色档位（只读，本地判例库，采集层不碰）。 */
+async function itGpuPreview(raw) {
+  if (!INTERNAL || !window.__TAURI__) throw 'GPU 简化预判仅在女娲内部页面可用';
+  return window.__TAURI__.core.invoke('it_gpu_preview', { raw });
+}
+
+/** 操作系统预判：采集原文 → Win10/Win11 二选一建议 + 背景色档位（只读，旧代码判定）。 */
+async function itOsPreview(raw) {
+  if (!INTERNAL || !window.__TAURI__) throw '操作系统预判仅在女娲内部页面可用';
+  return window.__TAURI__.core.invoke('it_os_preview', { raw });
 }
 
 /** 部门树根节点 id：Department kind(0x0004) 高位 + time 0，十进制串。 */

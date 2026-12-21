@@ -58,8 +58,8 @@ pub(crate) fn handle_msg(
         ClientMsg::Login {
             id,
             password,
-            device_id,
-        } => api_auth::login(state, token, session, &id, &password, &device_id, peer_ip),
+            machine_guid,
+        } => api_auth::login(state, token, session, &id, &password, &machine_guid, peer_ip),
         ClientMsg::Logout => api_auth::logout(state, token, session),
         ClientMsg::Resume => resume(state, session),
         ClientMsg::ChangePassword { old_password, new_password } => {
@@ -101,7 +101,7 @@ pub(crate) fn handle_msg(
             resource_id,
             to_owner,
             to_terminal,
-            device_id,
+            machine_guid,
             note,
         } => api_migration::propose_migration(
             state,
@@ -109,31 +109,31 @@ pub(crate) fn handle_msg(
             &resource_id,
             &to_owner,
             &to_terminal,
-            &device_id,
+            &machine_guid,
             &note,
         ),
         ClientMsg::AcceptMigration {
             migration_id,
-            device_id,
-        } => api_migration::accept_migration(state, session, &migration_id, &device_id),
+            machine_guid,
+        } => api_migration::accept_migration(state, session, &migration_id, &machine_guid),
         ClientMsg::RejectMigration {
             migration_id,
             reason,
         } => api_migration::reject_migration(state, session, &migration_id, &reason),
         ClientMsg::SealMigration {
             migration_id,
-            device_id,
+            machine_guid,
             delta,
-        } => api_migration::seal_migration(state, session, &migration_id, &device_id, &delta),
+        } => api_migration::seal_migration(state, session, &migration_id, &machine_guid, &delta),
         ClientMsg::ConfirmMigration {
             migration_id,
-            device_id,
+            machine_guid,
             cursor,
-        } => api_migration::confirm_migration(state, session, &migration_id, &device_id, &cursor),
+        } => api_migration::confirm_migration(state, session, &migration_id, &machine_guid, &cursor),
         ClientMsg::CommitMigration {
             migration_id,
-            device_id,
-        } => api_migration::commit_migration(state, session, &migration_id, &device_id),
+            machine_guid,
+        } => api_migration::commit_migration(state, session, &migration_id, &machine_guid),
         ClientMsg::CancelMigration {
             migration_id,
             reason,
@@ -145,16 +145,16 @@ pub(crate) fn handle_msg(
         ClientMsg::ListMigrations {} => api_migration::list_migrations(state, session),
 
         // 人事增量链（拥有者上传 / 读者拉取；服务器只暂存、不合并）
-        ClientMsg::PushHrDelta { device_id, delta } => {
-            api_sync::push_hr_block(state, session, &device_id, &delta)
+        ClientMsg::PushHrDelta { machine_guid, delta } => {
+            api_sync::push_hr_block(state, session, &machine_guid, &delta)
         }
         ClientMsg::PullHrDeltas { since, limit } => {
             api_sync::pull_hr_blocks(state, session, &since, limit)
         }
 
         // IT 资源增量 + 身份库副本增量（服务器读者投影底座）
-        ClientMsg::PushItDelta { device_id, delta } => {
-            api_resource::push_it_block(state, session, &device_id, &delta)
+        ClientMsg::PushItDelta { machine_guid, delta } => {
+            api_resource::push_it_block(state, session, &machine_guid, &delta)
         }
         ClientMsg::PullItDeltas { since, limit } => {
             api_resource::pull_it_blocks(state, session, &since, limit)
@@ -169,18 +169,18 @@ pub(crate) fn handle_msg(
         }
 
         // 终端确认流程（1 号发 / IT 拥有者拉 / 拥有者设备合并回写）；服务器只缓存转发
-        ClientMsg::SubmitFlow { device_id, delta } => {
-            api_flow::submit_flow(state, session, &device_id, &delta)
+        ClientMsg::SubmitFlow { machine_guid, delta } => {
+            api_flow::submit_flow(state, session, &machine_guid, &delta)
         }
         ClientMsg::PullFlows { since, limit } => {
             api_flow::pull_flows(state, session, &since, limit)
         }
         ClientMsg::ResolveFlow {
             flow_id,
-            device_id,
+            machine_guid,
             delta,
             owner,
-        } => api_flow::resolve_flow(state, session, &flow_id, &device_id, &delta, &owner),
+        } => api_flow::resolve_flow(state, session, &flow_id, &machine_guid, &delta, &owner),
 
         // 资源绑定（拥有人登录后勾选「哪些资源用这台设备改」）
         ClientMsg::ListUnboundResources {} => {
@@ -188,8 +188,8 @@ pub(crate) fn handle_msg(
         }
         ClientMsg::BindResource {
             resource_id,
-            device_id,
-        } => api_resource::bind_resource(state, session, &resource_id, &device_id),
+            machine_guid,
+        } => api_resource::bind_resource(state, session, &resource_id, &machine_guid),
 
         // 设备使用授权（拥有人把本机开放给他人只读使用；授权不转移写权）
         ClientMsg::GrantDeviceUser { user_id } => {

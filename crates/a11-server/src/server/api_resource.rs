@@ -425,11 +425,11 @@ pub(crate) fn ensure_scope_resources(state: &AppState) -> Result<()> {
 pub(crate) fn push_it_block(
     state: &AppState,
     session: &Arc<Session>,
-    device_id: &str,
+    machine_guid: &str,
     block: &Delta,
 ) -> Result<Vec<ServerMsg>> {
     let uploader =
-        crate::api_sync::check_write_auth(state, session, device_id, RES_IT)?;
+        crate::api_sync::check_write_auth(state, session, machine_guid, RES_IT)?;
     ensure_tables(state)?;
 
     let is_full = block.id.time_bits() == 0;
@@ -461,7 +461,7 @@ pub(crate) fn push_it_block(
                 rid_wire,
                 block_id_to_wire(block.id.time_bits()),
                 block_id_to_wire(block.next_id.time_bits()),
-                payload, device_id, uploader, now
+                payload, machine_guid, uploader, now
             ],
         )?;
         tx.commit()?;
@@ -471,8 +471,8 @@ pub(crate) fn push_it_block(
     // it_terminals / it_assets / monitors 已废除，资产信息随 0 包进 chain.deltas。
     // 增量落链后只重投影人事副本（users/departments）；设备锚点由握手/确认直接维护。
     {
-        let db = state.db.lock().unwrap();
-        a11::db::project_sources(&db)?;
+        let mut db = state.db.lock().unwrap();
+        a11::db::project_sources(&mut *db)?;
     }
     state.audit(
         "it_block_projected",
@@ -480,7 +480,7 @@ pub(crate) fn push_it_block(
         &format!(
             "block_end={} device={}",
             block_id_to_wire(block.next_id.time_bits()),
-            device_id
+            machine_guid
         ),
     );
     // 服务器读者：IT 增量落库后重投影身份库全量包（幂等，链上恒 1 增量）。
@@ -566,12 +566,12 @@ pub(crate) fn bind_resource(
     state: &AppState,
     session: &Arc<Session>,
     resource_id: &str,
-    device_id: &str,
+    machine_guid: &str,
 ) -> Result<Vec<ServerMsg>> {
     let uploader = session.current_uid()?;
     let me = to_raw(&uploader)?;
-    if device_id.trim().is_empty() {
-        return Err(anyhow!("设备未认可：缺少 device_id"));
+    if machine_guid.trim().is_empty() {
+        return Err(anyhow!("设备未认可：缺少 machine_guid"));
     }
     let rid = resource_id
         .parse::<i64>()
@@ -579,7 +579,7 @@ pub(crate) fn bind_resource(
     ensure_scope_resources(state)?;
     let (tid, dev_owner) = {
         let db = state.db.lock().unwrap();
-        let (tid, owner, _state) = crate::api_sync::recognized_device(&db, device_id)?;
+        let (tid, owner, _state) = crate::api_sync::recognized_device(&db, machine_guid)?;
         (tid, owner)
     };
     if dev_owner != me {
@@ -622,7 +622,7 @@ pub(crate) fn bind_resource(
     );
     Ok(vec![ServerMsg::ResourceBound {
         resource_id: to_wire(rid),
-        device_id: device_id.trim().to_string(),
+        machine_guid: machine_guid.trim().to_string(),
     }])
 }
 

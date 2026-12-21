@@ -587,6 +587,32 @@
   font-family: var(--mono, monospace);
 }
 .it-field.ro input { background: #f2f4f7; color: #889; }
+/* 品牌预判：黄底=AI 低置信/新写法，IT 须谨慎；绿底=词典或判例高置信，可放心确认。
+   确认权永远在 IT——背景色只是提示，不锁定选择。 */
+.it-brand-ctrl { grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; }
+.it-brand-ctrl .it-brand-head { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; }
+.it-brand-ctrl .it-brand-head span { font-size: 11px; color: var(--muted); }
+.it-brand-badge { font-size: 10px; padding: 2px 7px; border-radius: 9px; font-weight: 600; }
+/* 颜色沿用旧 pc_ledger 标记结构体 SignalStatus：safe 绿 / caution 淡黄 #FFEB9C / danger 淡红 #FFC7CE */
+.it-brand-badge.safe { background: #d9f5e4; color: #0a7a45; }
+.it-brand-badge.caution { background: #ffeb9c; color: #7a5200; }
+.it-brand-badge.danger { background: #ffc7ce; color: #8b1c23; }
+.it-brand-row { display: flex; gap: 10px; }
+.it-brand-row > .it-field { flex: 0 0 44%; }
+.it-brand-row > .it-field:nth-child(2) { flex: 1; }
+.it-brand-ctrl select, .it-brand-ctrl input {
+  width: 100%; box-sizing: border-box; padding: 7px 9px; font-size: 12px;
+  border: 1px solid var(--line); border-radius: 7px; color: var(--ink);
+  font-family: var(--mono, monospace);
+}
+.it-brand-ctrl select.safe, .it-brand-ctrl input.safe { background: #eafaf1; }
+.it-brand-ctrl select.caution, .it-brand-ctrl input.caution { background: #ffeb9c; }
+.it-brand-ctrl select.danger, .it-brand-ctrl input.danger { background: #ffc7ce; }
+.it-brand-reason { font-size: 10px; color: var(--muted); margin-top: 6px; line-height: 1.5; }
+/* 采集原文：AI 判断依据的那一整串，明示给 IT 对照核对（品牌/CPU 两处共用）。 */
+.it-raw-line { font-size: 10px; color: var(--muted); margin-top: 5px; line-height: 1.5; word-break: break-all; }
+.it-raw-line code { font-family: var(--mono, monospace); background: var(--bg2, #f2f4f7); padding: 1px 5px; border-radius: 4px; color: var(--ink); }
+.it-brand-ctrl input[data-brand-select]::placeholder { color: #b55; }
 .it-form-foot { padding: 12px 18px; border-top: 1px solid var(--line); }
 .it-form-msg { font-size: 11px; color: var(--muted); line-height: 1.6; margin-bottom: 10px; }
 .it-form-msg.ok { color: #12864b; }

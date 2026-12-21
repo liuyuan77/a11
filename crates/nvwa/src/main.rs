@@ -30,7 +30,9 @@
 mod bridge;
 mod contacts_db;
 mod content_db;
+mod device_id;
 mod hr_actions;
+mod health;
 mod it_flow;
 mod md;
 mod offline;
@@ -173,7 +175,7 @@ fn open_main_url(app: &AppHandle, s: &Settings) -> Result<(), String> {
         .min_inner_size(900.0, 600.0)
         .on_page_load(move |w, _payload| {
             let lit = serde_json::to_string(&guid).unwrap_or_else(|_| "\"\"".to_string());
-            let _ = w.eval(&format!("window.__A11_DEVICE_ID__ = {lit};"));
+            let _ = w.eval(&format!("window.__A11_MACHINE_GUID__ = {lit};"));
         });
     if s.trust_self_signed {
         // WebView2 启动参数放行自签证书；默认参数一并保留（关闭部分系统 UI 接管）
@@ -195,11 +197,11 @@ fn enter_internal_mode(app: &AppHandle) -> Result<(), String> {
     } else {
         let s = Settings::load();
         // 注入标记 + 本机 MachineGuid：前端 core.js 据此切代码端通道，
-        // 登录、设备确认与资源绑定都用同一个 device_id（浏览器直连没有这个值，
+        // 登录、设备确认与资源绑定都用同一个 machine_guid（浏览器直连没有这个值，
         // 服务端会直接拒绝登录）。
         let dev = local_terminal().machine_guid.clone();
         let init = format!(
-            "window.__A11_INTERNAL__ = true; window.__A11_DEVICE_ID__ = {};",
+            "window.__A11_INTERNAL__ = true; window.__A11_MACHINE_GUID__ = {};",
             serde_json::to_string(&dev).unwrap_or_else(|_| "\"\"".to_string())
         );
         let mut builder = WebviewWindowBuilder::new(
@@ -243,6 +245,79 @@ fn with_webview_retry<F: Fn() -> Result<(), String>>(what: &str, f: F) -> Result
     }
     Err(last)
 }
+
+/// 正在自愈重建窗口时为 true：让 on_window_event 的 close 判断放行，
+/// 否则重建 main 窗会被 should_exit_on_close 误判为「关最后一个窗 = 退出」。
+static SELF_HEALING: AtomicBool = AtomicBool::new(false);
+
+/// 启动后健康检测 + 自愈（P0，针对白屏 #7）：
+/// 建窗成功后延时采样渲染进程，未起则关窗重建，最多 3 次；仍失败弹提示，不再静默。
+/// 在后台线程运行，不占 setup 路径；rebuild 用 run_on_main_thread 回到主线程操作窗口。
+fn spawn_health_watch(app: AppHandle, label: String) {
+    // 设置窗是纯本地页、不依赖服务器/离线凭据；它的 WebView2 冷启动偶发慢，
+    // 但重建无意义且会打断用户填地址，故不纳入自愈监控。
+    if label == "settings" {
+        return;
+    }
+    std::thread::spawn(move || {
+        // 第一阶段：只观察不干预。WebView2 冷启动实测可能 >3s（RDP/COM 激活更慢），
+        // 观察 4 轮 × 2s = 8s，绝大多数正常启动在这期间就绪。绝不误杀冷启动中的窗口。
+        for i in 1..=4 {
+            std::thread::sleep(std::time::Duration::from_millis(2000));
+            if health::has_webview_children(std::process::id()) {
+                health::log(&format!("健康检测通过：窗口 {label} 渲染进程就绪（观察第 {i} 次）"));
+                return;
+            }
+        }
+        health::log(&format!("窗口 {label} 观察 8s 渲染进程仍未起，尝试重建一次"));
+
+        // 第二阶段：只在确认长期未起后才重建一次；重建仍走原入口保证注入一致。
+        let app2 = app.clone();
+        let lbl = label.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        if app.run_on_main_thread(move || {
+            SELF_HEALING.store(true, Ordering::SeqCst);
+            if let Some(w) = app2.get_webview_window(&lbl) {
+                let _ = w.close();
+            }
+            let res = match lbl.as_str() {
+                "internal" => enter_internal_mode(&app2),
+                "main" => open_main(&app2),
+                _ => Ok(()),
+            };
+            SELF_HEALING.store(false, Ordering::SeqCst);
+            let _ = tx.send(res);
+        }).is_err() {
+            health::log("自愈重建派发到主线程失败");
+            return;
+        }
+        let _ = rx.recv();
+
+        // 第三阶段：重建后再给 8s 观察；仍失败才提示，不再静默白屏。
+        for i in 1..=4 {
+            std::thread::sleep(std::time::Duration::from_millis(2000));
+            if health::has_webview_children(std::process::id()) {
+                health::log(&format!("自愈成功：窗口 {label} 重建后渲染进程就绪（第 {i} 次）"));
+                return;
+            }
+        }
+        health::log(&format!("窗口 {label} 重建后仍无渲染进程，弹出提示"));
+        show_render_error_dialog();
+    });
+}
+
+/// WebView2 渲染引擎未就绪的最终兜底提示（Windows MessageBox，非静默）。
+#[cfg(windows)]
+fn show_render_error_dialog() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING, MB_OK};
+    let text: Vec<u16> = "渲染引擎未能启动，界面可能为空白。\n请退出女娲后重新打开；若反复出现请查看 nvwa_lifecycle.log。"
+        .encode_utf16().chain(std::iter::once(0)).collect();
+    let cap: Vec<u16> = "nvwa · 启动异常".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), cap.as_ptr(), MB_ICONWARNING | MB_OK); }
+}
+
+#[cfg(not(windows))]
+fn show_render_error_dialog() {}
 
 /// 后台握手：异步采指纹 → 发 `terminal_hello` → 在线认可才签发离线凭据。
 /// 用于网页版首次取得离线资格（约定时间从零开始）。失败静默留在网页壳。
@@ -307,7 +382,7 @@ fn spawn_device_check(app: AppHandle, s: Settings) {
             }
             // 网页版里也要知道本机设备 id：IT 在网页版确认设备、用户勾选资源绑定
             // 都要用它（页面导航会丢全局变量，所以每轮补一次）。
-            inject_device_id(&app, &fp.machine_guid);
+            inject_machine_guid(&app, &fp.machine_guid);
             // 未确认：后台提交（pending / builtin 都提交，兜底设备服务端会拒）。
             if tick == 1 || tick % 6 == 0 {
                 submit_device_via_page(&app, fp, &verdict.terminal_id);
@@ -320,11 +395,11 @@ fn spawn_device_check(app: AppHandle, s: Settings) {
 /// 把本机 MachineGuid 注入网页版上下文（页面导航后需要重注入）。
 ///
 /// 注入的是 **GUID** 而不是终端 id：登录、设备确认、资源绑定用的是同一个
-/// `device_id`（机器身份），三者必须同口径（用户 2026-12-07 定调）。
-fn inject_device_id(app: &AppHandle, machine_guid: &str) {
+/// `machine_guid`（机器身份），三者必须同口径（用户 2026-12-07 定调）。
+fn inject_machine_guid(app: &AppHandle, machine_guid: &str) {
     let Some(w) = app.get_webview_window("main") else { return };
     let lit = serde_json::to_string(machine_guid).unwrap_or_else(|_| "\"\"".to_string());
-    let _ = w.eval(&format!("window.__A11_DEVICE_ID__ = {lit};"));
+    let _ = w.eval(&format!("window.__A11_MACHINE_GUID__ = {lit};"));
 }
 
 /// 在网页版窗口里执行一次提交（页面自带会话 cookie，身份就是当前登录人）。
@@ -337,7 +412,7 @@ fn submit_device_via_page(app: &AppHandle, fp: &LocalTerminal, terminal_id: &str
     let block = fp.asset_block(tid, a11::util::datetime_i64());
     let body = serde_json::json!({
         "cmd": "submit_flow",
-        "device_id": fp.machine_guid,
+        "machine_guid": fp.machine_guid,
         "delta": block,
     });
     let js = format!(
@@ -351,8 +426,21 @@ fn submit_device_via_page(app: &AppHandle, fp: &LocalTerminal, terminal_id: &str
     }
 }
 
+/// 设备确认后把服务器配发的 i64 设备 id 落盘到资源区（与离线凭据分离，不随凭据清除）。
+/// 只认 confirmed；pending/builtin 的预分配 id 不算真正身份，不写。失败只记日志，不影响登录。
+fn persist_device_id(verdict: &DeviceVerdict) {
+    if !verdict.approved {
+        return;
+    }
+    match device_id::save(&verdict.terminal_id) {
+        Ok(p) => eprintln!("[nvwa] 设备 id 已落本地：{}", p.display()),
+        Err(e) => eprintln!("[nvwa] 设备 id 落盘失败（不影响登录）：{e}"),
+    }
+}
+
 /// 凭据就位：把桥/结论装进运行时，切到 APP 端并启动心跳。
 fn grant_ready(app: &AppHandle, bridge: Bridge, verdict: DeviceVerdict, s: Settings) {
+    persist_device_id(&verdict);
     let runtime = app.state::<AppRuntime>();
     runtime.set_bridge(bridge);
     runtime.set_verdict(verdict);
@@ -406,6 +494,7 @@ fn spawn_heartbeat(app: AppHandle, s: Settings) {
             BeatAction::Renew => {
                 // 在线重新获取认证：用刚拿到的结论续期，重置约定时间。
                 if let Some(v) = approved {
+                    persist_device_id(&v);
                     let g = OfflineGrant::issue(&v, &s.server_url, days_to_ms(s.offline_valid_days), now);
                     if let Err(e) = g.save() {
                         eprintln!("[nvwa] 心跳续期失败：{e}");
@@ -810,16 +899,16 @@ fn hr_pending_count() -> Result<usize, String> {
 }
 
 /// 点保存：把这段时间的所有编辑动作压缩成一条增量，经桥上传；成功后清空队列。
-/// device_id 为空时回落本机 machine_guid（写权绑唯一设备 id）。
+/// machine_guid 为空时回落本机 machine_guid（写权绑唯一设备 id）。
 #[tauri::command]
-fn hr_save(app: AppHandle, device_id: Option<String>) -> Result<usize, String> {
+fn hr_save(app: AppHandle, machine_guid: Option<String>) -> Result<usize, String> {
     let (block, count) = hr_actions::compress_pending()?;
-    let did = device_id
+    let did = machine_guid
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| local_terminal().machine_guid.clone());
     let body = serde_json::json!({
         "cmd": "push_hr_delta",
-        "device_id": did,
+        "machine_guid": did,
         "delta": block,
     })
     .to_string();
@@ -836,7 +925,7 @@ fn hr_save(app: AppHandle, device_id: Option<String>) -> Result<usize, String> {
 
 // ---- collector 流程：IT 编辑插件本地保存 → 点上传才发服务器 ----
 
-/// 打开 IT 编辑插件，把 collector 流程单交给它修改/保存到本地 25 列库。
+/// 打开 IT 编辑插件，把 collector 流程单交给它修改/保存到本地 24 列库。
 /// 女娲内已改为网页版编辑（it_draft_load + it_draft_save），此命令保留兼容，
 /// 供仍主动调用独立窗口的场景使用；前端「编辑并保存」不再走这里。
 #[tauri::command]
@@ -844,16 +933,41 @@ fn it_flow_editor(flow: serde_json::Value) -> Result<String, String> {
     it_flow::open_editor(&flow)
 }
 
-/// 网页版编辑：把流程单解析成 25 列字段，交给第三列表单渲染（只读无副作用）。
+/// 网页版编辑：把流程单解析成 24 列字段，交给第三列表单渲染（只读无副作用）。
 #[tauri::command]
 fn it_draft_load(flow: serde_json::Value) -> Result<serde_json::Value, String> {
     it_flow::load_draft(&flow)
 }
 
-/// 网页版保存：用表单字段覆盖草稿，写本机 25 列库 + 暂存 Delta（不上传）。
+/// 网页版保存：用表单字段覆盖草稿，写本机 24 列库 + 暂存 Delta（不上传）。
 #[tauri::command]
 fn it_draft_save(flow: serde_json::Value, fields: Vec<serde_json::Value>) -> Result<String, String> {
     it_flow::save_draft(&flow, &fields)
+}
+
+/// 品牌预判（只读）：一段原始「品牌及型号」串 → 标准品牌预选 + 拆出的型号 + 背景色档位。
+/// 判例库与词典均在 a11-core 轻量实现，不加载模型。
+#[tauri::command]
+fn it_brand_preview(raw: String) -> Result<serde_json::Value, String> {
+    it_flow::brand_preview(&raw)
+}
+
+/// CPU 型号简化预判（只读）：采集长串 → 简化建议 + 背景色档位。
+#[tauri::command]
+fn it_cpu_preview(raw: String) -> Result<serde_json::Value, String> {
+    it_flow::cpu_preview(&raw)
+}
+
+/// GPU 型号简化预判（只读）：采集原始串 → 简化建议 + 背景色档位（采集层不碰）。
+#[tauri::command]
+fn it_gpu_preview(raw: String) -> Result<serde_json::Value, String> {
+    it_flow::gpu_preview(&raw)
+}
+
+/// 操作系统预判（只读）：采集原文 → Win10/Win11 二选一建议 + 背景色档位。
+#[tauri::command]
+fn it_os_preview(raw: String) -> Result<serde_json::Value, String> {
+    it_flow::os_preview(&raw)
 }
 
 /// 点"上传 Delta"：把插件暂存的增量经 ResolveFlow 发服务器（同一接口负责入链+关单）。
@@ -869,18 +983,18 @@ fn it_flow_upload(app: AppHandle, flow_id: String, owner: String) -> Result<Stri
             "暂存的 Delta 属于流程 {saved_id}，与当前流程 {flow_id} 不一致"
         ));
     }
-    let device_id = pending
-        .get("device_id")
+    let machine_guid = pending
+        .get("machine_guid")
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
-    if device_id.trim().is_empty() {
+    if machine_guid.trim().is_empty() {
         return Err("暂存 Delta 缺设备身份，无法上传".into());
     }
     let body = serde_json::json!({
         "cmd": "resolve_flow",
         "flow_id": flow_id,
-        "device_id": device_id,
+        "machine_guid": machine_guid,
         "delta": pending.get("delta").cloned().unwrap_or(serde_json::Value::Null),
         "owner": owner,
     })
@@ -984,6 +1098,10 @@ fn main() {
             it_flow_editor,
             it_draft_load,
             it_draft_save,
+            it_brand_preview,
+            it_cpu_preview,
+            it_gpu_preview,
+            it_os_preview,
             it_flow_upload,
             open_markdown,
             md_render,
@@ -1000,6 +1118,10 @@ fn main() {
         // 外链壳 / 内部页两态切换时会短暂共存，关掉其一不误杀进程。
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
+                // 自愈重建时关窗是内部行为，不触发退出。
+                if SELF_HEALING.load(Ordering::SeqCst) {
+                    return;
+                }
                 let app = window.app_handle();
                 let main_exists = app.get_webview_window("main").is_some();
                 let internal_exists = app.get_webview_window("internal").is_some();
@@ -1015,8 +1137,12 @@ fn main() {
             // 超时 / 无凭据才开外链网页版，并后台握手争取离线资格。
             // 没地址进设置窗。指纹采集与握手都在后台线程，绝不占 setup/UI 路径。
             let settings = Settings::load();
+            // 健康检测要盯的主窗口 label（P0 自愈）；建窗成功后记下，统一挂 watcher。
+            // App 端与回落均失败时保持 None（不挂检测，交给托盘重试）。
+            let mut watch_label: Option<String> = None;
             if settings.server_url.is_empty() {
                 open_settings_window(app.handle());
+                watch_label = Some("settings".into());
             } else {
                 let now = a11::util::datetime_i64();
                 let grant = OfflineGrant::load();
@@ -1036,9 +1162,16 @@ fn main() {
                             if let Err(e2) =
                                 with_webview_retry("回落网页版", || open_main(app.handle()))
                             {
+                                // 回落也失败：不要擅自切设置窗（用户本来在 APP 模式，
+                                // 冷启动失败时切到设置页只会让人以为"界面坏了"）。
+                                // with_webview_retry 已尽力，交给托盘"打开 nvwa"再试。
                                 eprintln!("[nvwa] 回落网页版也失败：{e2}");
+                                health::log("APP 端与回落网页版建窗均失败，等待托盘手动重试");
+                            } else {
+                                watch_label = Some("main".into());
                             }
                         } else {
+                            watch_label = Some("internal".into());
                             spawn_heartbeat(app.handle().clone(), settings);
                         }
                     }
@@ -1046,12 +1179,18 @@ fn main() {
                         if let Err(e) = with_webview_retry("打开网页版", || open_main(app.handle())) {
                             eprintln!("[nvwa] 打开网页版失败：{e}");
                             open_settings_window(app.handle());
+                            watch_label = Some("settings".into());
                         } else {
+                            watch_label = Some("main".into());
                             // 过期 / 无凭据：后台握手取得在线认可后签发新凭据。
                             spawn_device_check(app.handle().clone(), settings);
                         }
                     }
                 }
+            }
+            if let Some(label) = watch_label {
+                health::log(&format!("启动建窗完成，挂健康检测：{label}"));
+                spawn_health_watch(app.handle().clone(), label);
             }
 
             // 托盘：随时改服务器地址 / 重新打开 / 退出登录 / 退出程序

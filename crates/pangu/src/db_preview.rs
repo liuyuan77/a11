@@ -47,17 +47,17 @@ const TABLE_SPECS: &[TableSpec] = &[
     },
     TableSpec {
         name: "terminals",
-        label: "终端台账（id 第一锚点 / 部门·责任人为 id / 资产核对 / MAC·硬盘·显示器已拆独立表）",
+        label: "终端台账（id 第一锚点 / 责任人为 id、部门走人员-部门关系表 / 资产核对 / MAC·硬盘·显示器已拆独立表）",
         headers: &[
             "id", "machine_guid", "system_uuid", "cpu", "cpu_model",
             "brand_model", "terminal_kind", "memory", "gpu", "os_version",
-            "os_install_time", "no", "asset_no", "department", "owner", "owner_suffix",
+            "os_install_time", "no", "asset_no", "owner", "owner_suffix",
             "security_level", "usage", "location", "usage_state", "purchase_date",
             "state", "edit_mask", "last_hello", "audit",
         ],
         sql: "SELECT id, machine_guid, system_uuid, cpu, cpu_model, \
               brand_model, terminal_kind, memory, gpu, os_version, os_install_time, \
-              no, asset_no, department, owner, owner_suffix, security_level, usage, location, \
+              no, asset_no, owner, owner_suffix, security_level, usage, location, \
               usage_state, purchase_date, state, edit_mask, last_hello, audit \
               FROM terminals ORDER BY id LIMIT 200",
     },
@@ -358,11 +358,11 @@ fn cell_text(table: &str, col: usize, v: Value) -> String {
         "departments" if col == 0 || col == 2 => wire(v),
         "department_members" => wire(v),
         "terminals" => match col {
-            0 | 13 | 14 => wire(v),
+            0 | 13 => wire(v),
             1 | 2 => guid(v),
             3 => cpu(v),
             6 => kind(v),
-            10 | 20 | 23 => time_text(v),
+            10 | 19 | 22 => time_text(v),
             _ => plain(v),
         },
         "monitors" => match col {
