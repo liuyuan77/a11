@@ -94,12 +94,12 @@ fn default_db_path() -> String {
         .to_string()
 }
 
-/// 本机设备补录双写：IT 源库（盘古本地 IT 资源，不移交服务器）+ 中心库（服务端终端表）。
+/// 本机设备补录到 IT 源库（盘古本地 IT 资源，不移交服务器）。
 ///
-/// 服务端 `terminal_hello` 靠 `main.terminals` 的 MachineGuid 认定设备是否已入库，
-/// 而 `project_sources` 只投影人/部门、不投影终端——所以中心库必须在这里直接补录，
-/// 否则服务端终端表为空、设备登录被拦为「尚未登记」（Terminal:0 只是协议哨兵、不落库）。
-/// `center` 为 Some 写中心库（full 24 列）；slim 中心库仅 10 列装不下补录字段，传 None。
+/// 开天铺路（2026-12-21 定调）严格走「源库 → 增量链库 → 中心库」三步：设备只在这里写 IT 源库，
+/// 随后由 `bootstrap_center_via_chain` 打包成 IT 全量包、本地入链、`project_sources` 投影进中心库，
+/// **不在本函数直接写中心库**（否则跳过链库、破坏投影口径）。
+/// `center` 参数仅为旧调用点兼容保留，现行开天路径一律传 None。
 fn seed_local_terminals(
     db_path: &str,
     center: Option<&a11::rusqlite::Connection>,
@@ -127,14 +127,66 @@ fn seed_local_terminals(
     }
 }
 
+/// 开天铺路（2026-12-21 定调）：按「源库 → 增量链库 → 中心库」三步把铺路数据落进中心库。
+///
+/// 次序严格对齐用户口径，**不直接写中心库**：
+/// 1. 本地用户 1/11：写 HR 源库（从中心库创世种子搬运，密码哈希原样保留）；
+/// 2. 本机设备：`seed_local_terminals` 已写 IT 源库（调用方须先调用）；
+/// 3. 两条源库各打一条 `start=0` 全量包，本地直写 `chain.deltas`（「采集后发给自己的省略」），
+///    再由 `project_sources` 从链库投影出中心库的 users(1/11) 与 terminals(本机设备)；
+/// 4. 最后把 HR/IT 锚点资源绑到本机设备，判权链闭合。
+///
+/// 这样中心库里 1/11 与设备都来自链库投影、与运行期同一口径，无直接注入旁路；
+/// 盘古随后按女娲规则登录上传全量包时即可走普通判权。
+///
+/// `conn` 须是建库时 ATTACH 了 hr/chain 的连接（create_db_at_slim 返回值），且为可变借用。
+fn bootstrap_center_via_chain(
+    conn: &mut a11::rusqlite::Connection,
+    hr_path: &std::path::Path,
+    it_path: &std::path::Path,
+    log: impl Fn(String),
+) -> anyhow::Result<()> {
+    let now = a11::util::datetime_i64();
+
+    // ① 本地用户 1/11 → HR 源库。中心库 main.users 已有建库 seed（含密码哈希），
+    //    列结构与 hr.users 一致（id/password/name/phone/email），原样搬运、幂等。
+    match conn.execute(
+        "INSERT OR IGNORE INTO hr.users (id,password,name,phone,email) \
+         SELECT id,password,name,phone,email FROM main.users WHERE id IN (?1,?2)",
+        a11::rusqlite::params![a11::db::ASSET_ANON_ID, a11::db::PANGU_ID],
+    ) {
+        Ok(n) => log(format!("[铺路/HR源库] 创世账号 1/11 写入 {n} 行")),
+        Err(e) => log(format!("[铺路/HR源库] 写账号失败：{e:#}")),
+    }
+
+    // ② 两条源库 → 两条全量包 → 本地写链库并投影中心库。
+    //    HR 包含种子（1/11），IT 包含上一步已 seed 的本机设备。
+    let hr_block = dispatch::build_hr_full_with_seeds(
+        &hr_path.to_string_lossy(), now,
+    ).context("铺路构造 HR 全量包失败")?;
+    let it_block = dispatch::build_it_full(
+        &it_path.to_string_lossy(), now,
+    ).context("铺路构造 IT 全量包失败")?;
+
+    for (name, block) in [("人事", &hr_block), ("IT", &it_block)] {
+        a11::db::seed_chain_full_and_project(conn, block, now)
+            .with_context(|| format!("铺路 {name} 全量包入链/投影失败"))?;
+        log(format!("[铺路/链库] {name}全量包已入链并从链库投影中心库"));
+    }
+
+    // ③ 锚点资源绑到本机设备：判权链（设备已登记 + 显式绑定 + owner 一致）闭合。
+    bind_anchor_resources_to_terminal(conn, &log);
+    Ok(())
+}
+
 /// 锚点资源（HR/IT）绑定当前设备：`main.resources.terminal_id` ← 本机终端 id。
 ///
-/// 为什么必须绑（12-18 09:08 用户定调）：
+/// 为什么必须绑（12-18 09:08 用户定调，12-21 修正铺路口径）：
 /// - 盘古首次上传与普通客户端走**同一套**服务器写权检查 `check_write_auth`
 ///   （设备已登记 → 资源有显式修改终端 → 绑定终端==当前设备 → 设备归属==资源拥有者），
 ///   **不设特殊通道、不存在绕开**；
-/// - 开天初期服务器尚未启动，**盘古就是服务器**——直接写库双写正是这个身份带来的权限：
-///   把终端写进 `main.terminals`（owner=11）并把 HR/IT 锚点的 `terminal_id` 绑到它，
+/// - 开天初期服务器尚未启动，**盘古就是服务器**——设备经 `bootstrap_center_via_chain`
+///   走「IT 源库 → 增量链库 → 投影」进 `main.terminals`（owner=11），这里再补上资源绑定，
 ///   写权链由此闭合，装机后盘古自己上传（`start=0` 全量包）即按普通规则通过。
 /// - 漏绑的后果：`check_write_auth` 的 `explicit.ok_or_else` 直接报「尚未绑定修改终端」
 ///   （`resource_route` 不再回退名下首个终端）。
@@ -580,7 +632,7 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
     }
     let mut ids = SystemTimeId::new(0);
     // 2026-12-21 定调：调度中心 terminals 收敛 slim 10 列；CLI 开天与 GUI 开天口径统一。
-    let conn = a11::db::create_db_at_slim(db_path, &mut ids).context("建库失败")?;
+    let mut conn = a11::db::create_db_at_slim(db_path, &mut ids).context("建库失败")?;
     println!("[pangu] 三源 + 资源调度中心(slim 10列) + 增量链 + 独立流程库就绪：{db_path}");
     println!(
         "[pangu] 三源：人事 {} / IT {} / 信息中心 {}",
@@ -604,14 +656,15 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         }
         Err(e) => eprintln!("[pangu] 资源类型清单读取失败（不影响建库）：{e:#}"),
     }
-    // 本机设备只写 IT 源库（完整 24 列资产字段）；slim 中心库仅 10 列装不下补录字段，
-    // 设备锚点由后续 project_sources 从链库投影进中心库（与 GUI 开天口径一致）。
+    // 开天期铺路（2026-12-21 定调，严格按「源库 → 增量链库 → 中心库」三步，不直接写中心库）：
+    // ① 本机设备写 IT 源库（完整 24 列）；② 创世账号 1/11 写 HR 源库；
+    // ③ 两条源库各打 start=0 全量包本地入链、再由 project_sources 从链库投影中心库；
+    // ④ HR/IT 锚点绑到本机设备。判权链由此闭合，随后按女娲规则登录上传（普通判权）。
+    // 花名册"注入通讯录"仍按 12-18 定调挪到服务器启动之后，以便导入后直接上传。
     seed_local_terminals(db_path, None, &mut ids, "pangu", |s| println!("[pangu] {s}"), None);
-
-    // 人事 / IT 源库投影刷新中心副本（建库骨架：创世账号/本机设备进派生库）。
-    // 注意：花名册"注入通讯录"按 12-18 定调挪到服务器启动之后，以便导入后直接上传。
-    // 链库全量包不在建库期离线写；由盘古在服务器起来后走普通上传接口发 start=0 全量包。
-    a11::db::project_sources_from_hr(&conn)?;
+    let hr_path = a11::db::hr_db_path(db_path);
+    let it_path = a11::db::resource_db_path(db_path);
+    bootstrap_center_via_chain(&mut conn, &hr_path, &it_path, |s| println!("[pangu] {s}"))?;
     drop(conn);
     // 释放运行时程序到中心库同目录：CLI 单目录语义（服务目录=终端目录）。
     let install_dir = install_dir_of(db_path);
@@ -1169,7 +1222,7 @@ impl PanguApp {
                 let notes = prepare_for_create(&db_path, Some(&terminal_path), &|s| send(Progress::Log(s)))?;
                 for n in notes { send(Progress::Log(n)); }
                 let mut ids = SystemTimeId::new(0);
-                let conn = a11::db::create_db_at_slim_with_res_roots(&db_path, &terminal_path, &mut ids)
+                let mut conn = a11::db::create_db_at_slim_with_res_roots(&db_path, &terminal_path, &mut ids)
                     .context("建库失败")?;
                 send(Progress::Log(format!(
                     "[建库] 完成：中心库/链库/流程库/info 在服务目录 {}；HR/IT 源库在终端目录 {} / {}",
@@ -1177,14 +1230,18 @@ impl PanguApp {
                     a11::db::hr_db_path_of_dir(&terminal_path).display(),
                     a11::db::resource_db_path_of_dir(&terminal_path).display()
                 )));
-                // 本机设备只写 IT 源库（完整 24 列资产，终端目录）；slim 中心库仅 10 列、
-                // 不在此直接补录——设备锚点后续由链库 project_sources() 投影进中心库。
+                // 开天期铺路（严格按「源库 → 增量链库 → 中心库」三步，不直接写中心库）：
+                // ① 本机设备写 IT 源库；② 创世账号 1/11 写 HR 源库；
+                // ③ 两条源库各打 start=0 全量包本地入链、再由 project_sources 从链库投影中心库；
+                // ④ HR/IT 锚点绑到本机设备，判权链闭合。花名册导入仍在服务器启动之后。
                 seed_local_terminals(&db_path, None, &mut ids, "pangu", |s| {
                     send(Progress::Log(s));
                 }, Some(a11::db::resource_db_path_of_dir(&terminal_path)));
-                // 建库骨架投影（创世账号 / 本机设备进派生中心副本）。
-                // 花名册"注入通讯录"按 12-18 定调挪到服务器启动之后。
-                a11::db::project_sources_from_hr(&conn)?;
+                let hr_path = a11::db::hr_db_path_of_dir(&terminal_path);
+                let it_path = a11::db::resource_db_path_of_dir(&terminal_path);
+                bootstrap_center_via_chain(&mut conn, &hr_path, &it_path, |s| {
+                    send(Progress::Log(s));
+                })?;
                 drop(conn);
                 // 释放运行时程序到服务目录与终端目录（两套各自完整）。
                 let service_path = std::path::PathBuf::from(&service_dir);

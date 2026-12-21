@@ -335,10 +335,29 @@ fn full_block_of(resource_id: a11::DefaultId, changes: Vec<RawChange>, now: i64)
 }
 
 /// 人事源库整库 → 一条全量包（每条含完整记录：部门链 + 档案全列）。
+/// 正常上传用：排除哨兵 0 与资产匿名账号 1（创世种子不进日常人员链）。
 pub fn build_hr_full(hr_db: &str, now: i64) -> Result<Delta> {
+    build_hr_full_impl(hr_db, now, false)
+}
+
+/// 开天铺路专用：人事源库整库全量包，**包含创世种子账号 1/11**。
+///
+/// 铺路要求「本地用户 1/11 写 HR 源库 → 增量链库 → 中心库」三步走通，
+/// 所以这两条账号必须先随 HR 全量包进链库，再由 `project_sources` 投影到中心库；
+/// 否则中心库 users 里的 1/11 只来自建库 seed、不经链库，破坏铺路口径。
+pub fn build_hr_full_with_seeds(hr_db: &str, now: i64) -> Result<Delta> {
+    build_hr_full_impl(hr_db, now, true)
+}
+
+fn build_hr_full_impl(hr_db: &str, now: i64, include_seeds: bool) -> Result<Delta> {
     let conn = Connection::open(hr_db).with_context(|| format!("打开人事库失败：{hr_db}"))?;
     let ids: Vec<i64> = {
-        let mut stmt = conn.prepare("SELECT id FROM users WHERE id NOT IN (0,1) ORDER BY id")?;
+        let sql = if include_seeds {
+            "SELECT id FROM users WHERE id<>0 ORDER BY id"
+        } else {
+            "SELECT id FROM users WHERE id NOT IN (0,1) ORDER BY id"
+        };
+        let mut stmt = conn.prepare(sql)?;
         stmt.query_map([], |r| r.get::<_, i64>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?
     };

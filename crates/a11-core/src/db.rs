@@ -994,6 +994,56 @@ pub fn project_sources(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+/// 开天铺路：本地把一条全量 Delta 写进增量链库并立即投影到中心库（2026-12-21 定调）。
+///
+/// 语义等同服务端 `push_hr_block` / `push_it_block` 的 `start=0` 全量包：
+/// 本资源旧链整表转历史 → 清底 → 写入新全量包 → [`project_sources`] 从链库投影。
+/// 唯一差别是「采集后发给服务器」这步省略——开天期盘古身兼服务器与用户，
+/// 本地直写 `chain.deltas` 即可（用户原话「采集后是发给自己的，省略」）。
+///
+/// 这样铺路数据（创世账号 1/11、本机设备）也严格走「源库 → 增量链库 → 中心库」
+/// 三步，中心库不留任何直接注入的旁路，与运行期 `project_sources` 同一口径。
+/// 调用方须保证 `block` 是全量包（`id.time_bits()==0`）。
+pub fn seed_chain_full_and_project(
+    conn: &mut Connection,
+    block: &crate::model::Delta,
+    now: i64,
+) -> Result<()> {
+    let rid_wire = crate::model::block_id_to_wire(block.resource_id.as_i64());
+    let payload = serde_json::to_string(block).context("铺路全量包序列化失败")?;
+    let tx = conn.transaction().context("铺路开启事务失败")?;
+    // 全量包：本资源旧链转历史（历史不丢）、清底，以此为新起点。
+    tx.execute(
+        "INSERT INTO chain.deltas_history \
+         (seq,resource_id,id,next_id,payload,device_id,uploader,created_at,archived_at) \
+         SELECT seq,resource_id,id,next_id,payload,device_id,uploader,created_at,?1 \
+         FROM chain.deltas WHERE resource_id=?2",
+        params![now, rid_wire],
+    )
+    .context("铺路旧链转历史失败")?;
+    tx.execute(
+        "DELETE FROM chain.deltas WHERE resource_id=?1",
+        params![rid_wire],
+    )
+    .context("铺路链库清底失败")?;
+    tx.execute(
+        "INSERT INTO chain.deltas \
+         (resource_id,id,next_id,payload,device_id,uploader,created_at) \
+         VALUES (?1,?2,?3,?4,'pangu','pangu',?5)",
+        params![
+            rid_wire,
+            crate::model::block_id_to_wire(block.id.time_bits()),
+            crate::model::block_id_to_wire(block.next_id.time_bits()),
+            payload,
+            now,
+        ],
+    )
+    .context("铺路写入全量包失败")?;
+    tx.commit().context("铺路提交事务失败")?;
+    // 事务外投影：project_sources 内部自带事务，且 replay 只读刚写入的链。
+    project_sources(conn)
+}
+
 /// 盘古建库/更新库审计：向 `main.app_log` 写一条 `LogAudit` 记录。
 /// id 用领域 Id（高 14 位 kind=LogAudit，低 48 位时间毫秒），与服务端口径一致。
 /// 开天播种四个锚点资源行（去 scope 定稿 2026-12-15）。
@@ -2068,6 +2118,108 @@ mod tests {
             params![ASSET_ANON_ID, PANGU_ID], |r| r.get(0),
         ).unwrap();
         assert_eq!(n, 2);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 开天铺路（2026-12-21 定调）：seed_chain_full_and_project 把全量包本地写进链库后，
+    /// 由 project_sources 从链库投影出创世账号 1/11 与本机设备——严格走「源库→链库→中心库」，
+    /// 中心库不留直接注入旁路；重复铺路（全量包）应幂等、链库每资源恒 1 条。
+    #[test]
+    fn bootstrap_seed_chain_projects_seeds_and_terminal() {
+        use crate::model::{
+            ChangeOp, Delta, RawChange, RESOURCE_ID_HR, RESOURCE_ID_IT, SystemTimeId,
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "a11_bootstrap_chain_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path_s = dir.join("a11_center.db").to_string_lossy().to_string();
+        let mut ids = SystemTimeId::new(0);
+        let mut conn = create_db_at_slim(&path_s, &mut ids).unwrap();
+
+        // 模拟「创世账号写 HR 源库」：从中心库 seed 原样搬运 1/11（含密码哈希）。
+        conn.execute(
+            "INSERT OR IGNORE INTO hr.users (id,password,name,phone,email) \
+             SELECT id,password,name,phone,email FROM main.users WHERE id IN (?1,?2)",
+            params![ASSET_ANON_ID, PANGU_ID],
+        ).unwrap();
+
+        // HR 全量包（含 1/11 种子）：与 dispatch::build_hr_full_with_seeds 同构。
+        let mut hr_changes = Vec::new();
+        for seed in [ASSET_ANON_ID, PANGU_ID] {
+            let doc = serde_json::json!({
+                "kind":"user",
+                "user":{"id":seed,"password":"hash","name":"seed","phone":"","email":null},
+                "departments":[],"staff":null
+            });
+            hr_changes.push(RawChange::new(ChangeOp::Update, RESOURCE_ID_HR.as_i64(), doc.to_string().into_bytes()));
+        }
+        let hr_block = Delta::from_value(
+            RESOURCE_ID_HR,
+            SystemTimeId::new(0).to_id(IdKind::Delta),
+            SystemTimeId::new(1000).to_id(IdKind::Delta),
+            &hr_changes,
+        ).unwrap();
+
+        // IT 全量包（本机设备，owner=PANGU）。
+        let tid = ids.next_id(IdKind::Terminal).as_i64();
+        let guid = "0a0b0c0d0e0f10111213141516171819";
+        let it_doc = serde_json::json!({
+            "kind":"asset",
+            "terminal":{
+                "id":tid,"machine_guid":guid,"system_uuid":"","cpu":0,
+                "owner":PANGU_ID,"owner_suffix":"","state":0,"edit_mask":0,
+                "last_hello":1000,"audit":"[]"
+            },
+            "asset":null
+        });
+        let it_changes = vec![RawChange::new(ChangeOp::Update, RESOURCE_ID_IT.as_i64(), it_doc.to_string().into_bytes())];
+        let it_block = Delta::from_value(
+            RESOURCE_ID_IT,
+            SystemTimeId::new(0).to_id(IdKind::Delta),
+            SystemTimeId::new(1000).to_id(IdKind::Delta),
+            &it_changes,
+        ).unwrap();
+
+        // 铺路：本地写链库 + 投影；重复一次验证全量包幂等（每资源恒 1 条 delta）。
+        for _ in 0..2 {
+            seed_chain_full_and_project(&mut conn, &hr_block, 1).unwrap();
+            seed_chain_full_and_project(&mut conn, &it_block, 1).unwrap();
+        }
+
+        // 链库每资源恒 1 条，旧链进历史表。
+        for rid in [RESOURCE_ID_HR, RESOURCE_ID_IT] {
+            let wire = crate::model::block_id_to_wire(rid.as_i64());
+            let n: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM chain.deltas WHERE resource_id=?1",
+                params![wire], |r| r.get(0),
+            ).unwrap();
+            assert_eq!(n, 1, "全量包重复铺路应清底、链库每资源恒 1 条");
+            let h: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM chain.deltas_history WHERE resource_id=?1",
+                params![wire], |r| r.get(0),
+            ).unwrap();
+            assert_eq!(h, 1, "被清底的旧全量包应进历史表");
+        }
+
+        // 中心库投影出 1/11 账号与本机设备（owner=PANGU）。
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM main.users WHERE id IN (?1,?2)",
+            params![ASSET_ANON_ID, PANGU_ID], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(n, 2, "铺路应经链库投影保留 1/11 创世账号");
+        let owner: i64 = conn.query_row(
+            "SELECT owner FROM main.terminals WHERE machine_guid=?1",
+            params![crate::util::guid_text_to_blob(guid)], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(owner, PANGU_ID, "投影出的本机设备 owner 应为 PANGU，判权链闭合");
+
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }
