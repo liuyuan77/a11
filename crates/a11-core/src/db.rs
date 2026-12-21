@@ -10,7 +10,8 @@
 //!   会话库 `msg`（a11_message.db）已于 2026-12-18 废除：正文改由流程库在途流转；
 //!   聊天群即部门（`departments` + `department_members`）、好友即员工（`users`），
 //!   不设独立 principal 表（groups/relations 一并废除）。
-//!   `res` 只在盘古建库时挂；服务端 `open_db_at` 不挂它（IT 源库不移交服务器，服务端 IT 资源走 chain）。
+//!   `hr` / `res` 只在盘古建库时挂；服务端 `open_db_at` 两者都不挂——铁律：服务与用户是两个
+//!   独立单元、库不公用，HR/IT 源库属用户侧可移交资源，服务端只从 chain 投影，不读本地源库。
 //!   服务端日志接续盘古的第一条审计，共用 main.app_log；app_log SQL 一律显式 `main.` 限定。
 //! - 所有建表 SQL 的唯一真源在 [`crate::schema`]；本模块只负责建库/开库/校验/查询逻辑。
 //! - 开发初期无历史包袱：不做旧库迁移/补列，结构不符直接报错，由盘古重建。
@@ -127,9 +128,23 @@ pub fn resource_db_path(identity_path: &str) -> std::path::PathBuf {
     resource_area_path(identity_path, "it", IT_DB_FILE)
 }
 
+/// 按「安装目录」直接推导 IT 源库路径：`resources_root_of_dir(install_dir)/it/a11_it.db`。
+/// 服务/终端分离部署时，IT 源库跟终端目录走——女娲从自身 exe 所在目录反推资源区，
+/// 两侧用同一规则（resources_root_of_dir）定位，结果一致。
+pub fn resource_db_path_of_dir(install_dir: &std::path::Path) -> std::path::PathBuf {
+    resources_root_of_dir(install_dir).join("it").join(IT_DB_FILE)
+}
+
 /// 人事源库路径 = 独立资源区 `a11-resources/hr/a11_hr.db`（可移交）。
 pub fn hr_db_path(identity_path: &str) -> std::path::PathBuf {
     resource_area_path(identity_path, "hr", HR_DB_FILE)
+}
+
+/// 按「安装目录」直接推导 HR 源库路径：`resources_root_of_dir(install_dir)/hr/a11_hr.db`。
+/// 服务/终端分离部署时，HR 源库跟终端目录走——与 IT 源库同一规则（resources_root_of_dir），
+/// 女娲/盘古从终端目录反推资源区，两侧定位一致。
+pub fn hr_db_path_of_dir(install_dir: &std::path::Path) -> std::path::PathBuf {
+    resources_root_of_dir(install_dir).join("hr").join(HR_DB_FILE)
 }
 
 /// 信息中心源库路径 = 中心库同目录 `a11_info.db`（服务端 `info` 别名）。
@@ -351,12 +366,7 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
             bail!("身份库缺少必需表 {table}；请先用盘古工具建库");
         }
     }
-    // 人事源库（独立 hr schema）：六张人事表必须在，服务端只读不用但结构必须齐全。
-    for table in ["hr_staff", "hr_leave", "hr_contract", "hr_position", "hr_change", "hr_certificate"] {
-        if count_table(conn, "hr", table)? == 0 {
-            bail!("人事库缺少必需表 hr.{table}；请先用盘古工具建库");
-        }
-    }
+    // 人事源库 hr.* 不在此校验（铁律：服务端不挂 HR 源库，人事数据只从 chain 投影到 main）。
     // 认定锚点（main schema）：macs / disks 是设备重装/克隆识别的实时数据源，必须存在。
     // IT 资产副本（it_terminals / monitors / it_assets）已废除，资产信息只在 chain.deltas。
     for table in ["terminal_macs", "terminal_disks"] {
@@ -454,7 +464,38 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
 pub fn create_db_at(db_path: &str, _ids: &mut SystemTimeId) -> Result<Connection> {
     // a11_it.db 是盘古本地 IT 源库（抓本机设备写这里），不移交服务器；
     // 建库时就要建出完整结构，否则盘古补录会 open 出 0 字节空壳、报 no such table。
-    init_db_at(db_path, &identity_schema(), INDEX_SCHEMA, &it_source_schema(), false)
+    init_db_at(db_path, &identity_schema(), INDEX_SCHEMA, &it_source_schema(), false, None, None)
+}
+
+/// 与 [`create_db_at`] 同结构，但 HR / IT 两个源库都落到 `res_root` 指定的终端目录资源区，
+/// 中心库/链库/流程库/info 仍从 db_path（服务目录）派生。
+/// 用于服务/终端分离部署：服务与用户是两个独立单元、库不公用，HR/IT 属用户侧可移交资源，
+/// 必须跟女娲 exe 所在终端目录同规则定位；服务端只从链库投影，不读本地 HR/IT 源库。
+pub fn create_db_at_with_res_roots(
+    db_path: &str,
+    res_root: &std::path::Path,
+    _ids: &mut SystemTimeId,
+) -> Result<Connection> {
+    let hr_path = hr_db_path_of_dir(res_root);
+    let it_path = resource_db_path_of_dir(res_root);
+    init_db_at(
+        db_path,
+        &identity_schema(),
+        INDEX_SCHEMA,
+        &it_source_schema(),
+        false,
+        Some(hr_path),
+        Some(it_path),
+    )
+}
+
+/// 兼容旧名（语义等同 [`create_db_at_with_res_roots`]）：早期只迁 IT，现 HR 也一并跟终端目录。
+pub fn create_db_at_with_it_root(
+    db_path: &str,
+    res_root: &std::path::Path,
+    ids: &mut SystemTimeId,
+) -> Result<Connection> {
+    create_db_at_with_res_roots(db_path, res_root, ids)
 }
 
 /// 盘古工具专用（阶段二瘦身版）：建瘦身份库（terminals 10 列、monitors 外迁资源库）。
@@ -469,6 +510,8 @@ pub fn create_db_at_slim(db_path: &str, _ids: &mut SystemTimeId) -> Result<Conne
         INDEX_SCHEMA_SLIM,
         &it_source_schema(),
         true,
+        None,
+        None,
     )
 }
 
@@ -481,6 +524,8 @@ fn init_db_at(
     index: &str,
     res_extra: &str,
     slim: bool,
+    hr_path_override: Option<std::path::PathBuf>,
+    it_path_override: Option<std::path::PathBuf>,
 ) -> Result<Connection> {
     let db_existed = std::path::Path::new(db_path).exists();
     if db_existed {
@@ -507,7 +552,8 @@ fn init_db_at(
     // 会话库 a11_message.db 已废除：不再 ATTACH、不再建表（2026-12-18 定调）。
 
     // 人事源库（hr/a11_hr.db）：先建目录再 ATTACH；花名册写这里，中心库的人/部门从它投影。
-    let hr_path = hr_db_path(db_path);
+    // 服务/终端分离部署时 HR 源库可覆盖到终端目录资源区（可移交资源跟用户单元）。
+    let hr_path = hr_path_override.unwrap_or_else(|| hr_db_path(db_path));
     if let Some(dir) = hr_path.parent() {
         std::fs::create_dir_all(dir).context("创建 hr 目录失败")?;
     }
@@ -532,7 +578,7 @@ fn init_db_at(
     // IT 源库 a11_it.db（盘古本地资源，抓本机设备写这里；不移交服务器）：
     // ATTACH 后按 res schema 建完整 terminals + macs/disks。服务端 open_db_at 不挂 res。
     if !res_extra.is_empty() {
-        let it_path = resource_db_path(db_path);
+        let it_path = it_path_override.unwrap_or_else(|| resource_db_path(db_path));
         if let Some(dir) = it_path.parent() {
             std::fs::create_dir_all(dir).context("创建 it 目录失败")?;
         }
@@ -989,23 +1035,10 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
 
     // 会话库 a11_message.db 已废除：open_db 不再要求/ATTACH 它（2026-12-18 定调）。
 
-    // 人事源库必须已存在（由盘古建），服务端只读。
-    let hr_path = hr_db_path(db_path);
-    if !hr_path.exists() {
-        bail!(
-            "人事库不存在：{}\n请用盘古工具重新建库（先建人事库与 IT 库再投影身份库）",
-            hr_path.display()
-        );
-    }
-    conn.execute(
-        "ATTACH DATABASE ?1 AS hr",
-        params![hr_path.to_string_lossy().as_ref()],
-    )
-    .context("ATTACH 人事库失败")?;
-    conn.execute_batch("PRAGMA hr.journal_mode=WAL;")?;
-
-    // IT 源库 a11_it.db 不挂载：它是盘古本地资源（抓本机设备），不移交服务器；
-    // 服务器侧 IT 资源只有 chain 增量链。该文件存在与否都不影响开库。
+    // HR / IT 源库都**不挂载**（铁律：服务与用户是两个独立单元、库不公用，可在不同设备）。
+    // 人事/IT 资源都由拥有者在本地写源库→上传全增量到 chain，服务端从 chain.deltas 投影到
+    // 中心库；服务端运行期不读、也不需要本地 a11_hr.db / a11_it.db 文件，两者存在与否都不影响开库。
+    // 建库期（create_db_at）才 ATTACH HR/IT 源库做花名册投影，那是盘古侧、不是服务端。
 
     // 信息中心源库（架构定调 2026-12-14，原日志源改名）：第一批先挂载、建结构，
     // 中心库内同名运行副本继续服务；下一批 SQL 前缀迁到 info.。
@@ -2059,6 +2092,63 @@ mod tests {
         let err = open_db_at(&path.to_string_lossy()).unwrap_err();
         assert!(err.to_string().contains("盘古"), "应提示重建：{err}");
         assert_eq!(std::fs::read(&path).unwrap(), before, "不得改动旧库结构");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 铁律验证：服务与用户是两个独立单元、库不公用。服务端开库不挂 HR / IT 源库，
+    /// 即使 HR 源库文件不存在也能开库（人事数据只从 chain 投影到 main）。
+    #[test]
+    fn server_opens_db_without_local_hr_source_db() {
+        let dir = std::env::temp_dir().join(format!(
+            "a11_no_hr_open_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let db_dir = dir.join("service");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        let db_path = db_dir.join(DB_PATH);
+        let mut ids = crate::model::SystemTimeId::new(0);
+        // 建库期会创建 HR 源库（默认资源区），这是盘古侧行为。
+        { let _c = create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap(); }
+        let hr = hr_db_path(db_path.to_str().unwrap());
+        assert!(hr.is_file(), "建库期应创建 HR 源库");
+        // 模拟服务/用户分离：服务端目录旁根本没有 HR 源库。
+        std::fs::remove_file(&hr).unwrap();
+        let it = resource_db_path(db_path.to_str().unwrap());
+        if it.is_file() { std::fs::remove_file(&it).unwrap(); }
+        // 服务端仍能开库并通过校验——不再要求本地 HR/IT 源库。
+        let conn = open_db_at(db_path.to_str().unwrap()).unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM main.users", [], |r| r.get(0)).unwrap();
+        assert!(n >= 2, "身份副本用户应可读（种子在 main）");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 铁律验证：两目录分离部署时 HR / IT 源库都落到终端目录资源区，
+    /// 服务目录旁不再产生任何源库文件。
+    #[test]
+    fn create_with_res_roots_puts_hr_and_it_in_terminal_dir() {
+        let dir = std::env::temp_dir().join(format!(
+            "a11_res_roots_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let service = dir.join("service");
+        let terminal = dir.join("terminal");
+        std::fs::create_dir_all(&service).unwrap();
+        std::fs::create_dir_all(&terminal).unwrap();
+        let db_path = service.join(DB_PATH);
+        let mut ids = crate::model::SystemTimeId::new(0);
+        let _conn = create_db_at_with_res_roots(db_path.to_str().unwrap(), &terminal, &mut ids).unwrap();
+
+        let hr_t = hr_db_path_of_dir(&terminal);
+        let it_t = resource_db_path_of_dir(&terminal);
+        assert!(hr_t.is_file(), "HR 源库应在终端目录资源区：{}", hr_t.display());
+        assert!(it_t.is_file(), "IT 源库应在终端目录资源区：{}", it_t.display());
+        // 服务目录旁不得产生 HR / IT 源库。
+        assert!(!hr_db_path(db_path.to_str().unwrap()).exists(), "服务目录旁不应有 HR 源库");
+        assert!(!resource_db_path(db_path.to_str().unwrap()).exists(), "服务目录旁不应有 IT 源库");
+        drop(_conn);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

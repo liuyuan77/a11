@@ -14,26 +14,21 @@ fn main() {
     println!("cargo:rerun-if-changed=icons/icon.rc");
     println!("cargo:rerun-if-changed=icons/icon.ico");
 
-    // 开天目录即安装程序：把运行时三件套（server/nvwa/collector）编进盘古。
-    // 资源来自 crates/pangu/assets/（由 scripts/sync-release.ps1 在发布前从
-    // target/release 填入）；文件缺失时生成空常量，保证 cargo test / 干净构建
-    // 仍可编译——此时开天只建库、不释放 exe，日志会提示资源未打包。
+    // 开天目录即安装程序：pangu.exe 与运行时 exe（server/nvwa/collector/it_owner×2）
+    // 以散装文件同放在发布包目录（pangu.exe 所在目录），开天时由 release_runtime
+    // 复制到安装目录/IT资源区。 exe 不再 include_bytes! 内嵌进 pangu.exe——
+    // 内嵌会让 pangu.exe 膨胀到 140MB，超 GitHub 单文件 100MB 上限无法入库。
+    // 仅两个小图标（icon.svg，各 <400B）仍内嵌。
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let assets = manifest.join("assets");
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let dest = out.join("embedded_runtime.rs");
 
     let mut code = String::from(
-        "// 由 build.rs 生成：开天时释放到安装目录的运行时程序。\n\
-         // 空切片表示发布包未填入该资源（开发/测试构建），释放逻辑会跳过。\n",
+        "// 由 build.rs 生成：开天内嵌资源（仅插件图标）。\n\
+         // 运行时 exe 走散装同目录发布，见 release_runtime()。\n",
     );
     for (const_name, file) in [
-        ("SERVER_EXE", "server.exe"),
-        ("NVWA_EXE", "nvwa.exe"),
-        ("COLLECTOR_EXE", "collector.exe"),
-        // IT 编辑插件：开天释放到 IT 资源区（<安装目录名>-resources/it/）。
-        ("IT_OWNER_EXE", "it_owner.exe"),
-        ("IT_OWNER_GUI_EXE", "it_owner-gui.exe"),
         // 人事 / IT 插件图标：开天释放到对应资源区的统一文件名 icon.svg。
         // 前端按「有就显示、没有就不显示」读取，不内嵌进女娲页面。
         ("HR_ICON_SVG", "plugin-icons/hr/icon.svg"),

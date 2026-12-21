@@ -70,6 +70,30 @@ fn install_dir_of(db_path: &str) -> std::path::PathBuf {
     }
 }
 
+/// 默认服务目录 / 终端目录（一般安装程序惯例）：C:\Program Files\a11。
+/// 两者默认相同即合并部署；分开时：
+/// - 服务目录：server.exe + 中心库/链库/流程库/info + HR 源库（服务端 open_db 强制 ATTACH）+ server.json/tls/日志；
+/// - 终端目录：nvwa.exe + collector.exe + it_owner×2 + IT 源库 + HR/IT 图标 + 设备 id。
+/// pangu.exe 所在的发布包子目录只作为散装源，不决定安装目标。
+const DEFAULT_SERVICE_DIR: &str = r"C:\Program Files\a11";
+const DEFAULT_TERMINAL_DIR: &str = r"C:\Program Files\a11";
+
+fn default_service_dir() -> String {
+    DEFAULT_SERVICE_DIR.to_string()
+}
+
+fn default_terminal_dir() -> String {
+    DEFAULT_TERMINAL_DIR.to_string()
+}
+
+/// GUI 默认中心库路径 = 服务目录\a11_center.db（中心库归服务端）。
+fn default_db_path() -> String {
+    std::path::Path::new(&default_service_dir())
+        .join("a11_center.db")
+        .display()
+        .to_string()
+}
+
 /// 本机设备补录双写：IT 源库（盘古本地 IT 资源，不移交服务器）+ 中心库（服务端终端表）。
 ///
 /// 服务端 `terminal_hello` 靠 `main.terminals` 的 MachineGuid 认定设备是否已入库，
@@ -82,8 +106,9 @@ fn seed_local_terminals(
     ids: &mut SystemTimeId,
     source: &str,
     log: impl Fn(String),
+    it_path_override: Option<std::path::PathBuf>,
 ) {
-    let it_path = a11::db::resource_db_path(db_path);
+    let it_path = it_path_override.unwrap_or_else(|| a11::db::resource_db_path(db_path));
     if let Ok(it_conn) = a11::rusqlite::Connection::open(&it_path) {
         match a11_terminal::seed_local_terminal(&it_conn, ids, source) {
             Ok(Some(msg)) => log(format!("[设备/IT源库] {msg}")),
@@ -175,19 +200,31 @@ fn stop_server_if_running(log: &impl Fn(String)) -> bool {
 
 /// 建库前的覆盖保护：停服 + 把已存在的库改名备份（带时间戳），绝不覆盖原内容。
 /// 返回提示列表（含每个旧库的备份路径与迁移提示）。
-fn prepare_for_create(db_path: &str, log: &impl Fn(String)) -> anyhow::Result<Vec<String>> {
+fn prepare_for_create(
+    db_path: &str,
+    res_root: Option<&std::path::Path>,
+    log: &impl Fn(String),
+) -> anyhow::Result<Vec<String>> {
     let mut notes = Vec::new();
     stop_server_if_running(log);
 
     let stamp = a11::util::datetime_i64();
+    // HR/IT 源库属用户侧可移交资源：两目录分离时从终端目录派生，单目录（CLI）回退到 db_path。
+    let (hr_path, it_path) = match res_root {
+        Some(root) => (
+            a11::db::hr_db_path_of_dir(root),
+            a11::db::resource_db_path_of_dir(root),
+        ),
+        None => (a11::db::hr_db_path(db_path), a11::db::resource_db_path(db_path)),
+    };
     let targets = [
         std::path::PathBuf::from(db_path),
         a11::db::chain_db_path(db_path),
         a11::db::flow_db_path(db_path),
         a11::db::info_db_path(db_path),
         // 会话库 a11_message.db 已废除（2026-12-18）：如旧库残留，单独清理，不再纳入开天备份链。
-        a11::db::hr_db_path(db_path),
-        a11::db::resource_db_path(db_path),
+        hr_path,
+        it_path,
     ];
     for path in targets {
         if !path.is_file() {
@@ -210,49 +247,86 @@ fn prepare_for_create(db_path: &str, log: &impl Fn(String)) -> anyhow::Result<Ve
     Ok(notes)
 }
 
-/// 释放内嵌的运行时程序到安装目录，使整目录可直接作为安装包拷贝部署。
-/// 返回释放说明供 GUI/CLI 输出；开发构建无内嵌资源时跳过。
-fn release_runtime(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
+/// 发布包目录 = pangu.exe 所在目录。运行时 exe 与 pangu.exe 散装同放于此，
+/// 开天时从这里复制到安装目录（不再 include_bytes! 内嵌进 pangu.exe）。
+fn package_dir() -> std::path::PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|x| x.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
+/// 把散装运行时 exe 从发布包目录复制到服务目录与终端目录（两套各自完整）。
+/// 源缺失时明确报错列出文件名（不再静默跳过——缺运行时会导致开完天无法启动）。
+/// 返回释放说明供 GUI/CLI 输出。
+fn release_runtime(service_dir: &std::path::Path, terminal_dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
+    release_runtime_from(&package_dir(), service_dir, terminal_dir)
+}
+
+/// 全部运行时 exe 名单（发布包里与 pangu.exe 散装同放）。
+const RUNTIME_EXES: [&str; 5] = ["server.exe", "collector.exe", "nvwa.exe", "it_owner.exe", "it_owner-gui.exe"];
+
+/// release_runtime 的可测核心：src=发布包目录；service_dir/terminal_dir=两个安装目录。
+/// 两目录都放全套 exe（"两套各自完整"）；server.json/图标两边都放，各自可独立拷走；
+/// IT 插件 exe 额外放终端目录的资源区（与 IT 源库同区，供女娲按自身目录反推定位）。
+fn release_runtime_from(
+    src: &std::path::Path,
+    service_dir: &std::path::Path,
+    terminal_dir: &std::path::Path,
+) -> anyhow::Result<Vec<String>> {
     use std::fs;
-    fs::create_dir_all(dir)
-        .with_context(|| format!("创建安装目录失败：{}", dir.display()))?;
+    for (label, dir) in [("服务目录", service_dir), ("终端目录", terminal_dir)] {
+        fs::create_dir_all(dir)
+            .with_context(|| format!("创建{label}失败：{}", dir.display()))?;
+    }
     let mut notes = Vec::new();
-    for (name, bytes) in [
-        ("server.exe", embedded_runtime::SERVER_EXE),
-        ("collector.exe", embedded_runtime::COLLECTOR_EXE),
-        ("nvwa.exe", embedded_runtime::NVWA_EXE),
-    ] {
-        if bytes.is_empty() {
-            notes.push(format!("[安装] {name} 未打包（开发构建），跳过"));
-            continue;
+    let mut missing: Vec<String> = Vec::new();
+
+    // 先核对源齐全，缺则一次性列全（避免复制到一半才失败）。
+    for name in RUNTIME_EXES {
+        if !src.join(name).is_file() {
+            missing.push(name.to_string());
         }
-        let target = dir.join(name);
-        fs::write(&target, bytes)
-            .with_context(|| format!("释放 {name} 失败：{}", target.display()))?;
-        notes.push(format!("[安装] 已释放 {name} → {}", target.display()));
     }
-    // IT 编辑插件随开天释放到独立 IT 资源区（可整体移交，与服务端程序分离）。
-    let center = dir.join("a11_center.db").display().to_string();
-    let it_db = a11::db::resource_db_path(&center);
-    let it_res_dir = it_db.parent().unwrap_or(dir);
-    fs::create_dir_all(it_res_dir)
+    if !missing.is_empty() {
+        anyhow::bail!(
+            "发布包缺少运行时程序：{}。请把这些 exe 与 pangu.exe 放在同一目录（{}）",
+            missing.join("、"),
+            src.display()
+        );
+    }
+
+    // 两套各自完整：每个目录都放全套 5 个 exe。
+    for (label, dir) in [("服务", service_dir), ("终端", terminal_dir)] {
+        for name in RUNTIME_EXES {
+            let from = src.join(name);
+            let target = dir.join(name);
+            fs::copy(&from, &target).with_context(|| {
+                format!("复制 {name} 失败：{} → {}", from.display(), target.display())
+            })?;
+            notes.push(format!("[安装] 已复制 {name} → {label}目录 {}", target.display()));
+        }
+    }
+
+    // IT 编辑插件 → 终端目录的独立 IT 资源区（可整体移交，与 IT 源库同区）。
+    let it_res_dir = a11::db::resource_db_path_of_dir(terminal_dir)
+        .parent()
+        .unwrap_or(terminal_dir)
+        .to_path_buf();
+    fs::create_dir_all(&it_res_dir)
         .with_context(|| format!("创建 IT 资源目录失败：{}", it_res_dir.display()))?;
-    for (name, bytes) in [
-        ("it_owner.exe", embedded_runtime::IT_OWNER_EXE),
-        ("it_owner-gui.exe", embedded_runtime::IT_OWNER_GUI_EXE),
-    ] {
-        if bytes.is_empty() {
-            notes.push(format!("[安装] {name} 未打包（开发构建），跳过"));
-            continue;
-        }
+    for name in ["it_owner.exe", "it_owner-gui.exe"] {
+        let from = src.join(name);
         let target = it_res_dir.join(name);
-        fs::write(&target, bytes)
-            .with_context(|| format!("释放 {name} 失败：{}", target.display()))?;
-        notes.push(format!("[安装] 已释放 {name} → {}", target.display()));
+        fs::copy(&from, &target)
+            .with_context(|| format!("复制 {name} 失败：{} → {}", from.display(), target.display()))?;
+        notes.push(format!("[安装] 已复制 {name} → {}", target.display()));
     }
+
     // 插件图标：与 nvwa.exe 同级的「资源 ID 十进制」目录下，统一文件名 icon.svg。
     // 目录口径见《女娲资源目录与装机定调.md》：HR id=3 → 562949953421315，
     // IT id=4 → 562949953421316；前端「有就显示、没有就不显示」。
+    // 两套都放图标，保证各自完整（女娲实际读终端目录那份）。
     for (area, rid, bytes) in [
         ("HR", a11::model::RESOURCE_ID_HR, embedded_runtime::HR_ICON_SVG),
         ("IT", a11::model::RESOURCE_ID_IT, embedded_runtime::IT_ICON_SVG),
@@ -261,23 +335,27 @@ fn release_runtime(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
             notes.push(format!("[安装] {area} 图标未打包（开发构建），跳过"));
             continue;
         }
-        let target_dir = dir.join(rid.as_i64().to_string());
-        fs::create_dir_all(&target_dir)
-            .with_context(|| format!("创建 {area} 资源目录失败：{}", target_dir.display()))?;
-        let target = target_dir.join("icon.svg");
-        fs::write(&target, bytes)
-            .with_context(|| format!("释放 {area} 图标失败：{}", target.display()))?;
-        notes.push(format!("[安装] 已释放 {area} 图标 → {}", target.display()));
+        for dir in [service_dir, terminal_dir] {
+            let target_dir = dir.join(rid.as_i64().to_string());
+            fs::create_dir_all(&target_dir)
+                .with_context(|| format!("创建 {area} 资源目录失败：{}", target_dir.display()))?;
+            let target = target_dir.join("icon.svg");
+            fs::write(&target, bytes)
+                .with_context(|| format!("释放 {area} 图标失败：{}", target.display()))?;
+            notes.push(format!("[安装] 已释放 {area} 图标 → {}", target.display()));
+        }
     }
 
-    // server.json 不覆盖用户已有配置（拷到服务端后可能已按现场改过）。
-    let cfg = dir.join("server.json");
-    if !cfg.exists() {
-        fs::write(&cfg, DEFAULT_SERVER_JSON)
-            .with_context(|| format!("写入默认 server.json 失败：{}", cfg.display()))?;
-        notes.push(format!("[安装] 已写入默认 server.json → {}", cfg.display()));
-    } else {
-        notes.push("[安装] server.json 已存在，保留现场配置".to_string());
+    // server.json 不覆盖用户已有配置（拷到服务端后可能已按现场改过）。两套都写。
+    for (label, dir) in [("服务", service_dir), ("终端", terminal_dir)] {
+        let cfg = dir.join("server.json");
+        if !cfg.exists() {
+            fs::write(&cfg, DEFAULT_SERVER_JSON)
+                .with_context(|| format!("写入默认 server.json 失败：{}", cfg.display()))?;
+            notes.push(format!("[安装] 已写入默认 server.json → {label}目录 {}", cfg.display()));
+        } else {
+            notes.push(format!("[安装] {label}目录 server.json 已存在，保留现场配置"));
+        }
     }
     Ok(notes)
 }
@@ -363,8 +441,9 @@ fn wait_for_server_ready(log: &impl Fn(String)) -> bool {
 /// 启动女娲桌面。口令取建库 seed 同一初始口令（`PANGU_INITIAL_PASSWORD`），
 /// 设备取本机 MachineGuid（与双写/锚点补绑同一台），全部按普通客户端规则、无特殊通道。
 fn upload_full_and_launch_nvwa(
-    db_path: &str,
-    install_dir: &std::path::Path,
+    _db_path: &str,
+    service_dir: &std::path::Path,
+    terminal_dir: &std::path::Path,
     log: &impl Fn(String),
 ) -> anyhow::Result<()> {
     if !wait_for_server_ready(log) {
@@ -375,8 +454,10 @@ fn upload_full_and_launch_nvwa(
         log("[全量包] 未取到本机 MachineGuid，跳过首次全量包上传".to_string());
     } else {
         let now = a11::util::datetime_i64();
-        let hr_db = a11::db::hr_db_path(db_path).to_string_lossy().into_owned();
-        let it_db = a11::db::resource_db_path(db_path).to_string_lossy().into_owned();
+        // 铁律：服务与用户是两个独立单元、库不公用。HR / IT 源库都跟终端目录
+        // （用户侧可移交资源，女娲按自身目录反推资源区）；服务端只从 chain 投影，不读源库。
+        let hr_db = a11::db::hr_db_path_of_dir(terminal_dir).to_string_lossy().into_owned();
+        let it_db = a11::db::resource_db_path_of_dir(terminal_dir).to_string_lossy().into_owned();
         let hr_block = dispatch::build_hr_full(&hr_db, now)?;
         let it_block = dispatch::build_it_full(&it_db, now)?;
         dispatch::upload_full_blocks(
@@ -387,7 +468,8 @@ fn upload_full_and_launch_nvwa(
             log,
         )?;
     }
-    match launch_nvwa(install_dir) {
+    let _ = service_dir; // 女娲从终端目录启动；服务目录仅用于上面的库路径口径说明
+    match launch_nvwa(terminal_dir) {
         Ok(()) => log("[安装] 女娲桌面已启动".to_string()),
         Err(e) => log(format!("[安装] 启动女娲失败（可手动运行 nvwa.exe）：{e:#}")),
     }
@@ -492,7 +574,7 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
     }
 
     // 覆盖保护：停服 + 同名库改名备份（CLI 调用 --init 即视为确认）。
-    match prepare_for_create(db_path, &|s| println!("[pangu] {s}")) {
+    match prepare_for_create(db_path, None, &|s| println!("[pangu] {s}")) {
         Ok(notes) => for n in notes { println!("[pangu] {n}"); },
         Err(e) => anyhow::bail!("建库前保护失败（未动任何库）：{e:#}"),
     }
@@ -522,16 +604,16 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         Err(e) => eprintln!("[pangu] 资源类型清单读取失败（不影响建库）：{e:#}"),
     }
     // 本机设备双写：IT 源库（盘古本地源）+ 中心库（服务端握手认定表）。
-    seed_local_terminals(db_path, Some(&conn), &mut ids, "pangu", |s| println!("[pangu] {s}"));
+    seed_local_terminals(db_path, Some(&conn), &mut ids, "pangu", |s| println!("[pangu] {s}"), None);
 
     // 人事 / IT 源库投影刷新中心副本（建库骨架：创世账号/本机设备进派生库）。
     // 注意：花名册"注入通讯录"按 12-18 定调挪到服务器启动之后，以便导入后直接上传。
     // 链库全量包不在建库期离线写；由盘古在服务器起来后走普通上传接口发 start=0 全量包。
     a11::db::project_sources_from_hr(&conn)?;
     drop(conn);
-    // 释放运行时三件套到中心库同目录：整目录拷到服务端即为安装包。
+    // 释放运行时程序到中心库同目录：CLI 单目录语义（服务目录=终端目录）。
     let install_dir = install_dir_of(db_path);
-    match release_runtime(&install_dir) {
+    match release_runtime(&install_dir, &install_dir) {
         Ok(notes) => for n in notes { println!("[pangu] {n}"); },
         Err(e) => eprintln!("[pangu] 释放运行时程序失败（不影响建库）：{e:#}"),
     }
@@ -580,7 +662,7 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
     }
     // ③ 盘古发首次全量包（start=0，带设备、普通判权）→ 启动女娲桌面。
     let log = |s: String| println!("[pangu] {s}");
-    upload_full_and_launch_nvwa(db_path, &install_dir, &log)?;
+    upload_full_and_launch_nvwa(db_path, &install_dir, &install_dir, &log)?;
     println!("[pangu] 安装目录已就绪。");
     println!("[pangu] 盘古工具保留供日后「库盘古重开」；如需清除请手动删除 pangu.exe。");
     Ok(())
@@ -602,7 +684,7 @@ fn cli_init_slim(args: &[String]) -> anyhow::Result<()> {
         .with_context(|| format!("瘦身建库失败：{db_path}"))?;
     // 瘦库中心库 terminals 仅 10 列、装不下补录字段，只写 IT 源库（完整字段）。
     // 终端信息非必需：采不到（无 MachineGuid/WMI）不影响建库与移交。
-    seed_local_terminals(db_path, None, &mut ids, "pangu", |s| println!("[pangu] {s}"));
+    seed_local_terminals(db_path, None, &mut ids, "pangu", |s| println!("[pangu] {s}"), None);
     a11::db::project_sources_from_hr(&conn).context("本机终端投影进身份副本失败")?;
     // 移交前置：读者表就绪（三类 own 挂 PANGU，幂等；见 a11::transfer）。
     a11::transfer::ensure_block_readers(&conn)?;
@@ -842,18 +924,21 @@ struct MigrationUi {
 
 impl Default for MigrationUi {
     fn default() -> Self {
-        Self::new("a11_center.db")
+        Self::new(&default_db_path(), &default_terminal_dir())
     }
 }
 
 impl MigrationUi {
-    fn new(db_path: &str) -> Self {
+    /// hr_db 属用户侧可移交资源，按终端目录定位（铁律：库不公用）。
+    fn new(db_path: &str, terminal_dir: &str) -> Self {
         let st = DispatchSettings::load();
         MigrationUi {
             server: st.server,
             password: st.password,
             identity_db: db_path.to_string(),
-            hr_db: a11::db::hr_db_path(db_path).to_string_lossy().into_owned(),
+            hr_db: a11::db::hr_db_path_of_dir(std::path::Path::new(terminal_dir))
+                .to_string_lossy()
+                .into_owned(),
             resources: Vec::new(),
             people: Vec::new(),
             picked_res: None,
@@ -869,18 +954,20 @@ impl MigrationUi {
 
 impl Default for DispatchUi {
     fn default() -> Self {
-        DispatchUi::new("a11_center.db")
+        DispatchUi::new(&default_db_path(), &default_terminal_dir())
     }
 }
 
 impl DispatchUi {
-    fn new(db_path: &str) -> Self {
+    /// hr_db/it_db 属用户侧可移交资源，按终端目录定位（铁律：库不公用、只靠链库同步）。
+    fn new(_db_path: &str, terminal_dir: &str) -> Self {
         let st = DispatchSettings::load();
+        let tr = std::path::Path::new(terminal_dir);
         DispatchUi {
             server: st.server,
             password: st.password,
-            hr_db: a11::db::hr_db_path(db_path).to_string_lossy().into_owned(),
-            it_db: a11::db::resource_db_path(db_path).to_string_lossy().into_owned(),
+            hr_db: a11::db::hr_db_path_of_dir(tr).to_string_lossy().into_owned(),
+            it_db: a11::db::resource_db_path_of_dir(tr).to_string_lossy().into_owned(),
             people: Vec::new(),
             terminals: Vec::new(),
             picked_people: Default::default(),
@@ -895,7 +982,11 @@ impl DispatchUi {
 
 #[derive(Default)]
 struct PanguApp {
-    /// 数据库保存位置（用户可选 / 浏览）
+    /// 服务目录（默认 C:\Program Files\a11）：server + 中心库/链库/流程库/info + HR 源库
+    service_dir: String,
+    /// 终端目录（默认 C:\Program Files\a11）：女娲 + collector + it_owner + IT 源库/图标
+    terminal_dir: String,
+    /// 中心库路径（= 服务目录\a11_center.db，随服务目录派生）
     db_path: String,
     /// 花名册 xlsx 路径
     roster_path: String,
@@ -930,12 +1021,14 @@ struct PanguApp {
 impl PanguApp {
     fn new() -> Self {
         let mut app = Self {
-            db_path: "a11_center.db".to_string(),
+            service_dir: default_service_dir(),
+            terminal_dir: default_terminal_dir(),
+            db_path: default_db_path(),
             ..Default::default()
         };
         app.preview.refresh(&app.db_path.clone());
-        app.dispatch = DispatchUi::new(&app.db_path.clone());
-        app.migrate = MigrationUi::new(&app.db_path.clone());
+        app.dispatch = DispatchUi::new(&app.db_path.clone(), &app.terminal_dir.clone());
+        app.migrate = MigrationUi::new(&app.db_path.clone(), &app.terminal_dir.clone());
         app
     }
 
@@ -978,21 +1071,75 @@ impl PanguApp {
         }
     }
 
+    /// 刷新所有依赖中心库路径的页签状态（库路径变动后统一调用）。
+    fn refresh_paths(&mut self) {
+        self.confirm_overwrite = false;
+        self.preview.refresh(&self.db_path.clone());
+        self.dispatch = DispatchUi::new(&self.db_path.clone(), &self.terminal_dir.clone());
+        self.migrate = MigrationUi::new(&self.db_path.clone(), &self.terminal_dir.clone());
+    }
+
+    /// 服务目录变更：中心库路径 = 服务目录\a11_center.db，随之派生。
+    fn set_service_dir(&mut self, dir: String) {
+        let dir = dir.trim_end_matches(['\\', '/']).to_string();
+        self.service_dir = dir.clone();
+        self.db_path = std::path::Path::new(&dir)
+            .join("a11_center.db")
+            .display()
+            .to_string();
+        self.refresh_paths();
+    }
+
+    /// 终端目录变更：不影响中心库路径，只更新字段本身。
+    fn set_terminal_dir(&mut self, dir: String) {
+        self.terminal_dir = dir.trim_end_matches(['\\', '/']).to_string();
+    }
+
+    /// 文件夹选择窗口。title 由调用方给，current 作为初始目录。
+    fn pick_folder(title: &str, current: &str) -> Option<String> {
+        let mut dialog = FileDialog::new().set_title(title);
+        if !current.trim().is_empty() {
+            dialog = dialog.set_directory(std::path::Path::new(current));
+        }
+        dialog.pick_folder().map(|p| p.display().to_string())
+    }
+
+    fn pick_service_dir(&mut self) {
+        if let Some(dir) = Self::pick_folder("选择服务目录（服务端程序 + 中心库）", &self.service_dir) {
+            self.set_service_dir(dir);
+            self.log(format!("[安装] 服务目录设为：{}", self.service_dir));
+        }
+    }
+
+    fn pick_terminal_dir(&mut self) {
+        if let Some(dir) = Self::pick_folder("选择终端目录（女娲 + IT/HR 资源）", &self.terminal_dir) {
+            self.set_terminal_dir(dir);
+            self.log(format!("[安装] 终端目录设为：{}", self.terminal_dir));
+        }
+    }
+
     fn pick_db(&mut self) {
         if let Some(path) = FileDialog::new()
             .set_file_name("a11_center.db")
-            .set_title("选择数据库保存位置")
+            .set_title("选择中心库位置（在服务目录）")
             .save_file()
         {
             self.db_path = path.display().to_string();
-            self.confirm_overwrite = false;
-            self.preview.refresh(&self.db_path.clone());
+            // 手动指定库位置时，服务目录反向取库文件所在目录，保持两者一致。
+            if let Some(parent) = std::path::Path::new(&self.db_path).parent() {
+                if !parent.as_os_str().is_empty() {
+                    self.service_dir = parent.display().to_string();
+                }
+            }
+            self.refresh_paths();
         }
     }
 
     /// 启动后台建库 + 写入任务。
     fn start_creation(&mut self) {
         let db_path = self.db_path.clone();
+        let service_dir = self.service_dir.clone();
+        let terminal_dir = self.terminal_dir.clone();
         let users = self.users.clone();
         let roster_path = self.roster_path.clone();
         let (tx, rx) = channel();
@@ -1015,36 +1162,44 @@ impl PanguApp {
             };
             let run = || -> anyhow::Result<CreateResult> {
                 // 覆盖保护：停服 + 同名库改名备份（确认已由 UI 二次点击完成）。
-                let notes = prepare_for_create(&db_path, &|s| send(Progress::Log(s)))?;
+                // 铁律：服务/用户库不公用，HR/IT 源库在终端目录，按终端目录备份。
+                let terminal_path = std::path::PathBuf::from(&terminal_dir);
+                let notes = prepare_for_create(&db_path, Some(&terminal_path), &|s| send(Progress::Log(s)))?;
                 for n in notes { send(Progress::Log(n)); }
                 let mut ids = SystemTimeId::new(0);
-                let conn = a11::db::create_db_at(&db_path, &mut ids)
+                let conn = a11::db::create_db_at_with_res_roots(&db_path, &terminal_path, &mut ids)
                     .context("建库失败")?;
-                send(Progress::Log("[建库] 完成：人事库 / IT 源库 / 身份副本就绪，创世账号 PANGU 已注入".to_string()));
-                // 本机设备双写：IT 源库（盘古本地源）+ 中心库（服务端握手认定表）。
+                send(Progress::Log(format!(
+                    "[建库] 完成：中心库/链库/流程库/info 在服务目录 {}；HR/IT 源库在终端目录 {} / {}",
+                    service_dir,
+                    a11::db::hr_db_path_of_dir(&terminal_path).display(),
+                    a11::db::resource_db_path_of_dir(&terminal_path).display()
+                )));
+                // 本机设备双写：IT 源库（盘古本地源，终端目录）+ 中心库（服务端握手认定表）。
                 seed_local_terminals(&db_path, Some(&conn), &mut ids, "pangu", |s| {
                     send(Progress::Log(s));
-                });
+                }, Some(a11::db::resource_db_path_of_dir(&terminal_path)));
                 // 建库骨架投影（创世账号 / 本机设备进派生中心副本）。
                 // 花名册"注入通讯录"按 12-18 定调挪到服务器启动之后。
                 a11::db::project_sources_from_hr(&conn)?;
                 drop(conn);
-                // 释放运行时三件套到中心库同目录：整目录拷到服务端即为安装包。
-                let dir = install_dir_of(&db_path);
-                match release_runtime(&dir) {
+                // 释放运行时程序到服务目录与终端目录（两套各自完整）。
+                let service_path = std::path::PathBuf::from(&service_dir);
+                match release_runtime(&service_path, &terminal_path) {
                     Ok(notes) => for n in notes { send(Progress::Log(n)); },
                     Err(e) => send(Progress::Log(format!(
                         "[安装] 释放运行时程序失败（不影响建库）：{e:#}"
                     ))),
                 }
-                // ① 一键拉起服务端（端口已监听则跳过）。
-                match launch_server(&dir, &db_path) {
+                // ① 一键拉起服务端（从服务目录，端口已监听则跳过）。
+                match launch_server(&service_path, &db_path) {
                     Ok(msg) => send(Progress::Log(msg)),
                     Err(e) => send(Progress::Log(format!("[服务] 拉起失败：{e:#}"))),
                 }
                 // ② 注入通讯录（服务器启动之后）：花名册写人事源库 + 8 工作表导入。
+                //    人事源库属用户单元，落终端目录资源区（铁律：库不公用）。
                 //    导入写本地库不依赖服务器；放在起服后是为了导入完可直接上传。
-                let hr_path = a11::db::hr_db_path(&db_path);
+                let hr_path = a11::db::hr_db_path_of_dir(&terminal_path);
                 let hr_conn = a11::rusqlite::Connection::open(&hr_path)
                     .context("打开人事源库失败")?;
                 a11::hr_views::register_hr_functions(&hr_conn)?;
@@ -1092,10 +1247,10 @@ impl PanguApp {
                     None
                 };
                 drop(conn2);
-                // ③ 盘古发首次全量包（start=0，带设备、普通判权）→ 启动女娲桌面。
-                upload_full_and_launch_nvwa(&db_path, &dir, &|s| send(Progress::Log(s)))?;
-                send(Progress::Log("[安装] 安装目录已就绪（含首次全量包上传 + 女娲启动）。".to_string()));
-                Ok((created, skipped.len(), csv, dir.to_string_lossy().into_owned()))
+                // ③ 盘古发首次全量包（start=0，带设备、普通判权）→ 从终端目录启动女娲桌面。
+                upload_full_and_launch_nvwa(&db_path, &service_path, &terminal_path, &|s| send(Progress::Log(s)))?;
+                send(Progress::Log("[安装] 服务目录/终端目录已就绪（含首次全量包上传 + 女娲启动）。".to_string()));
+                Ok((created, skipped.len(), csv, service_dir.clone()))
             };
             match run() {
                 Ok(r) => send(Progress::Done(Ok(r))),
@@ -1369,7 +1524,7 @@ impl PanguApp {
     /// 刷新移交页：本地读可移交资源 + 接收人清单；填了服务器就顺带拉移交单。
     fn migration_refresh(&mut self) {
         self.migrate.identity_db = self.db_path.clone();
-        self.migrate.hr_db = a11::db::hr_db_path(&self.db_path)
+        self.migrate.hr_db = a11::db::hr_db_path_of_dir(std::path::Path::new(&self.terminal_dir))
             .to_string_lossy()
             .into_owned();
         let m = &mut self.migrate;
@@ -1636,11 +1791,12 @@ impl eframe::App for PanguApp {
                     && self.tab != Tab::Dispatch
                 {
                     self.tab = Tab::Dispatch;
-                    // 切到分发页：按当前库路径重新定位源库并读一次清单。
-                    self.dispatch.hr_db = a11::db::hr_db_path(&self.db_path)
+                    // 切到分发页：HR/IT 源库属用户单元，按终端目录重新定位并读一次清单。
+                    let tr = std::path::Path::new(&self.terminal_dir);
+                    self.dispatch.hr_db = a11::db::hr_db_path_of_dir(tr)
                         .to_string_lossy()
                         .into_owned();
-                    self.dispatch.it_db = a11::db::resource_db_path(&self.db_path)
+                    self.dispatch.it_db = a11::db::resource_db_path_of_dir(tr)
                         .to_string_lossy()
                         .into_owned();
                     self.dispatch_refresh();
@@ -1650,9 +1806,11 @@ impl eframe::App for PanguApp {
                 {
                     self.tab = Tab::Migrate;
                     self.migrate.identity_db = self.db_path.clone();
-                    self.migrate.hr_db = a11::db::hr_db_path(&self.db_path)
-                        .to_string_lossy()
-                        .into_owned();
+                    self.migrate.hr_db = a11::db::hr_db_path_of_dir(
+                        std::path::Path::new(&self.terminal_dir),
+                    )
+                    .to_string_lossy()
+                    .into_owned();
                     self.migration_refresh();
                 }
                 ui.separator();
@@ -1744,27 +1902,67 @@ impl eframe::App for PanguApp {
                 });
             });
             ui.add_space(8.0);
-            // 第 2 步：库位置
+            // 第 2 步：服务目录 / 终端目录（一般安装程序惯例，默认均 C:\Program Files\a11）。
+            // 中心库路径由服务目录派生；两目录相同即合并部署，不同则服务端/终端分离部署。
             ui.group(|ui| {
                 ui.horizontal(|ui| {
-                    ui.label("② 数据库保存位置：");
-                    let w = ui.available_width() - 200.0;
-                    ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut self.db_path));
-                    if ui.add_enabled(!self.busy, egui::Button::new("浏览…")).clicked() {
+                    ui.label("② 服务目录：");
+                    let w = ui.available_width() - 220.0;
+                    let edit = ui.add_sized(
+                        [w, 20.0],
+                        egui::TextEdit::singleline(&mut self.service_dir)
+                            .hint_text(DEFAULT_SERVICE_DIR),
+                    );
+                    if ui.add_enabled(!self.busy, egui::Button::new("选择…")).clicked() {
+                        self.pick_service_dir();
+                    }
+                    if edit.lost_focus() {
+                        let typed = self.service_dir.clone();
+                        self.set_service_dir(typed);
+                    }
+                });
+                ui.label(
+                    egui::RichText::new("    服务端程序 + 中心库 / 链库 / 流程库 / info + HR 源库").weak().small(),
+                );
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("    中心库：{}", self.db_path)).weak(),
+                    );
+                    if ui.small_button("另选库位置…").clicked() && !self.busy {
                         self.pick_db();
                     }
                 });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("③ 终端目录：");
+                    let w = ui.available_width() - 220.0;
+                    let edit = ui.add_sized(
+                        [w, 20.0],
+                        egui::TextEdit::singleline(&mut self.terminal_dir)
+                            .hint_text(DEFAULT_TERMINAL_DIR),
+                    );
+                    if ui.add_enabled(!self.busy, egui::Button::new("选择…")).clicked() {
+                        self.pick_terminal_dir();
+                    }
+                    if edit.lost_focus() {
+                        let typed = self.terminal_dir.clone();
+                        self.set_terminal_dir(typed);
+                    }
+                });
+                ui.label(
+                    egui::RichText::new("    女娲 + collector + it_owner + IT 源库 / 图标 + 设备 id").weak().small(),
+                );
             });
             ui.add_space(12.0);
-            // 第 3 步：开天
+            // 第 4 步：开天
             ui.horizontal(|ui| {
                 let target_exists = std::path::Path::new(&self.db_path).exists();
                 let label = if self.confirm_overwrite {
                     "⚠ 目标库已存在，再次点击确认（将停服并备份旧库，不覆盖）"
                 } else if self.users.is_empty() {
-                    "③ 开天（建空库，之后在网页逐人录入）"
+                    "④ 开天（建空库，之后在网页逐人录入）"
                 } else {
-                    "③ 开天（建库并写入用户）"
+                    "④ 开天（建库并写入用户）"
                 };
                 let btn = egui::Button::new(egui::RichText::new(label).size(16.0));
                 if self.busy {
@@ -1847,5 +2045,97 @@ impl eframe::App for PanguApp {
             self.preview.ui(ui, &preview_path);
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn default_dirs_are_program_files_and_db_derives_from_service_dir() {
+        assert_eq!(default_service_dir(), r"C:\Program Files\a11");
+        assert_eq!(default_terminal_dir(), r"C:\Program Files\a11");
+        assert_eq!(default_db_path(), r"C:\Program Files\a11\a11_center.db");
+    }
+
+    #[test]
+    fn set_dirs_derive_db_independently() {
+        let mut app = PanguApp::new();
+        let svc = std::env::temp_dir().join("a11_service_dir_test");
+        let term = std::env::temp_dir().join("a11_terminal_dir_test");
+        app.set_service_dir(svc.display().to_string());
+        app.set_terminal_dir(term.display().to_string());
+        // 中心库只随服务目录派生，不受终端目录影响。
+        assert_eq!(app.db_path, svc.join("a11_center.db").display().to_string());
+        assert_eq!(app.service_dir, svc.display().to_string());
+        assert_eq!(app.terminal_dir, term.display().to_string());
+        // 末尾斜杠被规整掉。
+        app.set_service_dir(format!("{}\\", svc.display()));
+        app.set_terminal_dir(format!("{}\\", term.display()));
+        assert_eq!(app.service_dir, svc.display().to_string());
+        assert_eq!(app.terminal_dir, term.display().to_string());
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "a11_pangu_release_{}_{}_{}",
+            tag,
+            std::process::id(),
+            a11::util::datetime_i64()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn release_copies_full_set_to_both_dirs_and_it_plugin_to_terminal_resource() {
+        let root = temp_dir("ok");
+        let src = root.join("pangu");
+        let svc = root.join("service");
+        let term = root.join("terminal");
+        fs::create_dir_all(&src).unwrap();
+        for name in RUNTIME_EXES {
+            fs::write(src.join(name), format!("binary-{name}")).unwrap();
+        }
+        let notes = release_runtime_from(&src, &svc, &term).unwrap();
+        assert!(notes.iter().any(|n| n.contains("server.exe")), "{notes:?}");
+        // 两套各自完整：两个目录都有全套 5 个 exe。
+        for dir in [&svc, &term] {
+            for name in RUNTIME_EXES {
+                assert_eq!(
+                    fs::read(dir.join(name)).unwrap(),
+                    format!("binary-{name}").into_bytes(),
+                    "{name} 未在 {} 中正确复制", dir.display()
+                );
+            }
+            assert!(dir.join("server.json").is_file(), "{} 缺 server.json", dir.display());
+        }
+        // IT 插件 → 终端目录的独立资源区（与资源区同规则）。
+        let it_dir = a11::db::resource_db_path_of_dir(&term).parent().unwrap().to_path_buf();
+        for name in ["it_owner.exe", "it_owner-gui.exe"] {
+            assert_eq!(fs::read(it_dir.join(name)).unwrap(), format!("binary-{name}").into_bytes());
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn release_reports_missing_exe_names() {
+        let root = temp_dir("missing");
+        let src = root.join("pangu");
+        let svc = root.join("service");
+        let term = root.join("terminal");
+        fs::create_dir_all(&src).unwrap();
+        // 只放一个，其余四个缺失
+        fs::write(src.join("server.exe"), "only-server").unwrap();
+        let err = release_runtime_from(&src, &svc, &term).unwrap_err().to_string();
+        assert!(err.contains("collector.exe"), "{err}");
+        assert!(err.contains("nvwa.exe"), "{err}");
+        assert!(err.contains("it_owner.exe"), "{err}");
+        assert!(err.contains("it_owner-gui.exe"), "{err}");
+        assert!(!err.contains("server.exe"), "已存在的不应报缺失：{err}");
+        let _ = fs::remove_dir_all(&root);
     }
 }
