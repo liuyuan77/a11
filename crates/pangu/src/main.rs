@@ -657,33 +657,22 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         Err(e) => eprintln!("[pangu] 资源类型清单读取失败（不影响建库）：{e:#}"),
     }
     // 开天期铺路（2026-12-21 定调，严格按「源库 → 增量链库 → 中心库」三步，不直接写中心库）：
-    // ① 本机设备写 IT 源库（完整 24 列）；② 创世账号 1/11 写 HR 源库；
-    // ③ 两条源库各打 start=0 全量包本地入链、再由 project_sources 从链库投影中心库；
-    // ④ HR/IT 锚点绑到本机设备。判权链由此闭合，随后按女娲规则登录上传（普通判权）。
-    // 花名册"注入通讯录"仍按 12-18 定调挪到服务器启动之后，以便导入后直接上传。
+    // ① 本机设备写 IT 源库（完整 24 列）；② 花名册（若有）写 HR 源库；③ 创世账号 1/11 写 HR 源库；
+    // ④ HR 源库整库（花名册 + 1/11）与 IT 源库各打 start=0 全量包本地入链、再由 project_sources 投影中心库；
+    // ⑤ HR/IT 锚点绑到本机设备。判权链由此闭合，随后按女娲规则登录上传（普通判权）。
+    // 2026-12-21 修正：花名册导入提前到起服前、铺路前——与 1/11 一起写库、一起入链投影，
+    // 去掉原先起服后 project_sources_from_hr 旁路投影；号码表在投影完成后导出。
     seed_local_terminals(db_path, None, &mut ids, "pangu", |s| println!("[pangu] {s}"), None);
     let hr_path = a11::db::hr_db_path(db_path);
     let it_path = a11::db::resource_db_path(db_path);
-    bootstrap_center_via_chain(&mut conn, &hr_path, &it_path, |s| println!("[pangu] {s}"))?;
-    drop(conn);
-    // 释放运行时程序到中心库同目录：CLI 单目录语义（服务目录=终端目录）。
-    let install_dir = install_dir_of(db_path);
-    match release_runtime(&install_dir, &install_dir) {
-        Ok(notes) => for n in notes { println!("[pangu] {n}"); },
-        Err(e) => eprintln!("[pangu] 释放运行时程序失败（不影响建库）：{e:#}"),
-    }
-    // ① 一键拉起服务端（端口已监听则跳过）。
-    match launch_server(&install_dir, db_path) {
-        Ok(msg) => println!("[pangu] {msg}"),
-        Err(e) => eprintln!("[pangu] 拉起服务端失败（可双击 _run_server_hidden.vbs 手动起）：{e:#}"),
-    }
-    // ② 注入通讯录（服务器启动之后）：花名册写人事源库 + 人事表导入 + 投影 + 号码表。
-    //    导入写本地库不依赖服务器；放在起服后是为了导入完可直接上传。
+
+    // ① 注入通讯录（提前到起服前、铺路前）：花名册只写 HR 源库 + 人事表导入，不投影、不建中心副本。
+    //    花名册人员随后随铺路 HR 全量包与 1/11 一起入链、一起投影进中心库。
+    let mut created = 0usize;
     if let Some(path) = roster_path {
         let bytes = std::fs::read(&path)
             .with_context(|| format!("读取花名册失败：{path}"))?;
         let (users, skipped) = parse_roster(&bytes).context("花名册解析失败")?;
-        let hr_path = a11::db::hr_db_path(db_path);
         let hr_conn = a11::rusqlite::Connection::open(&hr_path)
             .context("打开人事源库失败")?;
         a11::hr_views::register_hr_functions(&hr_conn)?;
@@ -693,7 +682,8 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
             Ok(_) => {}
             Err(e) => eprintln!("[pangu] 清理幽灵账号失败：{e:#}"),
         }
-        let (created, _skipped) = write_users(&hr_conn, &mut ids, &users)?;
+        let (n, _skipped) = write_users(&hr_conn, &mut ids, &users)?;
+        created = n;
         println!("[pangu] 花名册写入人事库 {created} 人，落选 {} 行", skipped.len());
         match a11::hr_xlsx::import_hr(&hr_conn, &mut ids, &bytes) {
             Ok(rep) => println!(
@@ -704,18 +694,33 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
             Err(e) => eprintln!("[pangu] 人事表导入失败（不影响账号建库）：{e:#}"),
         }
         drop(hr_conn);
-        if created > 0 {
-            let conn = a11::db::open_db_at(db_path)?;
-            match export_number_csv(&conn, db_path) {
-                Ok(p) => println!("[pangu] 姓名-号码对照表：{p}"),
-                Err(e) => eprintln!("[pangu] 对照表导出失败：{e:#}"),
-            }
-        }
-        // 注入后刷新中心副本，使上传前派生库与人事源库一致（建库期链库尚无全量包）。
-        let conn = a11::db::open_db_at(db_path)?;
-        a11::db::project_sources_from_hr(&conn)?;
     }
-    // ③ 盘古发首次全量包（start=0，带设备、普通判权）→ 启动女娲桌面。
+
+    // ② 铺路：花名册人员与 1/11 一起从 HR 源库打包入链、投影进中心库；设备从 IT 源库入链投影。
+    bootstrap_center_via_chain(&mut conn, &hr_path, &it_path, |s| println!("[pangu] {s}"))?;
+    drop(conn);
+
+    // ③ 姓名-号码对照表：投影完成后从中心库导出（此时中心库已含花名册人员）。
+    if created > 0 {
+        let conn = a11::db::open_db_at(db_path)?;
+        match export_number_csv(&conn, db_path) {
+            Ok(p) => println!("[pangu] 姓名-号码对照表：{p}"),
+            Err(e) => eprintln!("[pangu] 对照表导出失败：{e:#}"),
+        }
+    }
+
+    // 释放运行时程序到中心库同目录：CLI 单目录语义（服务目录=终端目录）。
+    let install_dir = install_dir_of(db_path);
+    match release_runtime(&install_dir, &install_dir) {
+        Ok(notes) => for n in notes { println!("[pangu] {n}"); },
+        Err(e) => eprintln!("[pangu] 释放运行时程序失败（不影响建库）：{e:#}"),
+    }
+    // ④ 一键拉起服务端（端口已监听则跳过）。
+    match launch_server(&install_dir, db_path) {
+        Ok(msg) => println!("[pangu] {msg}"),
+        Err(e) => eprintln!("[pangu] 拉起服务端失败（可双击 _run_server_hidden.vbs 手动起）：{e:#}"),
+    }
+    // ⑤ 盘古发首次全量包（start=0，带设备、普通判权）→ 启动女娲桌面。
     let log = |s: String| println!("[pangu] {s}");
     upload_full_and_launch_nvwa(db_path, &install_dir, &install_dir, &log)?;
     println!("[pangu] 安装目录已就绪。");
@@ -1230,36 +1235,21 @@ impl PanguApp {
                     a11::db::hr_db_path_of_dir(&terminal_path).display(),
                     a11::db::resource_db_path_of_dir(&terminal_path).display()
                 )));
-                // 开天期铺路（严格按「源库 → 增量链库 → 中心库」三步，不直接写中心库）：
-                // ① 本机设备写 IT 源库；② 创世账号 1/11 写 HR 源库；
-                // ③ 两条源库各打 start=0 全量包本地入链、再由 project_sources 从链库投影中心库；
-                // ④ HR/IT 锚点绑到本机设备，判权链闭合。花名册导入仍在服务器启动之后。
+                // 开天期铺路（2026-12-21 定调，严格按「源库 → 增量链库 → 中心库」三步，不直接写中心库）：
+                // ① 本机设备写 IT 源库（完整 24 列）；② 花名册（若有）写 HR 源库；③ 创世账号 1/11 写 HR 源库；
+                // ④ HR 源库整库（花名册 + 1/11）与 IT 源库各打 start=0 全量包本地入链、再由 project_sources 投影中心库；
+                // ⑤ HR/IT 锚点绑到本机设备。判权链由此闭合，随后按女娲规则登录上传（普通判权）。
+                // 2026-12-21 修正：花名册导入提前到起服前、铺路前——与 1/11 一起写库、一起入链投影，
+                // 去掉原先 project_sources_from_hr 旁路投影；号码表在投影完成后导出。
                 seed_local_terminals(&db_path, None, &mut ids, "pangu", |s| {
                     send(Progress::Log(s));
                 }, Some(a11::db::resource_db_path_of_dir(&terminal_path)));
                 let hr_path = a11::db::hr_db_path_of_dir(&terminal_path);
                 let it_path = a11::db::resource_db_path_of_dir(&terminal_path);
-                bootstrap_center_via_chain(&mut conn, &hr_path, &it_path, |s| {
-                    send(Progress::Log(s));
-                })?;
-                drop(conn);
-                // 释放运行时程序到服务目录与终端目录（两套各自完整）。
-                let service_path = std::path::PathBuf::from(&service_dir);
-                match release_runtime(&service_path, &terminal_path) {
-                    Ok(notes) => for n in notes { send(Progress::Log(n)); },
-                    Err(e) => send(Progress::Log(format!(
-                        "[安装] 释放运行时程序失败（不影响建库）：{e:#}"
-                    ))),
-                }
-                // ① 一键拉起服务端（从服务目录，端口已监听则跳过）。
-                match launch_server(&service_path, &db_path) {
-                    Ok(msg) => send(Progress::Log(msg)),
-                    Err(e) => send(Progress::Log(format!("[服务] 拉起失败：{e:#}"))),
-                }
-                // ② 注入通讯录（服务器启动之后）：花名册写人事源库 + 8 工作表导入。
-                //    人事源库属用户单元，落终端目录资源区（铁律：库不公用）。
-                //    导入写本地库不依赖服务器；放在起服后是为了导入完可直接上传。
-                let hr_path = a11::db::hr_db_path_of_dir(&terminal_path);
+
+                // ① 注入通讯录（提前到起服前、铺路前）：花名册只写 HR 源库 + 8 工作表导入，不投影、不建中心副本。
+                //    人事源库属用户单元，落终端目录资源区（铁律：库不公用）。users 在预览阶段已解析好，
+                //    与设备 seed 共用同一个 ids 生成器（SystemTimeId），避免撞 id。
                 let hr_conn = a11::rusqlite::Connection::open(&hr_path)
                     .context("打开人事源库失败")?;
                 a11::hr_views::register_hr_functions(&hr_conn)?;
@@ -1289,10 +1279,16 @@ impl PanguApp {
                     }
                 }
                 drop(hr_conn);
-                // 注入后刷新中心副本 + 导出「姓名-号码」对照 CSV。
-                let conn2 = a11::db::open_db_at(&db_path)?;
-                a11::db::project_sources_from_hr(&conn2)?;
+
+                // ② 铺路：花名册人员与 1/11 一起从 HR 源库打包入链、投影进中心库；设备从 IT 源库入链投影。
+                bootstrap_center_via_chain(&mut conn, &hr_path, &it_path, |s| {
+                    send(Progress::Log(s));
+                })?;
+                drop(conn);
+
+                // ③ 姓名-号码对照表：投影完成后从中心库导出（此时中心库已含花名册人员）。
                 let csv = if created > 0 {
+                    let conn2 = a11::db::open_db_at(&db_path)?;
                     match export_number_csv(&conn2, &db_path) {
                         Ok(p) => {
                             send(Progress::Log(format!("[导出] 姓名-号码对照表：{p}")));
@@ -1306,8 +1302,21 @@ impl PanguApp {
                 } else {
                     None
                 };
-                drop(conn2);
-                // ③ 盘古发首次全量包（start=0，带设备、普通判权）→ 从终端目录启动女娲桌面。
+
+                // 释放运行时程序到服务目录与终端目录（两套各自完整）。
+                let service_path = std::path::PathBuf::from(&service_dir);
+                match release_runtime(&service_path, &terminal_path) {
+                    Ok(notes) => for n in notes { send(Progress::Log(n)); },
+                    Err(e) => send(Progress::Log(format!(
+                        "[安装] 释放运行时程序失败（不影响建库）：{e:#}"
+                    ))),
+                }
+                // ④ 一键拉起服务端（从服务目录，端口已监听则跳过）。
+                match launch_server(&service_path, &db_path) {
+                    Ok(msg) => send(Progress::Log(msg)),
+                    Err(e) => send(Progress::Log(format!("[服务] 拉起失败：{e:#}"))),
+                }
+                // ⑤ 盘古发首次全量包（start=0，带设备、普通判权）→ 从终端目录启动女娲桌面。
                 upload_full_and_launch_nvwa(&db_path, &service_path, &terminal_path, &|s| send(Progress::Log(s)))?;
                 send(Progress::Log("[安装] 服务目录/终端目录已就绪（含首次全量包上传 + 女娲启动）。".to_string()));
                 Ok((created, skipped.len(), csv, service_dir.clone()))
