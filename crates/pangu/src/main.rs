@@ -579,8 +579,9 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         Err(e) => anyhow::bail!("建库前保护失败（未动任何库）：{e:#}"),
     }
     let mut ids = SystemTimeId::new(0);
-    let conn = a11::db::create_db_at(db_path, &mut ids).context("建库失败")?;
-    println!("[pangu] 三源 + 资源调度中心 + 增量链 + 独立流程库就绪：{db_path}");
+    // 2026-12-21 定调：调度中心 terminals 收敛 slim 10 列；CLI 开天与 GUI 开天口径统一。
+    let conn = a11::db::create_db_at_slim(db_path, &mut ids).context("建库失败")?;
+    println!("[pangu] 三源 + 资源调度中心(slim 10列) + 增量链 + 独立流程库就绪：{db_path}");
     println!(
         "[pangu] 三源：人事 {} / IT {} / 信息中心 {}",
         a11::db::hr_db_path(db_path).display(),
@@ -603,8 +604,9 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         }
         Err(e) => eprintln!("[pangu] 资源类型清单读取失败（不影响建库）：{e:#}"),
     }
-    // 本机设备双写：IT 源库（盘古本地源）+ 中心库（服务端握手认定表）。
-    seed_local_terminals(db_path, Some(&conn), &mut ids, "pangu", |s| println!("[pangu] {s}"), None);
+    // 本机设备只写 IT 源库（完整 24 列资产字段）；slim 中心库仅 10 列装不下补录字段，
+    // 设备锚点由后续 project_sources 从链库投影进中心库（与 GUI 开天口径一致）。
+    seed_local_terminals(db_path, None, &mut ids, "pangu", |s| println!("[pangu] {s}"), None);
 
     // 人事 / IT 源库投影刷新中心副本（建库骨架：创世账号/本机设备进派生库）。
     // 注意：花名册"注入通讯录"按 12-18 定调挪到服务器启动之后，以便导入后直接上传。
@@ -1167,7 +1169,7 @@ impl PanguApp {
                 let notes = prepare_for_create(&db_path, Some(&terminal_path), &|s| send(Progress::Log(s)))?;
                 for n in notes { send(Progress::Log(n)); }
                 let mut ids = SystemTimeId::new(0);
-                let conn = a11::db::create_db_at_with_res_roots(&db_path, &terminal_path, &mut ids)
+                let conn = a11::db::create_db_at_slim_with_res_roots(&db_path, &terminal_path, &mut ids)
                     .context("建库失败")?;
                 send(Progress::Log(format!(
                     "[建库] 完成：中心库/链库/流程库/info 在服务目录 {}；HR/IT 源库在终端目录 {} / {}",
@@ -1175,8 +1177,9 @@ impl PanguApp {
                     a11::db::hr_db_path_of_dir(&terminal_path).display(),
                     a11::db::resource_db_path_of_dir(&terminal_path).display()
                 )));
-                // 本机设备双写：IT 源库（盘古本地源，终端目录）+ 中心库（服务端握手认定表）。
-                seed_local_terminals(&db_path, Some(&conn), &mut ids, "pangu", |s| {
+                // 本机设备只写 IT 源库（完整 24 列资产，终端目录）；slim 中心库仅 10 列、
+                // 不在此直接补录——设备锚点后续由链库 project_sources() 投影进中心库。
+                seed_local_terminals(&db_path, None, &mut ids, "pangu", |s| {
                     send(Progress::Log(s));
                 }, Some(a11::db::resource_db_path_of_dir(&terminal_path)));
                 // 建库骨架投影（创世账号 / 本机设备进派生中心副本）。

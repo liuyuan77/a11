@@ -515,6 +515,30 @@ pub fn create_db_at_slim(db_path: &str, _ids: &mut SystemTimeId) -> Result<Conne
     )
 }
 
+/// 盘古开天正式入口（服务/终端分离部署）：中心库 slim 10 列 + HR/IT 源库落终端目录资源区。
+///
+/// 2026-12-21 定调：调度中心只存调度数据、terminals 收敛 slim 10 列；
+/// GUI 开天与 CLI `--init` 统一走本函数，`--init-slim` 为其同目录兼容别名。
+/// 中心库/链库/流程库/info 从 db_path（服务目录）派生，HR/IT 属用户侧可移交资源、
+/// 落 res_root（终端目录），服务端只从链库投影、不读本地源库。
+pub fn create_db_at_slim_with_res_roots(
+    db_path: &str,
+    res_root: &std::path::Path,
+    _ids: &mut SystemTimeId,
+) -> Result<Connection> {
+    let hr_path = hr_db_path_of_dir(res_root);
+    let it_path = resource_db_path_of_dir(res_root);
+    init_db_at(
+        db_path,
+        &identity_schema_slim(),
+        INDEX_SCHEMA_SLIM,
+        &it_source_schema(),
+        true,
+        Some(hr_path),
+        Some(it_path),
+    )
+}
+
 /// 建库公共主体（full / slim 两版共用，杜绝两份流程漂移）。
 /// `schema` = 身份库主 SQL；`index` = main 库索引；`res_extra` = 资源库附加建表（可空）；
 /// `slim` 决定结构校验口径（monitors 位置 / terminals 列集）。
