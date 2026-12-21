@@ -84,7 +84,7 @@
 .server-status.ok { border-color: #bfe3c6; background: #f0fbf2; color: #1f7a3a; }
 .server-status.bad { border-color: #f3c2c2; background: #fff2f2; color: #a83232; }
 
-/* ---------- 登录页品牌行：图标与「综合通讯平台 · 登录」并列一行 ----------
+/* ---------- 登录页品牌行：图标与「合一 · 登录」并列一行 ----------
    .logo / .auth-sub 的旧样式保留给导入页等其它视图，这里按容器覆盖。 */
 .auth-brand {
   display: flex;

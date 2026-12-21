@@ -91,6 +91,21 @@ pub fn datetime_i64_from_text(text: &str) -> i64 {
         .as_millis()
 }
 
+/// 外部 Unix 毫秒 → 内部 i64（const-time 基准）；0 / 负数返回 0。
+///
+/// 用于采集端从注册表 `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\InstallDate`
+/// 等 OS 外部时间**直接数值换算**，绕开本地化日期文本解析——PowerShell 把
+/// `Win32_OperatingSystem.InstallDate` 字符串化成 `11/27/2026 14:30:03`，
+/// 会被 [`datetime_i64_from_text`] 误读成 1127 年。换算口径唯一入口是 const-time，
+/// 业务代码不写死偏移。
+pub fn datetime_i64_from_unix_ms(ms: i64) -> i64 {
+    if ms <= 0 {
+        return 0;
+    }
+    use const_time::{DefaultDateTime, Duration};
+    DefaultDateTime::unix_duration_to_internal(Duration::from_millis(ms)).as_millis()
+}
+
 /// 数据库单元格（整数或旧文本）→ 内部 i64。
 pub fn datetime_i64_from_value(v: &crate::rusqlite::types::Value) -> i64 {
     use crate::rusqlite::types::Value;
@@ -268,6 +283,19 @@ mod tests {
             .as_millis();
         assert_eq!(datetime_text(raw), "2026-11-30 00:43:10");
         assert_eq!(datetime_text(0), "");
+    }
+
+    #[test]
+    fn unix_ms_roundtrips_through_const_time() {
+        // 本机真实安装时间：注册表 InstallDate=1795761003（Unix 秒）。
+        let ms = 1_795_761_003_i64 * 1000;
+        let internal = datetime_i64_from_unix_ms(ms);
+        assert_eq!(internal, 843_921_003_000);
+        assert_eq!(datetime_text(internal), "2026-11-27 14:30:03");
+        // 规范文本再经旧解析函数无损还原（下游无需改动的关键）。
+        assert_eq!(datetime_i64_from_text(&datetime_text(internal)), internal);
+        assert_eq!(datetime_i64_from_unix_ms(0), 0);
+        assert_eq!(datetime_i64_from_unix_ms(-1), 0);
     }
 
     #[test]

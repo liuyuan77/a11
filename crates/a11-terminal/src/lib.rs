@@ -2,10 +2,11 @@
 //!
 //! 采集核心只此一份，调用方三种：
 //! - **pangu**：开天时把当前运行的一台补录进 `terminals`（confirmed）并绑 owner=PANGU；
-//!   设备信息的独立提取/查看已移交 collector，盘古不再提供设备面板或 `--device`；
+//!   设备信息的独立提取/查看已移交 collector；
 //! - **nvwa**：桌面壳采集本机指纹，供 `terminal_hello` 暗线上报；
-//! - **collector**：终端信息采集工具（egui GUI，原 asset / `pc_ledger`），导出设备信息登记表.xlsx /
-//!   JSON / 握手报文，或以 1 号匿名用户发终端确认流程；样本查看与台账面板已取消。
+//! - **collector**：终端信息采集工具（egui GUI），导出设备信息登记表.xlsx /
+//!   采集数据 JSON（与终端确认流程 payload 同内容）/ 握手报文，或以 1 号匿名用户发终端确认流程；
+//!   样本查看与台账面板已取消。
 //!
 //! 认定规则（主锚点 / 核对字段 / 显示器辅助项）与规范化都在 `a11::terminal`，
 //! 本库只负责「本机取值」和「写库 / 组报文」，不再把采集逻辑埋在某个工具里。
@@ -72,6 +73,16 @@ fn parse_kv(text: &str, d: &mut LocalTerminal) {
             "gpu" => d.gpu = v.to_string(),
             "capacity" => d.disk_capacity = v.to_string(),
             "os" => d.os_version = v.to_string(),
+            // 规范来源：注册表 Unix 毫秒 → const-time 内部 i64 → 可读文本，
+            // 下游 datetime_i64_from_text 能无损还原；无该键（非 Windows/旧版）时保留 install 兜底。
+            "install_ms" => {
+                if let Ok(ms) = v.parse::<i64>() {
+                    let ms = a11::util::datetime_i64_from_unix_ms(ms);
+                    if ms > 0 {
+                        d.os_install_time = a11::util::datetime_text(ms);
+                    }
+                }
+            }
             "install" => d.os_install_time = v.to_string(),
             "monitors" => d.monitors = v.to_string(),
             _ => {}
@@ -251,6 +262,17 @@ Write-Output "gpu=$gpu"
 Write-Output "capacity=$cap"
 Write-Output "os=$($os.Caption) $($os.Version)"
 Write-Output "install=$($os.InstallDate)"
+# 安装时间的规范来源：注册表 InstallDate 是 Unix 秒（无本地化歧义），
+# 直接 ×1000 交给 Rust 用 const-time 换算；WMI InstallDate 仅作兜底（DateTime → Unix ms）。
+$installMs = 0
+try {
+  $instSec = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name InstallDate -ErrorAction Stop).InstallDate
+  if ($instSec -gt 0) { $installMs = [int64]$instSec * 1000 }
+} catch { }
+if ($installMs -le 0) {
+  try { $installMs = ([DateTimeOffset]$os.InstallDate).ToUnixTimeMilliseconds() } catch { }
+}
+Write-Output "install_ms=$installMs"
 Write-Output "monitors=$mons"
 "#;
     let Ok(out) = std::process::Command::new("powershell.exe")
@@ -313,15 +335,13 @@ impl LocalTerminal {
         }
     }
 
-    /// 组装终端确认流程的采集增量（collector / nvwa 共用，唯一一份）。
+    /// 采集数据 JSON（IT 协议固定列）：终端确认流程 payload 的**唯一真源**。
     ///
-    /// - 资源 = 本机终端 id（hello 认定后的 `Terminal` 资源），op = 2（Update）；
-    /// - payload = IT 协议固定列 JSON（与服务端 `IT_ASSET_COLUMNS` 对齐），
-    ///   人工确认字段一律留空 / 0——机器采集的字段机器填，人工字段 IT 填；
-    /// - `id` / `end` = 当前北京时间 time-id（非全量包 `"0"`，不触发归档）。
-    pub fn asset_block(&self, terminal_id: i64, now: i64) -> a11::model::Delta {
-        use a11::model::{ChangeOp, Delta, IdKind, RawChange, SystemTimeId};
-        let payload = serde_json::json!({
+    /// 与 `submit_flow` 发给服务器的采集增量逐字段、逐编码一致：
+    /// 机器采集字段机器填，人工确认字段留空 / 0——导出与发送共用这一份，杜绝两处漂移。
+    /// （`terminal_id` 仅作台账行归属，导出时以 0 占位，见 [`Self::export_data_json`]。）
+    pub fn asset_payload(&self, terminal_id: i64) -> serde_json::Value {
+        serde_json::json!({
             "__rid": terminal_id,
             "terminal_id": terminal_id,
             // 三个认定锚点：IT 确认流程按 TERMINAL_COLUMNS 逐列取值，缺列会显示为空。
@@ -345,7 +365,24 @@ impl LocalTerminal {
             "location": "",
             "usage_state": "",
             "purchase_date": 0,
-        });
+        })
+    }
+
+    /// 离线「导出采集数据」：内容与终端确认流程 payload 完全一致（同一真源），
+    /// 仅 `terminal_id` / `__rid` 用 0 占位（导出时尚未 hello 认定设备）。
+    pub fn export_data_json(&self) -> serde_json::Value {
+        self.asset_payload(0)
+    }
+
+    /// 组装终端确认流程的采集增量（collector / nvwa 共用，唯一一份）。
+    ///
+    /// - 资源 = 本机终端 id（hello 认定后的 `Terminal` 资源），op = 2（Update）；
+    /// - payload = [`Self::asset_payload`]（IT 协议固定列 JSON，与导出采集数据同真源）；
+    ///   人工确认字段一律留空 / 0——机器采集的字段机器填，人工字段 IT 填；
+    /// - `id` / `end` = 当前北京时间 time-id（非全量包 `"0"`，不触发归档）。
+    pub fn asset_block(&self, terminal_id: i64, now: i64) -> a11::model::Delta {
+        use a11::model::{ChangeOp, Delta, IdKind, RawChange, SystemTimeId};
+        let payload = self.asset_payload(terminal_id);
         // 包级归属：采集内容是 IT 资产台账，走 IT 资源固定 ID（以流程发给 IT）。
         // 单条变更的最小区间：next_id 必须严格大于 id（Delta::new 校验增量区间）。
         Delta::from_value(
@@ -728,6 +765,26 @@ mod tests {
     }
 
     #[test]
+    fn parse_kv_install_ms_overrides_localized_wmi_text() {
+        let mut d = LocalTerminal::default();
+        // 旧 WMI 本地化文本先落、规范 install_ms 后到 → 以后者为准，且无损换算。
+        parse_kv("install=11/27/2026 14:30:03\ninstall_ms=1795761003000\n", &mut d);
+        assert_eq!(d.os_install_time, "2026-11-27 14:30:03");
+        assert_eq!(
+            a11::util::datetime_i64_from_text(&d.os_install_time),
+            843_921_003_000,
+        );
+        // 无 install_ms（旧采集文件）→ 保留原文本兜底。
+        let mut old = LocalTerminal::default();
+        parse_kv("install=2026-11-27 14:30:03\n", &mut old);
+        assert_eq!(old.os_install_time, "2026-11-27 14:30:03");
+        // install_ms=0（注册表/WMI 都失败）→ 不覆盖原文本。
+        let mut zero = LocalTerminal::default();
+        parse_kv("install=2026-11-27 14:30:03\ninstall_ms=0\n", &mut zero);
+        assert_eq!(zero.os_install_time, "2026-11-27 14:30:03");
+    }
+
+    #[test]
     fn parse_kv_chassis_stores_numeric_kind() {
         let mut d = LocalTerminal::default();
         parse_kv("chassis=13\n", &mut d); // 一体机 → 台式机代码
@@ -781,6 +838,39 @@ mod tests {
         // cpu 必须是整数 i64 位模式，而非 hex 串（否则 FlowDraft 按 i64 解析得 0）。
         assert_eq!(row["cpu"], a11::util::cpu_hex_to_i64("BFEBFBFF000906EA"));
         assert!(row["cpu"].is_i64());
+    }
+
+    #[test]
+    fn export_data_json_equals_flow_payload() {
+        // 离线导出与 submit_flow 采集增量同真源：除终端 id 外逐字段一致。
+        let d = LocalTerminal {
+            machine_guid: "c12d6597-9e65-4d93-a695-9361a0366044".into(),
+            system_uuid: "904F8C2B-2DA2-EC11-A283-D8BBC1C1BDA2".into(),
+            cpu: "BFEBFBFF000906EA".into(),
+            cpu_model: "i5-4590".into(),
+            brand_model: "Dell OptiPlex".into(),
+            memory: "8GB".into(),
+            gpu: "Intel HD".into(),
+            os_version: "Windows 10".into(),
+            ..Default::default()
+        };
+        let exported = d.export_data_json();
+        let delta = d.asset_block(0, a11::util::datetime_i64());
+        let changes: Vec<a11::model::RawChange> = delta.into_value().unwrap();
+        let in_flow: serde_json::Value = serde_json::from_slice(&changes[0].payload).unwrap();
+        assert_eq!(exported, in_flow, "导出的采集数据必须与流程 payload 完全一致");
+        // 离线导出无终端 id：两个 id 字段为 0。
+        assert_eq!(exported["terminal_id"], 0);
+        assert_eq!(exported["__rid"], 0);
+        // 导出覆盖通讯的全部采集字段（锚点 + 机器采集 + 人工留空）。
+        for key in [
+            "machine_guid", "system_uuid", "cpu", "cpu_model", "brand_model",
+            "terminal_kind", "memory", "gpu", "os_version", "os_install_time",
+            "no", "asset_no", "security_level", "usage", "location", "usage_state",
+            "purchase_date",
+        ] {
+            assert!(exported.get(key).is_some(), "导出缺少字段：{key}");
+        }
     }
 
     #[test]

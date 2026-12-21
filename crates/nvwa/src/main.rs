@@ -170,7 +170,7 @@ fn open_main_url(app: &AppHandle, s: &Settings) -> Result<(), String> {
     // 否则登录会被服务端当成「浏览器直连」直接拒绝。
     let guid = local_terminal().machine_guid.clone();
     let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-        .title("nvwa · A11 综合通讯平台")
+        .title("nvwa · A11 合一")
         .inner_size(1180.0, 780.0)
         .min_inner_size(900.0, 600.0)
         .on_page_load(move |w, _payload| {
@@ -209,7 +209,7 @@ fn enter_internal_mode(app: &AppHandle) -> Result<(), String> {
             "internal",
             WebviewUrl::App("internal/index.html".into()),
         )
-        .title("nvwa · A11 综合通讯平台")
+        .title("nvwa · A11 合一")
         .inner_size(1180.0, 780.0)
         .min_inner_size(900.0, 600.0)
         // 注入标记：前端 core.js 据此把 invoke/takeEvents 切到代码端通道。

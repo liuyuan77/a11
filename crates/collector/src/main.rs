@@ -9,11 +9,11 @@
 //! 主机一行，每个外接显示器再占一行；式样与原 `asset.rs` 对齐（列名属业务字段，不随工具更名）。
 //!
 //! 用法：
-//!   双击 / collector             打开 egui 窗口：导出资产表 / 指纹，
+//!   双击 / collector             打开 egui 窗口：导出资产表 / 采集数据，
 //!                                **以 1 号匿名用户发终端确认流程**（网络可达时首选）
-//!   collector --json             打印本机资产指纹 JSON（命令行）
+//!   collector --json             打印本机采集数据 JSON（与终端确认流程 payload 同内容）
 //!   collector --hello            打印可直接 POST /api/cmd 的 `terminal_hello` 报文
-//!   collector --out <文件>       把指纹 JSON 写到文件（UTF-8）
+//!   collector --out <文件>       把采集数据 JSON 写到文件（UTF-8）
 //!   collector --xlsx <文件>      生成「设备信息登记表.xlsx」到指定路径
 //!   collector --push <地址> [--id <工号> --pw <密码>]
 //!                                发终端确认流程：hello→login(1号)→submit_flow→logout。
@@ -208,9 +208,9 @@ fn usage() {
         "collector —— 终端信息采集（原 asset / pc_ledger），双击打开 egui 窗口导出资产表 / 发送终端确认流程\n\
          用法：\n\
            双击 / collector         打开 egui 窗口（导出资产表 / 登录发送）\n\
-           collector --json         打印本机资产指纹 JSON\n\
+           collector --json         打印采集数据 JSON（与终端确认流程 payload 同内容）\n\
            collector --hello        打印 terminal_hello 报文（POST /api/cmd 的请求体）\n\
-           collector --out <文件>   把指纹 JSON 写到文件\n\
+           collector --out <文件>   把采集数据 JSON 写到文件\n\
            collector --xlsx <文件>  生成「设备信息登记表.xlsx」到指定路径\n\
            collector --push <地址> [--id <工号> --pw <密码>]\n\
                                     发终端确认流程（默认 1/1 匿名用户，服务端缓存，\n\
@@ -222,6 +222,20 @@ fn usage() {
 /// 双击导出时的默认文件名：设备信息登记表-本地时间戳.xlsx（本地时间，便于按日期找）。
 fn default_xlsx_name(now: chrono::DateTime<chrono::Local>) -> String {
     format!("设备信息登记表-{}.xlsx", now.format("%Y%m%d-%H%M%S"))
+}
+
+/// 采集数据 JSON 默认文件名：采集数据-本地时间戳.json（与终端确认流程 payload 同内容）。
+fn default_data_json_name(now: chrono::DateTime<chrono::Local>) -> String {
+    format!("采集数据-{}.json", now.format("%Y%m%d-%H%M%S"))
+}
+
+/// 导出采集数据 JSON：与 `submit_flow` 的采集增量 payload 同真源（a11-terminal），
+/// 内容与发给服务器的完全一致，仅终端 id 值为 0（离线导出尚未 hello 认定）。
+fn export_data_json(d: &LocalTerminal, path: &str) -> Result<()> {
+    let json = serde_json::to_string_pretty(&d.export_data_json())?;
+    std::fs::write(path, format!("{json}\n"))
+        .with_context(|| format!("写入采集数据失败：{path}"))?;
+    Ok(())
 }
 
 /// exe 所在目录；取不到时退回当前工作目录。
@@ -270,7 +284,7 @@ enum Action {
 
 #[derive(Default)]
 struct CollectorApp {
-    /// 启动即采集的本机指纹，供导出资产表 / 指纹 JSON 使用（发送时重新采集）。
+    /// 启动即采集的本机指纹，供导出资产表 / 采集数据 JSON 使用（发送时重新采集）。
     local: LocalTerminal,
     logs: Vec<String>,
     last_xlsx: Option<String>,
@@ -328,20 +342,14 @@ impl CollectorApp {
                 }
             }
             Action::ExportJson => {
-                let path = exe_dir().join(format!(
-                    "设备指纹-{}.json",
-                    chrono::Local::now().format("%Y%m%d-%H%M%S")
-                ));
-                match serde_json::to_string_pretty(&self.local) {
-                    Ok(json) => match std::fs::write(&path, format!("{json}\n")) {
-                        Ok(()) => {
-                            let s = path.to_string_lossy().into_owned();
-                            self.log(format!("[导出] 指纹 JSON：{s}"));
-                            self.last_json = Some(s);
-                        }
-                        Err(e) => self.log(format!("[导出] 写 JSON 失败：{e:#}")),
-                    },
-                    Err(e) => self.log(format!("[导出] JSON 序列化失败：{e:#}")),
+                let path = exe_dir().join(default_data_json_name(chrono::Local::now()));
+                match export_data_json(&self.local, &path.to_string_lossy()) {
+                    Ok(()) => {
+                        let s = path.to_string_lossy().into_owned();
+                        self.log(format!("[导出] 采集数据：{s}（与终端确认流程内容一致）"));
+                        self.last_json = Some(s);
+                    }
+                    Err(e) => self.log(format!("[导出] 采集数据失败：{e:#}")),
                 }
             }
             Action::Upload => {
@@ -453,7 +461,7 @@ impl eframe::App for CollectorApp {
                             if ui.button("生成设备信息登记表.xlsx").clicked() {
                                 actions.push(Action::ExportXlsx);
                             }
-                            if ui.button("导出指纹 JSON").clicked() {
+                            if ui.button("导出采集数据 JSON").clicked() {
                                 actions.push(Action::ExportJson);
                             }
                         });
@@ -461,7 +469,7 @@ impl eframe::App for CollectorApp {
                             ui.colored_label(egui::Color32::LIGHT_BLUE, format!("📄 资产表：{p}"));
                         }
                         if let Some(p) = &last_json {
-                            ui.colored_label(egui::Color32::LIGHT_BLUE, format!("📄 指纹：{p}"));
+                            ui.colored_label(egui::Color32::LIGHT_BLUE, format!("📄 采集数据：{p}"));
                         }
                         ui.label("表落在 exe 同目录；命令行还可用 --xlsx / --json / --out / --hello / --push。");
                     });
@@ -580,17 +588,18 @@ fn main() -> Result<()> {
                 eprintln!("[collector] 界面启动失败：{e:#}");
             }
         }
-        "--json" => println!("{}", serde_json::to_string_pretty(&a11_terminal::collect())?),
+        "--json" => println!(
+            "{}",
+            serde_json::to_string_pretty(&a11_terminal::collect().export_data_json())?
+        ),
         "--hello" => println!(
             "{}",
             serde_json::to_string_pretty(&a11_terminal::collect().client_msg())?
         ),
         "--out" => {
             let path = args.next().context("--out 缺少文件路径")?;
-            let json = serde_json::to_string_pretty(&a11_terminal::collect())?;
-            std::fs::write(&path, format!("{json}\n"))
-                .with_context(|| format!("写入失败：{path}"))?;
-            println!("[collector] 指纹 JSON 已写入：{path}");
+            export_data_json(&a11_terminal::collect(), &path)?;
+            println!("[collector] 采集数据 JSON 已写入：{path}");
         }
         "--xlsx" => {
             let path = args.next().context("--xlsx 缺少文件路径")?;
@@ -645,5 +654,40 @@ mod tests {
         let name = default_xlsx_name(dt);
         assert!(name.starts_with("设备信息登记表-20261129-185619"), "{name}");
         assert!(name.ends_with(".xlsx"), "{name}");
+    }
+
+    #[test]
+    fn data_json_name_is_not_fingerprint() {
+        let dt = chrono::Local.with_ymd_and_hms(2026, 11, 29, 18, 56, 19).unwrap();
+        let name = default_data_json_name(dt);
+        assert_eq!(name, "采集数据-20261129-185619.json");
+        assert!(!name.contains("指纹"));
+    }
+
+    #[test]
+    fn exported_fields_match_flow_payload_shape() {
+        // 导出内容走 a11-terminal 同真源：cpu 为 i64 位模式，人工字段留空。
+        let d: LocalTerminal = serde_json::from_value(serde_json::json!({
+            "machine_guid": "11111111-2222-3333-4444-555555555555",
+            "system_uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "cpu": "BFEBFBFF000306A9",
+            "cpu_model": "i5-4590",
+            "mac_set": "AA:BB:CC:DD:EE:FF",
+            "disk_serial_set": "WD-abc",
+            "brand_model": "Dell OptiPlex 7020",
+            "terminal_kind": 3,
+            "memory": "8GB",
+            "gpu": "Intel HD 4600",
+            "disk_capacity": "500GB",
+            "os_version": "Windows 10",
+            "os_install_time": "",
+            "monitors": "DELL P2419H"
+        }))
+        .unwrap();
+        let v = d.export_data_json();
+        assert!(v["cpu"].is_i64());
+        assert_eq!(v["asset_no"], "");
+        assert_eq!(v["terminal_id"], 0);
+        assert!(v.get("monitors").is_none(), "导出只含 IT 协议固定列，不含本地原始采集补充字段");
     }
 }
