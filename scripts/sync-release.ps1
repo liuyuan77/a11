@@ -1,7 +1,9 @@
 $ErrorActionPreference = 'Stop'
 
 # Build release binaries in the source tree, then sync only the final artifacts
-# into the runtime folder. Build intermediates stay in <project>\target.
+# into the pangu release subfolder (<install>\pangu). Build intermediates stay in <project>\target.
+# pangu.exe and its companion runtime exes live together in that subfolder; running
+# pangu.exe releases them into the parent install dir (release_runtime).
 # Clients (pangu/nvwa/collector) are also copied into frontend/dl so the launch page
 # always serves download packages built from the same source as the server.
 $project = Split-Path -Parent $PSScriptRoot
@@ -42,22 +44,15 @@ finally {
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 
-# Runtime root: server + three clients (clients can also be run directly here).
-foreach ($name in @('server.exe', 'pangu.exe', 'collector.exe', 'nvwa.exe')) {
-    $target = Join-Path $install $name
+# 发布包目录 = <install>\pangu：pangu.exe 与配套运行时 exe（server/collector/nvwa/it_owner×2）
+# 散装同放于此（12-21 定调，不 include_bytes 内嵌）。点 pangu.exe 开天时，release_runtime
+# 从本子目录把程序释放到上级安装目录（服务/终端）与 IT 资源区——发版只更新发布包源。
+$panguDir = Join-Path $install 'pangu'
+New-Item -ItemType Directory -Path $panguDir -Force | Out-Null
+foreach ($name in @('pangu.exe', 'server.exe', 'collector.exe', 'nvwa.exe', 'it_owner.exe', 'it_owner-gui.exe')) {
+    $target = Join-Path $panguDir $name
     if (Test-Path -LiteralPath $target) {
-        Copy-Item -LiteralPath $target -Destination (Join-Path $install "$name.old-$stamp") -Force
-    }
-    Copy-Item -LiteralPath (Join-Path $project "target\release\$name") -Destination $target -Force
-}
-
-# IT editing plugin lives in the independent IT resource area, not the program root.
-$itDir = Join-Path (Split-Path -Parent $install) ((Split-Path -Leaf $install) + '-resources\it')
-New-Item -ItemType Directory -Path $itDir -Force | Out-Null
-foreach ($name in @('it_owner.exe', 'it_owner-gui.exe')) {
-    $target = Join-Path $itDir $name
-    if (Test-Path -LiteralPath $target) {
-        Copy-Item -LiteralPath $target -Destination (Join-Path $itDir "$name.old-$stamp") -Force
+        Copy-Item -LiteralPath $target -Destination (Join-Path $panguDir "$name.old-$stamp") -Force
     }
     Copy-Item -LiteralPath (Join-Path $project "target\release\$name") -Destination $target -Force
 }
@@ -74,6 +69,6 @@ $frontendDst = Join-Path $install 'frontend'
 New-Item -ItemType Directory -Path $frontendDst -Force | Out-Null
 Copy-Item -Path (Join-Path $project 'frontend\*') -Destination $frontendDst -Recurse -Force
 
-Write-Host "[a11] Release synced to: $install"
+Write-Host "[a11] Release synced to: $panguDir (pangu.exe + runtime exes)"
 Write-Host "[a11] Download packages refreshed: frontend/dl (pangu, nvwa, collector)"
-Write-Host "[a11] Database files are untouched; start.bat fixes A11_DB in this folder."
+Write-Host "[a11] Databases and install-root runtime are untouched; run pangu.exe from the pangu subfolder to release runtime into the parent install dir."

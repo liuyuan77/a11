@@ -2241,6 +2241,37 @@ mod tests {
     }
 
     #[test]
+    fn release_from_pangu_subdir_installs_into_parent_dir() {
+        // 12-21 发布布局：编译结果（pangu + 配套运行时 exe）散装在 pangu\ 子目录，
+        // 点 pangu.exe 开天时从该子目录把程序释放到上级目录（安装目录）。
+        let root = temp_dir("parent");
+        let src = root.join("pangu");
+        fs::create_dir_all(&src).unwrap();
+        for name in RUNTIME_EXES {
+            fs::write(src.join(name), format!("binary-{name}")).unwrap();
+        }
+        // 上级目录即安装目录（CLI 单目录语义）：源=root\pangu，目标=root。
+        let notes = release_runtime_from(&src, &root, &root).unwrap();
+        assert!(
+            !notes.iter().any(|n| n.contains("跳过自复制")),
+            "源目录≠安装目录时不应跳过复制：{notes:?}"
+        );
+        for name in RUNTIME_EXES {
+            assert_eq!(
+                fs::read(root.join(name)).unwrap(),
+                format!("binary-{name}").into_bytes(),
+                "{name} 未从 pangu 子目录释放到上级安装目录"
+            );
+        }
+        // 源目录自身保持发布包原样（配套 exe 仍在 pangu\ 里）。
+        for name in RUNTIME_EXES {
+            assert!(src.join(name).is_file(), "发布包目录 {name} 不应被移走");
+        }
+        assert!(root.join("server.json").is_file(), "上级安装目录缺 server.json");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn release_reports_missing_exe_names() {
         let root = temp_dir("missing");
         let src = root.join("pangu");
