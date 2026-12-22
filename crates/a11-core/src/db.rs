@@ -551,6 +551,15 @@ fn init_db_at(
     hr_path_override: Option<std::path::PathBuf>,
     it_path_override: Option<std::path::PathBuf>,
 ) -> Result<Connection> {
+    // 选中的路径正确、但目录可能还没建：先建中心库父目录整条链，再开库。
+    // 否则 SQLite 直接报 Error code 14（unable to open database file），CLI/GUI 开天都会失败。
+    // HR/IT/chain/flow/info 各自父目录在下方 ATTACH 前分别建立，这里只管中心库本身。
+    if let Some(parent) = std::path::Path::new(db_path).parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("创建中心库目录失败：{}", parent.display()))?;
+        }
+    }
     let db_existed = std::path::Path::new(db_path).exists();
     if db_existed {
         println!("[盘古] 打开已有身份库（不删除数据）：{db_path}");
@@ -1382,6 +1391,28 @@ mod tests {
     use super::*;
     use crate::model::{IdKind, DEPARTMENT_ROOT_ID};
     use crate::util::hash_password;
+
+    #[test]
+    fn create_db_creates_missing_parent_dirs() {
+        let root = std::env::temp_dir().join(format!(
+            "a11_create_dir_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let nested = root.join("level1").join("level2");
+        assert!(!nested.exists(), "前置：父目录必须尚不存在");
+        let db_path = nested.join(DB_PATH);
+        let mut ids = crate::model::SystemTimeId::new(0);
+        // 选中的路径正确、但目录还没建时，建库应自动新建整条父目录链。
+        let conn = create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
+        drop(conn);
+        assert!(nested.is_dir(), "建库前应自动新建多层父目录");
+        assert!(db_path.is_file(), "中心库文件应落在新目录中");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn flow_db_is_single_table_with_five_columns_and_old_main_gone() {
