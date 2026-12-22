@@ -140,7 +140,10 @@ fn hr_payload(conn: &Connection, user_id: i64) -> Result<serde_json::Value> {
     }))
 }
 
-/// 一台设备 → JSON：终端台账行 + 资产明细行（没有资产就只带台账）。
+/// 一台设备 → JSON：终端台账行 + 资产明细行 + 写权指纹（MAC/硬盘，没有则空数组）。
+///
+/// 指纹必须随 IT 包上传：`project_sources` 只从链库投影中心库，服务器不读 IT 源库；
+/// 缺了这两组，中心库 `terminal_macs`/`terminal_disks` 永远是空的，设备认证态无法闭合。
 fn it_payload(conn: &Connection, terminal_id: i64) -> Result<serde_json::Value> {
     let terminal = row_json(conn, "SELECT * FROM terminals WHERE id=?1", params![terminal_id])?
         .ok_or_else(|| anyhow!("IT 库里没有这台设备：{terminal_id}"))?;
@@ -153,10 +156,30 @@ fn it_payload(conn: &Connection, terminal_id: i64) -> Result<serde_json::Value> 
     } else {
         None
     };
+    let (macs, disks) = if table_exists(conn, "main", "terminal_macs")
+        && table_exists(conn, "main", "terminal_disks")
+    {
+        (
+            rows_json(
+                conn,
+                "SELECT * FROM terminal_macs WHERE terminal_id=?1 ORDER BY id",
+                params![terminal_id],
+            )?,
+            rows_json(
+                conn,
+                "SELECT * FROM terminal_disks WHERE terminal_id=?1 ORDER BY id",
+                params![terminal_id],
+            )?,
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
     Ok(serde_json::json!({
         "kind": "asset",
         "terminal": terminal,
         "asset": asset,
+        "macs": macs,
+        "disks": disks,
     }))
 }
 

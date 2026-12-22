@@ -168,8 +168,12 @@ fn bootstrap_center_via_chain(
         &it_path.to_string_lossy(), now,
     ).context("铺路构造 IT 全量包失败")?;
 
+    // 链库留痕按服务端正常上传同口径：device_id=本机 MachineGuid，uploader=盘古工号 wire。
+    // 与后续盘古普通登录上传的两条正式包保持一致，历史里不留占位串。
+    let device_id = a11_terminal::collect().machine_guid;
+    let uploader = a11::util::to_wire(a11::db::PANGU_ID);
     for (name, block) in [("人事", &hr_block), ("IT", &it_block)] {
-        a11::db::seed_chain_full_and_project(conn, block, now)
+        a11::db::seed_chain_full_and_project(conn, block, now, &device_id, &uploader)
             .with_context(|| format!("铺路 {name} 全量包入链/投影失败"))?;
         log(format!("[铺路/链库] {name}全量包已入链并从链库投影中心库"));
     }
@@ -318,6 +322,15 @@ fn release_runtime(service_dir: &std::path::Path, terminal_dir: &std::path::Path
 /// 全部运行时 exe 名单（发布包里与 pangu.exe 散装同放）。
 const RUNTIME_EXES: [&str; 5] = ["server.exe", "collector.exe", "nvwa.exe", "it_owner.exe", "it_owner-gui.exe"];
 
+/// 源与目标是否同一个已存在文件。CLI 单目录语义下发布包=安装目录，
+/// 此时 `fs::copy` 会报 os error 32 并中断整个释放流程；先识别再跳过。
+fn same_existing_file(from: &std::path::Path, to: &std::path::Path) -> bool {
+    match (from.canonicalize(), to.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// release_runtime 的可测核心：src=发布包目录；service_dir/terminal_dir=两个安装目录。
 /// 两目录都放全套 exe（"两套各自完整"）；server.json/图标两边都放，各自可独立拷走；
 /// IT 插件 exe 额外放终端目录的资源区（与 IT 源库同区，供女娲按自身目录反推定位）。
@@ -353,6 +366,12 @@ fn release_runtime_from(
         for name in RUNTIME_EXES {
             let from = src.join(name);
             let target = dir.join(name);
+            if same_existing_file(&from, &target) {
+                notes.push(format!(
+                    "[安装] {name} 已在{label}目录（发布包=安装目录），跳过自复制"
+                ));
+                continue;
+            }
             fs::copy(&from, &target).with_context(|| {
                 format!("复制 {name} 失败：{} → {}", from.display(), target.display())
             })?;
@@ -370,6 +389,10 @@ fn release_runtime_from(
     for name in ["it_owner.exe", "it_owner-gui.exe"] {
         let from = src.join(name);
         let target = it_res_dir.join(name);
+        if same_existing_file(&from, &target) {
+            notes.push(format!("[安装] {name} 已在 {}", target.display()));
+            continue;
+        }
         fs::copy(&from, &target)
             .with_context(|| format!("复制 {name} 失败：{} → {}", from.display(), target.display()))?;
         notes.push(format!("[安装] 已复制 {name} → {}", target.display()));
@@ -2186,6 +2209,33 @@ mod tests {
         let it_dir = a11::db::resource_db_path_of_dir(&term).parent().unwrap().to_path_buf();
         for name in ["it_owner.exe", "it_owner-gui.exe"] {
             assert_eq!(fs::read(it_dir.join(name)).unwrap(), format!("binary-{name}").into_bytes());
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn release_from_package_dir_skips_self_copy_and_still_writes_config() {
+        // CLI 单目录语义：发布包目录就是安装目录，自复制会 os error 32。
+        let root = temp_dir("self");
+        let dir = root.join("pangu");
+        fs::create_dir_all(&dir).unwrap();
+        for name in RUNTIME_EXES {
+            fs::write(dir.join(name), format!("binary-{name}")).unwrap();
+        }
+        let notes = release_runtime_from(&dir, &dir, &dir).unwrap();
+        assert!(
+            notes.iter().any(|n| n.contains("跳过自复制")),
+            "应明确跳过源=目标的复制：{notes:?}"
+        );
+        assert!(dir.join("server.json").is_file(), "自复制跳过不能中断后续释放");
+        let it_dir = a11::db::resource_db_path_of_dir(&dir).parent().unwrap().to_path_buf();
+        assert!(it_dir.join("it_owner.exe").is_file(), "IT 插件必须照常释放");
+        assert!(it_dir.join("it_owner-gui.exe").is_file(), "IT GUI 插件必须照常释放");
+        for rid in [a11::model::RESOURCE_ID_HR, a11::model::RESOURCE_ID_IT] {
+            assert!(
+                dir.join(rid.as_i64().to_string()).join("icon.svg").is_file(),
+                "资源图标必须照常释放"
+            );
         }
         let _ = fs::remove_dir_all(&root);
     }

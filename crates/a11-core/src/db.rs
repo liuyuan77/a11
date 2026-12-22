@@ -752,6 +752,26 @@ struct ChainProjection {
     members: std::collections::BTreeSet<(i64, i64)>,
     /// terminal id → 10 列锚点/归属/审计（machine_guid/system_uuid 为 BLOB 字节）
     terminals: std::collections::BTreeMap<i64, TerminalProjection>,
+    /// terminal id → 写权指纹锚点（IT 全量包携带；投影时按 GUID 命中后的中心库 id 归位）
+    fingerprints: std::collections::BTreeMap<i64, FingerprintProjection>,
+}
+
+/// IT 包携带的终端指纹快照（库内已是规范化值，投影时原样落库，不做二次归一化）。
+#[derive(Default)]
+struct FingerprintProjection {
+    macs: Vec<FingerprintMac>,
+    disks: Vec<FingerprintDisk>,
+}
+
+struct FingerprintMac {
+    mac: i64,
+    net_type: i64,
+}
+
+struct FingerprintDisk {
+    serial: String,
+    capacity: String,
+    disk_type: i64,
 }
 
 #[derive(Default)]
@@ -821,7 +841,10 @@ fn replay_resource_chain(conn: &Connection, resource_id: crate::DefaultId) -> Re
                     out.departments.clear();
                     out.members.clear();
                 }
-                crate::model::RESOURCE_ID_IT => out.terminals.clear(),
+                crate::model::RESOURCE_ID_IT => {
+                    out.terminals.clear();
+                    out.fingerprints.clear();
+                }
                 _ => {}
             }
         }
@@ -874,8 +897,33 @@ fn replay_resource_chain(conn: &Connection, resource_id: crate::DefaultId) -> Re
                     };
                     if delete {
                         out.terminals.remove(&tid);
+                        out.fingerprints.remove(&tid);
                         continue;
                     }
+                    // IT 包一台设备是一条整行快照：指纹列表整组覆盖（不叠加历史指纹）。
+                    let mut fp = FingerprintProjection::default();
+                    if let Some(macs) = doc.get("macs").and_then(|v| v.as_array()) {
+                        fp.macs = macs
+                            .iter()
+                            .filter_map(|m| {
+                                chain_i64(m.get("mac")).map(|mac| FingerprintMac {
+                                    mac,
+                                    net_type: chain_i64(m.get("net_type")).unwrap_or(0),
+                                })
+                            })
+                            .collect();
+                    }
+                    if let Some(disks) = doc.get("disks").and_then(|v| v.as_array()) {
+                        fp.disks = disks
+                            .iter()
+                            .map(|d| FingerprintDisk {
+                                serial: chain_text(d.get("serial")),
+                                capacity: chain_text(d.get("capacity")),
+                                disk_type: chain_i64(d.get("disk_type")).unwrap_or(0),
+                            })
+                            .collect();
+                    }
+                    out.fingerprints.insert(tid, fp);
                     let t = doc.get("terminal").unwrap();
                     out.terminals.insert(
                         tid,
@@ -988,6 +1036,57 @@ pub fn project_sources(conn: &mut Connection) -> Result<()> {
                     ])?;
                 }
             }
+            // 写权指纹锚点：IT 包整份携带 MAC/硬盘，按同一台设备的中心库 id 归位。
+            // 源库 id 不直接搬（两套库各有领域 id 空间），中心库本地分配，避免主键冲突；
+            // 库内值已是规范化形态，原样写入，不经过上报文本的二次归一化。
+            use crate::model::IdKind;
+            let mut mac_ids = SystemTimeId::new(0);
+            let mut disk_ids = SystemTimeId::new(0);
+            for (tid, fp) in &proj.fingerprints {
+                let guid = proj
+                    .terminals
+                    .get(tid)
+                    .map(|t| t.machine_guid.as_slice())
+                    .unwrap_or(&[]);
+                let target_id = if guid.is_empty() {
+                    *tid
+                } else {
+                    find_by_guid.query_row([guid], |r| r.get(0)).unwrap_or(*tid)
+                };
+                tx.execute("DELETE FROM main.terminal_macs WHERE terminal_id=?1", params![target_id])
+                    .context("清理终端 MAC 指纹失败")?;
+                {
+                    let mut stmt = tx.prepare(
+                        "INSERT INTO main.terminal_macs (id,terminal_id,mac,net_type) \
+                         VALUES (?1,?2,?3,?4)",
+                    )?;
+                    for m in &fp.macs {
+                        stmt.execute(params![
+                            mac_ids.next_id(IdKind::Mac).as_i64(),
+                            target_id,
+                            m.mac,
+                            m.net_type
+                        ])?;
+                    }
+                }
+                tx.execute("DELETE FROM main.terminal_disks WHERE terminal_id=?1", params![target_id])
+                    .context("清理终端硬盘指纹失败")?;
+                {
+                    let mut stmt = tx.prepare(
+                        "INSERT INTO main.terminal_disks (id,terminal_id,serial,capacity,disk_type) \
+                         VALUES (?1,?2,?3,?4,?5)",
+                    )?;
+                    for d in &fp.disks {
+                        stmt.execute(params![
+                            disk_ids.next_id(IdKind::Disk).as_i64(),
+                            target_id,
+                            d.serial,
+                            d.capacity,
+                            d.disk_type
+                        ])?;
+                    }
+                }
+            }
         }
         tx.commit().context("提交设备锚点投影失败")?;
     }
@@ -1003,11 +1102,14 @@ pub fn project_sources(conn: &mut Connection) -> Result<()> {
 ///
 /// 这样铺路数据（创世账号 1/11、本机设备）也严格走「源库 → 增量链库 → 中心库」
 /// 三步，中心库不留任何直接注入的旁路，与运行期 `project_sources` 同一口径。
-/// 调用方须保证 `block` 是全量包（`id.time_bits()==0`）。
+/// 调用方须保证 `block` 是全量包（`id.time_bits()==0`）；`device_id`/`uploader`
+/// 与服务端正常上传同口径（本机 MachineGuid、工号 wire），不得写占位串。
 pub fn seed_chain_full_and_project(
     conn: &mut Connection,
     block: &crate::model::Delta,
     now: i64,
+    device_id: &str,
+    uploader: &str,
 ) -> Result<()> {
     let rid_wire = crate::model::block_id_to_wire(block.resource_id.as_i64());
     let payload = serde_json::to_string(block).context("铺路全量包序列化失败")?;
@@ -1029,12 +1131,14 @@ pub fn seed_chain_full_and_project(
     tx.execute(
         "INSERT INTO chain.deltas \
          (resource_id,id,next_id,payload,device_id,uploader,created_at) \
-         VALUES (?1,?2,?3,?4,'pangu','pangu',?5)",
+         VALUES (?1,?2,?3,?4,?5,?6,?7)",
         params![
             rid_wire,
             crate::model::block_id_to_wire(block.id.time_bits()),
             crate::model::block_id_to_wire(block.next_id.time_bits()),
             payload,
+            device_id,
+            uploader,
             now,
         ],
     )
@@ -2059,6 +2163,8 @@ mod tests {
                 "last_hello": 2000, "audit": "[]",
             },
             "asset": null,
+            "macs": [{"mac": 123456789012i64, "net_type": 0}],
+            "disks": [{"serial": "SN-1", "capacity": "512GB SSD", "disk_type": 1}],
         });
         let it_changes = vec![RawChange::new(ChangeOp::Update, RESOURCE_ID_IT.as_i64(), it_doc.to_string().into_bytes())];
         let it_block = Delta::from_value(
@@ -2111,6 +2217,16 @@ mod tests {
             "SELECT COUNT(*) FROM main.terminals", [], |r| r.get(0),
         ).unwrap();
         assert_eq!(term_count, 1, "同 GUID 设备不应因投影产生第二行");
+
+        // 指纹锚点随 IT 包投影，并归位到中心库实际 terminal_id。
+        let mac: i64 = conn.query_row(
+            "SELECT mac FROM main.terminal_macs WHERE terminal_id=?1", params![tid], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(mac, 123456789012, "MAC 指纹应随 IT 全量包投影到既有终端");
+        let serial: String = conn.query_row(
+            "SELECT serial FROM main.terminal_disks WHERE terminal_id=?1", params![tid], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(serial, "SN-1", "硬盘指纹应随 IT 全量包投影到既有终端");
 
         // 种子账号未被投影冲掉。
         let n: i64 = conn.query_row(
@@ -2177,7 +2293,9 @@ mod tests {
                 "owner":PANGU_ID,"owner_suffix":"","state":0,"edit_mask":0,
                 "last_hello":1000,"audit":"[]"
             },
-            "asset":null
+            "asset":null,
+            "macs":[{"mac":987654321012i64,"net_type":1}],
+            "disks":[{"serial":"BOOT-SN","capacity":"1TB SSD","disk_type":1}]
         });
         let it_changes = vec![RawChange::new(ChangeOp::Update, RESOURCE_ID_IT.as_i64(), it_doc.to_string().into_bytes())];
         let it_block = Delta::from_value(
@@ -2188,9 +2306,10 @@ mod tests {
         ).unwrap();
 
         // 铺路：本地写链库 + 投影；重复一次验证全量包幂等（每资源恒 1 条 delta）。
+        // 留痕按服务端上传口径：本机 GUID + 盘古工号 wire，不再写 'pangu' 占位串。
         for _ in 0..2 {
-            seed_chain_full_and_project(&mut conn, &hr_block, 1).unwrap();
-            seed_chain_full_and_project(&mut conn, &it_block, 1).unwrap();
+            seed_chain_full_and_project(&mut conn, &hr_block, 1, guid, "11").unwrap();
+            seed_chain_full_and_project(&mut conn, &it_block, 1, guid, "11").unwrap();
         }
 
         // 链库每资源恒 1 条，旧链进历史表。
@@ -2219,6 +2338,21 @@ mod tests {
             params![crate::util::guid_text_to_blob(guid)], |r| r.get(0),
         ).unwrap();
         assert_eq!(owner, PANGU_ID, "投影出的本机设备 owner 应为 PANGU，判权链闭合");
+        let (device, uploader): (String, String) = conn.query_row(
+            "SELECT device_id,uploader FROM chain.deltas WHERE resource_id=?1",
+            params![crate::model::block_id_to_wire(RESOURCE_ID_IT.as_i64())],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        assert_eq!(device, guid, "铺路链库应写本机设备 GUID");
+        assert_eq!(uploader, "11", "铺路链库应写盘古工号 wire");
+        let mac_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM main.terminal_macs WHERE terminal_id=?1", params![tid], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(mac_count, 1, "铺路应把 IT 包里的 MAC 指纹投影进中心库");
+        let serial: String = conn.query_row(
+            "SELECT serial FROM main.terminal_disks WHERE terminal_id=?1", params![tid], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(serial, "BOOT-SN", "铺路应把 IT 包里的硬盘指纹投影进中心库");
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
