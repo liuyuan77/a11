@@ -352,6 +352,51 @@ fn same_existing_file(from: &std::path::Path, to: &std::path::Path) -> bool {
     }
 }
 
+/// 递归复制前端网页核心：顶层 `dl/` 是下载包（约 1GB，与页面访问无关），不随开天释放。
+/// 源=目标的文件跳过（发布包=安装目录的幂等语义，避免 os error 32 与重复写）。返回复制文件数。
+fn copy_frontend_core(
+    src_root: &std::path::Path,
+    dst_root: &std::path::Path,
+) -> anyhow::Result<usize> {
+    use std::fs;
+    let mut copied = 0usize;
+    let mut stack = vec![std::path::PathBuf::new()];
+    while let Some(rel) = stack.pop() {
+        let from_dir = src_root.join(&rel);
+        let to_dir = dst_root.join(&rel);
+        fs::create_dir_all(&to_dir)
+            .with_context(|| format!("创建前端目录失败：{}", to_dir.display()))?;
+        for ent in fs::read_dir(&from_dir)
+            .with_context(|| format!("读取前端目录失败：{}", from_dir.display()))?
+        {
+            let ent = ent.with_context(|| "读取前端条目失败")?;
+            let name = ent.file_name();
+            // 仅排除顶层 dl/；子目录同名不影响网页资源。
+            if rel.as_os_str().is_empty() && name.as_os_str() == std::ffi::OsStr::new("dl") {
+                continue;
+            }
+            let from = ent.path();
+            let rel_next = rel.join(&name);
+            let ft = ent
+                .file_type()
+                .with_context(|| format!("读取文件类型失败：{}", from.display()))?;
+            if ft.is_dir() {
+                stack.push(rel_next);
+            } else if ft.is_file() {
+                let to = dst_root.join(&rel_next);
+                if same_existing_file(&from, &to) {
+                    continue;
+                }
+                fs::copy(&from, &to).with_context(|| {
+                    format!("复制前端资源失败：{} → {}", from.display(), to.display())
+                })?;
+                copied += 1;
+            }
+        }
+    }
+    Ok(copied)
+}
+
 /// release_runtime 的可测核心：src=发布包目录；service_dir/terminal_dir=两个安装目录。
 /// 两目录都放全套 exe（"两套各自完整"）；server.json/图标两边都放，各自可独立拷走；
 /// IT 插件 exe 额外放终端目录的资源区（与 IT 源库同区，供女娲按自身目录反推定位）。
@@ -440,6 +485,27 @@ fn release_runtime_from(
                 .with_context(|| format!("释放 {area} 图标失败：{}", target.display()))?;
             notes.push(format!("[安装] 已释放 {area} 图标 → {}", target.display()));
         }
+    }
+
+    // 前端网页核心：42024 业务口靠 cwd 下的 frontend/ 提供页面（http.rs ServeDir）。
+    // 发布包 pangu\frontend\ 只带网页核心（排除 dl/ 下载包），开天时释放到两套目录；
+    // 发布包没带前端（开发构建）则跳过，不阻断开天。
+    let src_frontend = src.join("frontend");
+    if src_frontend.is_dir() {
+        for (label, dir) in [("服务", service_dir), ("终端", terminal_dir)] {
+            let dst_frontend = dir.join("frontend");
+            let n = copy_frontend_core(&src_frontend, &dst_frontend)
+                .with_context(|| format!("释放{label}目录前端失败"))?;
+            notes.push(format!(
+                "[安装] 已释放前端网页核心（{n} 个文件）→ {label}目录 {}",
+                dst_frontend.display()
+            ));
+        }
+    } else {
+        notes.push(format!(
+            "[安装] 发布包未带 frontend（开发构建），跳过前端释放：{}",
+            src_frontend.display()
+        ));
     }
 
     // server.json 不覆盖用户已有配置（拷到服务端后可能已按现场改过）。两套都写。
@@ -2294,6 +2360,50 @@ mod tests {
             assert!(src.join(name).is_file(), "发布包目录 {name} 不应被移走");
         }
         assert!(root.join("server.json").is_file(), "上级安装目录缺 server.json");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn release_copies_frontend_core_excluding_dl_and_is_idempotent() {
+        let root = temp_dir("frontend");
+        let src = root.join("pangu");
+        let svc = root.join("service");
+        let term = root.join("terminal");
+        fs::create_dir_all(&src).unwrap();
+        for name in RUNTIME_EXES {
+            fs::write(src.join(name), format!("binary-{name}")).unwrap();
+        }
+        // 发布包前端：网页核心 + 一个体积大的 dl/ 下载包（不应被释放）。
+        fs::create_dir_all(src.join("frontend/css")).unwrap();
+        fs::create_dir_all(src.join("frontend/js")).unwrap();
+        fs::create_dir_all(src.join("frontend/dl")).unwrap();
+        fs::write(src.join("frontend/index.html"), "<html>a11</html>").unwrap();
+        fs::write(src.join("frontend/css/app.css"), "body{}").unwrap();
+        fs::write(src.join("frontend/js/app.js"), "console.log(1)").unwrap();
+        fs::write(src.join("frontend/dl/pangu.exe"), "BIG-DOWNLOAD-PACKAGE").unwrap();
+
+        let notes = release_runtime_from(&src, &svc, &term).unwrap();
+        assert!(
+            notes.iter().any(|n| n.contains("前端网页核心")),
+            "应记录前端释放：{notes:?}"
+        );
+        for dir in [&svc, &term] {
+            assert_eq!(fs::read(dir.join("frontend/index.html")).unwrap(), b"<html>a11</html>");
+            assert_eq!(fs::read(dir.join("frontend/css/app.css")).unwrap(), b"body{}");
+            assert_eq!(fs::read(dir.join("frontend/js/app.js")).unwrap(), b"console.log(1)");
+            assert!(
+                !dir.join("frontend/dl").exists(),
+                "dl/ 下载包不应随开天释放到 {}",
+                dir.display()
+            );
+        }
+        // 发布包源保持原样。
+        assert!(src.join("frontend/dl/pangu.exe").is_file(), "发布包 dl/ 不应被改动");
+
+        // 幂等：发布包=安装目录时前端自复制跳过，不报错也不破坏源文件。
+        let notes2 = release_runtime_from(&src, &src, &src).unwrap();
+        assert!(notes2.iter().any(|n| n.contains("前端网页核心")), "{notes2:?}");
+        assert_eq!(fs::read(src.join("frontend/index.html")).unwrap(), b"<html>a11</html>");
         let _ = fs::remove_dir_all(&root);
     }
 

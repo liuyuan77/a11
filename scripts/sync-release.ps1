@@ -65,10 +65,14 @@ foreach ($name in @('pangu.exe', 'nvwa.exe', 'collector.exe')) {
     Copy-Item -LiteralPath (Join-Path $project "target\release\$name") -Destination (Join-Path $dlSrc $name) -Force
 }
 
-$frontendDst = Join-Path $install 'frontend'
+# 前端网页核心放进发布包 pangu\frontend\（开天时 release_runtime 释放到安装目录）。
+# dl/ 是约 1GB 的下载包，靠上面的 dlSrc 同步，不进发布包、不随开天复制。
+$frontendDst = Join-Path $panguDir 'frontend'
 New-Item -ItemType Directory -Path $frontendDst -Force | Out-Null
-Copy-Item -Path (Join-Path $project 'frontend\*') -Destination $frontendDst -Recurse -Force
+Get-ChildItem -LiteralPath (Join-Path $project 'frontend') -Force | Where-Object { $_.Name -ne 'dl' } | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination $frontendDst -Recurse -Force
+}
 
-Write-Host "[a11] Release synced to: $panguDir (pangu.exe + runtime exes)"
+Write-Host "[a11] Release synced to: $panguDir (pangu.exe + runtime exes + frontend web core)"
 Write-Host "[a11] Download packages refreshed: frontend/dl (pangu, nvwa, collector)"
-Write-Host "[a11] Databases and install-root runtime are untouched; run pangu.exe from the pangu subfolder to release runtime into the parent install dir."
+Write-Host "[a11] Databases and install-root runtime are untouched; run pangu.exe from the pangu subfolder to release runtime + frontend into the parent install dir."
