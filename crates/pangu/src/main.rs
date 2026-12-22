@@ -508,6 +508,25 @@ fn release_runtime_from(
         ));
     }
 
+    // 下载页两个程序：index.html 的 dl/nvwa.exe 与 dl/collector.exe 由业务口（42024）
+    // 从 cwd/frontend 提供；前端核心刻意排除 dl/（下载包体积大），故这里从发布包根目录
+    // 把它们补复制到服务目录 frontend/dl/，让下载页开箱可用。只放服务目录——下载是业务口能力。
+    let dl_dir = service_dir.join("frontend").join("dl");
+    fs::create_dir_all(&dl_dir)
+        .with_context(|| format!("创建下载目录失败：{}", dl_dir.display()))?;
+    for name in ["nvwa.exe", "collector.exe"] {
+        let from = src.join(name);
+        let to = dl_dir.join(name);
+        if same_existing_file(&from, &to) {
+            notes.push(format!("[安装] 下载程序 {name} 已在 {}", to.display()));
+            continue;
+        }
+        fs::copy(&from, &to).with_context(|| {
+            format!("复制下载程序 {name} 失败：{} → {}", from.display(), to.display())
+        })?;
+        notes.push(format!("[安装] 已补复制下载程序 {name} → {}", to.display()));
+    }
+
     // server.json 不覆盖用户已有配置（拷到服务端后可能已按现场改过）。两套都写。
     for (label, dir) in [("服务", service_dir), ("终端", terminal_dir)] {
         let cfg = dir.join("server.json");
@@ -2391,9 +2410,10 @@ mod tests {
             assert_eq!(fs::read(dir.join("frontend/index.html")).unwrap(), b"<html>a11</html>");
             assert_eq!(fs::read(dir.join("frontend/css/app.css")).unwrap(), b"body{}");
             assert_eq!(fs::read(dir.join("frontend/js/app.js")).unwrap(), b"console.log(1)");
+            // 发布包前端里的大下载包（frontend/dl/）不应随前端核心复制过来。
             assert!(
-                !dir.join("frontend/dl").exists(),
-                "dl/ 下载包不应随开天释放到 {}",
+                !dir.join("frontend/dl/pangu.exe").exists(),
+                "前端核心复制不应带出发布包 dl/ 大包到 {}",
                 dir.display()
             );
         }
@@ -2404,6 +2424,30 @@ mod tests {
         let notes2 = release_runtime_from(&src, &src, &src).unwrap();
         assert!(notes2.iter().any(|n| n.contains("前端网页核心")), "{notes2:?}");
         assert_eq!(fs::read(src.join("frontend/index.html")).unwrap(), b"<html>a11</html>");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn release_copies_download_page_exes_into_service_frontend_dl() {
+        let root = temp_dir("download");
+        let src = root.join("pangu");
+        let svc = root.join("service");
+        let term = root.join("terminal");
+        fs::create_dir_all(&src).unwrap();
+        for name in RUNTIME_EXES {
+            fs::write(src.join(name), format!("binary-{name}")).unwrap();
+        }
+        release_runtime_from(&src, &svc, &term).unwrap();
+        // 下载页两个程序落在服务目录 frontend/dl/。
+        for name in ["nvwa.exe", "collector.exe"] {
+            assert_eq!(
+                fs::read(svc.join("frontend/dl").join(name)).unwrap(),
+                format!("binary-{name}").into_bytes(),
+                "下载程序 {name} 未落在服务目录 frontend/dl/"
+            );
+        }
+        // 终端目录不承担下载页，不必放 dl/。
+        assert!(!term.join("frontend/dl").exists(), "终端目录不应放下载包");
         let _ = fs::remove_dir_all(&root);
     }
 
