@@ -70,20 +70,41 @@ fn install_dir_of(db_path: &str) -> std::path::PathBuf {
     }
 }
 
-/// 默认服务目录 / 终端目录（一般安装程序惯例）：C:\Program Files\a11。
+/// 默认服务目录 / 终端目录：普通用户可写、无需管理员权限的用户目录。
+/// 旧默认 C:\Program Files\a11 在普通用户下无写权限（create_dir_all 报 os error 5），
+/// 改为 %LOCALAPPDATA%\a11（当前用户 FullControl，任何 Windows 机器都存在）。
 /// 两者默认相同即合并部署；分开时：
 /// - 服务目录：server.exe + 中心库/链库/流程库/info + HR 源库（服务端 open_db 强制 ATTACH）+ server.json/tls/日志；
 /// - 终端目录：nvwa.exe + collector.exe + it_owner×2 + IT 源库 + HR/IT 图标 + 设备 id。
 /// pangu.exe 所在的发布包子目录只作为散装源，不决定安装目标。
-const DEFAULT_SERVICE_DIR: &str = r"C:\Program Files\a11";
-const DEFAULT_TERMINAL_DIR: &str = r"C:\Program Files\a11";
+static DEFAULT_INSTALL_DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn default_install_dir() -> &'static str {
+    DEFAULT_INSTALL_DIR
+        .get_or_init(|| {
+            #[cfg(windows)]
+            if let Ok(base) = std::env::var("LOCALAPPDATA") {
+                if !base.trim().is_empty() {
+                    return std::path::Path::new(&base).join("a11").display().to_string();
+                }
+            }
+            // 非 Windows 或环境变量缺失时的回退（自定义安装仍可在 GUI 里手填任意路径）。
+            if let Some(home) = std::env::var_os("HOME") {
+                if !home.is_empty() {
+                    return std::path::Path::new(&home).join("a11").display().to_string();
+                }
+            }
+            "a11".to_string()
+        })
+        .as_str()
+}
 
 fn default_service_dir() -> String {
-    DEFAULT_SERVICE_DIR.to_string()
+    default_install_dir().to_string()
 }
 
 fn default_terminal_dir() -> String {
-    DEFAULT_TERMINAL_DIR.to_string()
+    default_install_dir().to_string()
 }
 
 /// GUI 默认中心库路径 = 服务目录\a11_center.db（中心库归服务端）。
@@ -2003,7 +2024,7 @@ impl eframe::App for PanguApp {
                     let edit = ui.add_sized(
                         [w, 20.0],
                         egui::TextEdit::singleline(&mut self.service_dir)
-                            .hint_text(DEFAULT_SERVICE_DIR),
+                            .hint_text(default_service_dir()),
                     );
                     if ui.add_enabled(!self.busy, egui::Button::new("选择…")).clicked() {
                         self.pick_service_dir();
@@ -2031,7 +2052,7 @@ impl eframe::App for PanguApp {
                     let edit = ui.add_sized(
                         [w, 20.0],
                         egui::TextEdit::singleline(&mut self.terminal_dir)
-                            .hint_text(DEFAULT_TERMINAL_DIR),
+                            .hint_text(default_terminal_dir()),
                     );
                     if ui.add_enabled(!self.busy, egui::Button::new("选择…")).clicked() {
                         self.pick_terminal_dir();
@@ -2146,10 +2167,15 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn default_dirs_are_program_files_and_db_derives_from_service_dir() {
-        assert_eq!(default_service_dir(), r"C:\Program Files\a11");
-        assert_eq!(default_terminal_dir(), r"C:\Program Files\a11");
-        assert_eq!(default_db_path(), r"C:\Program Files\a11\a11_center.db");
+    fn default_dirs_are_user_writable_and_db_derives_from_service_dir() {
+        // 默认目录须落在普通用户可写处（无需管理员），且服务/终端一致、库随服务目录派生。
+        let expected = format!(
+            "{}\\a11",
+            std::env::var("LOCALAPPDATA").unwrap_or_else(|_| "C:\\Users\\test\\AppData\\Local".into())
+        );
+        assert_eq!(default_service_dir(), expected);
+        assert_eq!(default_terminal_dir(), expected);
+        assert_eq!(default_db_path(), format!("{expected}\\a11_center.db"));
     }
 
     #[test]
