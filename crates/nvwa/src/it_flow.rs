@@ -45,6 +45,31 @@ pub fn it_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "无法推导 IT 资源目录".to_string())
 }
 
+/// IT 插件 `it_owner.exe` 路径（版本同步与 IPC 导出共用同一真源）。
+/// `A11_IT_OWNER_EXE` → IT 资源目录 → 当前 exe 同级回落。
+pub fn it_owner_exe_path() -> PathBuf {
+    let exe = std::env::var("A11_IT_OWNER_EXE").unwrap_or_else(|_| "it_owner.exe".into());
+    let it_exe = it_dir().map(|d| d.join(&exe)).unwrap_or_default();
+    if std::path::Path::new(&exe).is_absolute() {
+        return PathBuf::from(&exe);
+    }
+    if it_exe.is_file() {
+        return it_exe;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join(&exe)))
+        .unwrap_or_else(|| PathBuf::from(&exe))
+}
+
+/// 保存框默认文件名：与插件 21 列台账口径一致。
+fn default_all_devices_xlsx_name() -> String {
+    format!(
+        "设备信息登记表-全部设备-{}.xlsx",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    )
+}
+
 /// 判例库路径（IT 资源目录，与本地 24 列库同处，随资源整体移交）。
 fn precedents_path() -> Result<PathBuf, String> {
     Ok(it_dir()?.join(PRECEDENTS_FILE))
@@ -350,20 +375,22 @@ pub fn list_devices() -> Result<Value, String> {
     }))
 }
 
-/// 「导出信息设备」：弹保存对话框，由 IT 资源插件 it_owner 按 21 列写出全部设备。
+/// 「导出信息设备」：宿主只弹保存框，把 IT 资源目录与目标路径经 IPC 交给独立
+/// `it_owner.exe --managed` 进程；读库 → 21 列映射 → 写 xlsx 全在插件进程内完成。
 /// 用户取消返回 Ok(None)。
 pub fn export_devices_xlsx() -> Result<Option<String>, String> {
     let dir = it_dir()?;
-    let devices = a11::it_flow::list_local_devices(&dir).map_err(|e| format!("{e:#}"))?;
     let Some(path) = rfd::FileDialog::new()
         .add_filter("Excel", &["xlsx"])
         .set_title("导出信息设备（IT 本地库全部设备）")
-        .set_file_name(it_owner::ledger_xlsx::default_all_devices_xlsx_name())
+        .set_file_name(default_all_devices_xlsx_name())
         .save_file()
     else {
         return Ok(None);
     };
     let path_str = path.to_string_lossy().into_owned();
-    it_owner::ledger_export::export_devices_ledger(&devices, &path_str)?;
+    let exe = it_owner_exe_path().to_string_lossy().into_owned();
+    let dir_str = dir.to_string_lossy().into_owned();
+    crate::plugin_sync::export_ledger_once(&exe, &dir_str, &path_str)?;
     Ok(Some(path_str))
 }

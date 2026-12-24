@@ -19,7 +19,7 @@
 use std::io::{BufReader, BufWriter};
 use std::process::{Command, Stdio};
 
-use a11_plugin::{HostLink, PluginPackageView, PluginSupervisor, StreamLink};
+use a11_plugin::{HostLink, HostMsg, PluginMsg, PluginPackageView, PluginSupervisor, RES_IT_TYPE_ID, StreamLink};
 use serde::{Deserialize, Serialize};
 
 /// 插件同步后的可见状态（给前端只读展示）。
@@ -174,10 +174,50 @@ pub fn sync_all(
     statuses
 }
 
+/// 经已握手的通道发一次导出命令，返回写出的设备行数（纯逻辑，可离线单测）。
+///
+/// 老版 `it_owner.exe` 不认识 `export_ledger`，会回 `Error`（非法消息）；
+/// 这里统一提示升级，不保留静态降级（避免宿主重新链接插件库）。
+pub fn export_ledger_via_link<L: HostLink>(
+    link: &mut L,
+    it_dir: &str,
+    output: &str,
+) -> Result<usize, String> {
+    let reply = link
+        .exchange(&HostMsg::ExportLedger {
+            it_dir: it_dir.to_string(),
+            output: output.to_string(),
+        })
+        .map_err(|e| format!("向 IT 插件发送导出命令失败：{e}"))?;
+    match reply {
+        PluginMsg::Exported { rows, .. } => Ok(rows),
+        PluginMsg::Error { message } => {
+            Err(format!("IT 插件导出失败（请确认 it_owner.exe 为最新版）：{message}"))
+        }
+        other => Err(format!("IT 插件非预期应答：{other:?}")),
+    }
+}
+
+/// 按需拉起 `it_owner.exe --managed`，完成一次 21 列台账导出后关闭外挂进程。
+///
+/// 宿主只提供 IT 资源目录与用户选定的输出路径；读库、21 列映射与写表全在插件进程内。
+pub fn export_ledger_once(exe: &str, it_dir: &str, output: &str) -> Result<usize, String> {
+    let (type_id, mut link, mut child) = spawn_link(exe)?;
+    if type_id != RES_IT_TYPE_ID {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("插件号不符：期望 {RES_IT_TYPE_ID}，收到 {type_id}"));
+    }
+    let result = export_ledger_via_link(&mut link, it_dir, output);
+    let _ = link.send(&HostMsg::Shutdown {});
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use a11_plugin::{HostMsg, PluginMsg};
     use std::collections::VecDeque;
     use std::io;
 
@@ -247,6 +287,39 @@ mod tests {
         let input = SyncInput { packages: vec![], model_dir: String::new() };
         let out = run_sync(Vec::<(i64, MockLink)>::new(), &input, now_ms());
         assert!(out.is_empty());
+    }
+
+    fn mock_link(replies: Vec<PluginMsg>) -> MockLink {
+        MockLink { replies: VecDeque::from(replies), sent: Vec::new() }
+    }
+
+    #[test]
+    fn export_ledger_via_link_success() {
+        let mut link = mock_link(vec![PluginMsg::Exported { path: "D:/out.xlsx".into(), rows: 12 }]);
+        let rows = export_ledger_via_link(&mut link, "D:/a11-resources/it", "D:/out.xlsx").unwrap();
+        assert_eq!(rows, 12);
+        assert_eq!(
+            link.sent,
+            vec![HostMsg::ExportLedger {
+                it_dir: "D:/a11-resources/it".into(),
+                output: "D:/out.xlsx".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn export_ledger_via_link_plugin_error_suggests_upgrade() {
+        let mut link = mock_link(vec![PluginMsg::Error { message: "非法消息".into() }]);
+        let err = export_ledger_via_link(&mut link, "D:/it", "D:/out.xlsx").unwrap_err();
+        assert!(err.contains("最新版"), "{err}");
+        assert!(err.contains("非法消息"), "{err}");
+    }
+
+    #[test]
+    fn export_ledger_via_link_unexpected_reply_is_error() {
+        let mut link = mock_link(vec![PluginMsg::Audit { summary: "忽略".into() }]);
+        let err = export_ledger_via_link(&mut link, "D:/it", "D:/out.xlsx").unwrap_err();
+        assert!(err.contains("非预期应答"), "{err}");
     }
 
     fn now_ms() -> u64 {

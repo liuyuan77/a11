@@ -4,12 +4,15 @@
 //!
 //! - 普通 CLI：读 Excel → 字段对齐 → 品牌归一 → 导出标准表 / 报告；
 //! - `--managed`（被女娲拉起）：从 stdin 逐行读 [`HostMsg`]，从 stdout 回 [`PluginMsg`]；
-//!   独立 GUI 已弃用移除，收到 `OpenWindow` 时仅按回调记审计、不开窗口。
+//!   独立 GUI 已弃用移除，收到 `OpenWindow` 时仅按回调记审计、不开窗口；
+//!   `ExportLedger` 则在插件进程内读 IT 库并写用户选定的 21 列登记表。
 //!
 //! # 权限边界（红线）
 //!
 //! 插件不自己写库：`WriteRequest` 只是把请求回给宿主，由服务端按资源 owner +
-//! 设备确权判定。AI 只做语义对齐与提示，确认权在 IT 人员。
+//! 设备确权判定。`ExportLedger` 是明确例外——只按宿主下发的路径写出本地 xlsx 文件，
+//! 不碰任何数据库；读 IT 本地库 → 21 列映射 → 写表均在插件进程内完成。
+//! AI 只做语义对齐与提示，确认权在 IT 人员。
 //!
 //! ## 两阶段同步启用
 //! 版本协商交给 [`a11_plugin::ActivationGate`]：Prepare 只备妥不启用，
@@ -46,28 +49,49 @@ impl Plugin for InfodevPlugin {
     }
 }
 
-/// 受管模式：stdio 换行 JSON 协议循环。
-///
-/// `on_open_window` 是外部传入的回调——收到 `OpenWindow` 时调用（现仅记审计，
-/// 不再拉起任何 GUI 窗口），返回后继续循环。签名 `(台账路径, 模型目录)`。
-/// 本模块不依赖 eframe / rfd。
-///
-/// 返回 `Ok(())` 表示收到 `Shutdown` 或 stdin 正常结束。
-pub fn serve_managed<F>(on_open_window: F) -> io::Result<()>
-where
-    F: Fn(Option<String>, Option<String>) -> Result<(), String> + Send + Sync,
-{
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    run_protocol(stdin.lock(), stdout.lock(), on_open_window)
+/// 受管模式业务回调集合：协议层只负责收发消息，具体业务由宿主注入的实现执行。
+pub struct ManagedHooks {
+    /// `OpenWindow`：已弃用，现仅记审计（签名 `(台账路径, 模型目录)`）。
+    on_open_window: Box<dyn Fn(Option<String>, Option<String>) -> Result<(), String>>,
+    /// `ExportLedger`：签名 `(IT 资源目录, 输出 xlsx 路径) -> 设备行数`。
+    on_export_ledger: Box<dyn Fn(String, String) -> Result<usize, String>>,
 }
 
-/// 协议循环核心：reader/writer 可注入，便于离线单测完整两阶段流程。
-fn run_protocol<R, W, F>(reader: R, mut out: W, on_open_window: F) -> io::Result<()>
+impl ManagedHooks {
+    pub fn new<O, E>(on_open_window: O, on_export_ledger: E) -> Self
+    where
+        O: Fn(Option<String>, Option<String>) -> Result<(), String> + 'static,
+        E: Fn(String, String) -> Result<usize, String> + 'static,
+    {
+        Self {
+            on_open_window: Box::new(on_open_window),
+            on_export_ledger: Box::new(on_export_ledger),
+        }
+    }
+
+    /// 仅版本协商测试用的空实现。
+    #[cfg(test)]
+    fn noop() -> Self {
+        Self::new(|_, _| Ok(()), |_, _| Ok(0))
+    }
+}
+
+/// 受管模式：stdio 换行 JSON 协议循环。
+///
+/// 本模块不依赖 eframe / rfd，也不直接链接 21 列台账写出；业务回调由 `main.rs`
+/// 注入，保证 stdout 永远是纯协议通道。
+/// 返回 `Ok(())` 表示收到 `Shutdown` 或 stdin 正常结束。
+pub fn serve_managed(hooks: ManagedHooks) -> io::Result<()> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    run_protocol(stdin.lock(), stdout.lock(), hooks)
+}
+
+/// 协议循环核心：reader/writer 可注入，便于离线单测完整流程。
+fn run_protocol<R, W>(reader: R, mut out: W, hooks: ManagedHooks) -> io::Result<()>
 where
     R: BufRead,
     W: Write,
-    F: Fn(Option<String>, Option<String>) -> Result<(), String> + Send + Sync,
 {
     // 激活闸门：版本协商、原子切换、失联 / 低版本拒绝全权交给它。
     let mut gate = ActivationGate::new();
@@ -145,11 +169,17 @@ where
             HostMsg::OpenWindow { input } => {
                 // 独立 GUI 已弃用移除；模型目录仍取当前服务版本（未激活用 pending）。
                 let dir = gate.effective_model_dir().map(str::to_string);
-                match on_open_window(input, dir) {
+                match (hooks.on_open_window)(input, dir) {
                     Ok(()) => emit(
                         &mut out,
                         &PluginMsg::Audit { summary: "OpenWindow 已忽略（独立 GUI 已移除）".into() },
                     )?,
+                    Err(e) => emit(&mut out, &PluginMsg::Error { message: e })?,
+                }
+            }
+            HostMsg::ExportLedger { it_dir, output } => {
+                match (hooks.on_export_ledger)(it_dir, output.clone()) {
+                    Ok(rows) => emit(&mut out, &PluginMsg::Exported { path: output, rows })?,
                     Err(e) => emit(&mut out, &PluginMsg::Error { message: e })?,
                 }
             }
@@ -183,11 +213,11 @@ mod tests {
     }
 
     /// 喂一组宿主消息，收集外挂全部应答（换行 JSON）。
-    fn exchange(host_lines: &[String]) -> Vec<PluginMsg> {
+    fn exchange(host_lines: &[String], hooks: ManagedHooks) -> Vec<PluginMsg> {
         let input = host_lines.join("\n");
         let reader = std::io::Cursor::new(input.into_bytes());
         let mut out = Vec::new();
-        run_protocol(reader, &mut out, |_, _| Ok(())).unwrap();
+        run_protocol(reader, &mut out, hooks).unwrap();
         let text = String::from_utf8(out).unwrap();
         text.lines()
             .filter(|l| !l.trim().is_empty())
@@ -207,7 +237,7 @@ mod tests {
             host(r#"{"cmd":"activate","epoch":42}"#),
             host(r#"{"cmd":"query"}"#),
             host(r#"{"cmd":"shutdown"}"#),
-        ]);
+        ], ManagedHooks::noop());
 
         // 握手 Ready(version=0) → Prepared(7) → State(未激活)
         // → Acknowledged(42) → State(version=7,epoch=42) → Audit(退出)
@@ -239,7 +269,7 @@ mod tests {
             host(r#"{"cmd":"activate","epoch":5}"#),
             host(r#"{"cmd":"activate","epoch":6}"#),
             host(r#"{"cmd":"shutdown"}"#),
-        ]);
+        ], ManagedHooks::noop());
         // Ready0, Prepared9, Ack5, Error(低版本8), Error(无pending),
         // Prepared10, Error(旧epoch5), Ack6, Audit
         assert!(matches!(&replies[1], PluginMsg::Prepared { version: 9 }));
@@ -249,5 +279,35 @@ mod tests {
         assert!(matches!(&replies[5], PluginMsg::Prepared { version: 10 }));
         assert!(matches!(&replies[6], PluginMsg::Error { message } if message.contains("世代回退")));
         assert!(matches!(&replies[7], PluginMsg::Acknowledged { epoch: 6 }));
+    }
+
+    #[test]
+    fn export_ledger_reports_rows_and_errors() {
+        let replies = exchange(
+            &[
+                host(r#"{"cmd":"export_ledger","it_dir":"D:/it","output":"D:/ok.xlsx"}"#),
+                host(r#"{"cmd":"export_ledger","it_dir":"D:/it","output":"D:/bad.xlsx"}"#),
+                host(r#"{"cmd":"shutdown"}"#),
+            ],
+            ManagedHooks::new(
+                |_, _| Ok(()),
+                |it_dir, output| {
+                    assert_eq!(it_dir, "D:/it");
+                    if output.ends_with("bad.xlsx") {
+                        Err("写文件失败".into())
+                    } else {
+                        Ok(7)
+                    }
+                },
+            ),
+        );
+        assert!(matches!(
+            &replies[1],
+            PluginMsg::Exported { path, rows: 7 } if path == "D:/ok.xlsx"
+        ));
+        assert!(matches!(
+            &replies[2],
+            PluginMsg::Error { message } if message.contains("写文件失败")
+        ));
     }
 }

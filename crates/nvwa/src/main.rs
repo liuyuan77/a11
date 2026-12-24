@@ -818,19 +818,8 @@ fn sync_plugins_once(rt: &AppRuntime) {
         return;
     }
 
-    let exe = std::env::var("A11_IT_OWNER_EXE").unwrap_or_else(|_| "it_owner.exe".into());
-    // 开天期插件释放到 IT 资源目录；老部署只有安装目录副本，按优先级回落。
-    let it_exe = it_flow::it_dir().map(|d| d.join(&exe)).unwrap_or_default();
-    let exe_path = if std::path::Path::new(&exe).is_absolute() {
-        std::path::PathBuf::from(&exe)
-    } else if it_exe.is_file() {
-        it_exe
-    } else {
-        std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join(&exe)))
-            .unwrap_or_else(|| std::path::PathBuf::from(&exe))
-    };
+    // 与 IPC 导出共用同一路径真源（A11_IT_OWNER_EXE → IT 资源目录 → 当前 exe 同级）。
+    let exe_path = it_flow::it_owner_exe_path();
     let model_dir = exe_path
         .parent()
         .and_then(|d| {

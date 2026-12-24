@@ -85,9 +85,18 @@ fn main() -> Result<()> {
 
     // 受管模式：被女娲宿主拉起，走 stdio 换行 JSON 协议循环。
     // 独立 GUI 已弃用，收到 OpenWindow 时只记审计、不往 stdout 写任何内容
-    // （stdout 是协议通道）。
+    // （stdout 是协议通道）；ExportLedger 在本进程内读 IT 库并写 21 列 xlsx。
     if args.managed {
-        return it_owner::serve_managed(|_input, _model_dir| Ok(()))
+        let hooks = it_owner::plugin::ManagedHooks::new(
+            |_input, _model_dir| Ok(()),
+            |it_dir, output| {
+                let devices = a11::it_flow::list_local_devices(&std::path::PathBuf::from(&it_dir))
+                    .map_err(|e| format!("读取 IT 本地库失败：{e:#}"))?;
+                it_owner::ledger_export::export_devices_ledger(&devices, &output)?;
+                Ok(devices.len())
+            },
+        );
+        return it_owner::serve_managed(hooks)
             .map_err(|e| anyhow::anyhow!("受管协议循环异常：{e}"));
     }
 

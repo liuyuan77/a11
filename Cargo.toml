@@ -56,7 +56,5 @@ a11-core = { path = "crates/a11-core" }
 a11-terminal = { path = "crates/a11-terminal" }
 # 本地语义底座：it_owner 使用（大赛成果）
 a11-semantic = { path = "crates/a11-semantic" }
-# IT 资源拥有人插件：21 列台账导出归本插件，女娲按库调用（不启用 semantic 重依赖）
-it_owner = { path = "crates/it_owner", default-features = false }
 # 资源类型插件契约（骨架）：pangu/server/nvwa 共用，按 resource_types.id 装载
 a11-plugin = { path = "crates/a11-plugin" }

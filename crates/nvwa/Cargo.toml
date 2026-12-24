@@ -12,8 +12,8 @@ tauri = { version = "2", features = ["tray-icon"] }
 a11-terminal.workspace = true
 a11-core.workspace = true
 a11-plugin.workspace = true
-it_owner.workspace = true
 anyhow.workspace = true
+chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 reqwest.workspace = true

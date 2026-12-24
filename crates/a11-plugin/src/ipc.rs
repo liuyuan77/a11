@@ -4,8 +4,10 @@
 //!
 //! - **消息是枚举，不用字符串命令**：编译期穷尽，加字段不会漏改；serde 序列化，
 //!   走 stdio 换行分隔的 JSON（Windows named pipe 可后续接入，不换消息类型）。
-//! - **外挂不自己写库**：写操作只发 `WriteRequest`，由宿主 / 服务端按 kind 与设备
+//! - **外挂不自己写库**：数据库写操作只发 `WriteRequest`，由宿主 / 服务端按 kind 与设备
 //!   确权判定。这与"插件不含权限、服务端守设备边界"的口径一致。
+//!   例外：`ExportLedger` 只写用户经宿主保存框选定的本地 xlsx 文件（纯文件写出，不碰
+//!   任何数据库、不联网），业务计算与写表全在插件进程内完成，实现进程隔离。
 //! - **版本在 Prepare / Ack 协商**：`Ready(version)` 带回实际版本，宿主确认一致
 //!   才发 `Activate(epoch)`；本阶段只定义消息、不实现完整两阶段同步启用。
 //!
@@ -30,6 +32,11 @@ pub enum HostMsg {
     OpenWindow { input: Option<String> },
     /// 查询外挂当前状态。
     Query {},
+    /// 导出 IT 本地库全部设备为 21 列登记表（用户选定路径由宿主下发）。
+    ///
+    /// `it_dir` 为 IT 资源目录，插件据此只读打开 `a11_it.db`；`output` 为宿主保存框
+    /// 选定的 xlsx 目标路径。宿主不读库、不链接插件库，读→映射→写全在插件进程内。
+    ExportLedger { it_dir: String, output: String },
     /// 关闭外挂。
     Shutdown {},
 }
@@ -64,6 +71,8 @@ pub enum PluginMsg {
         resource_type: i64,
         payload: String,
     },
+    /// 登记表导出完成：`path` 为实际写出的文件名，`rows` 为设备行数。
+    Exported { path: String, rows: usize },
     /// 审计事件。
     Audit { summary: String },
     /// 错误。
@@ -82,6 +91,7 @@ mod tests {
             HostMsg::Activate { epoch: 42 },
             HostMsg::OpenWindow { input: Some("a.xlsx".into()) },
             HostMsg::Query {},
+            HostMsg::ExportLedger { it_dir: "D:/a11-resources/it".into(), output: "D:/out.xlsx".into() },
             HostMsg::Shutdown {},
         ] {
             let json = serde_json::to_string(&msg).unwrap();
@@ -104,6 +114,7 @@ mod tests {
                 pending_version: Some(8),
             },
             PluginMsg::WriteRequest { resource_type: 2, payload: "{}".into() },
+            PluginMsg::Exported { path: "D:/out.xlsx".into(), rows: 12 },
             PluginMsg::Audit { summary: "对齐完成".into() },
             PluginMsg::Error { message: "缺模型".into() },
         ] {

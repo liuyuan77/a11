@@ -23,7 +23,7 @@ path = "src/main.rs"
 
 [features]
 # 语义对齐链路（fastembed / ONNX）：仅 it_owner.exe 本体启用；
-# 女娲以 default-features = false 依赖本库，只取 21 列台账写出与插件协议。
+# 轻量面（台账写出 + 插件协议）可独立编译，供未来轻量宿主按需引用。
 default = ["semantic"]
 semantic = ["dep:a11-semantic", "dep:calamine"]
 
