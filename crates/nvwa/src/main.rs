@@ -41,7 +41,7 @@ mod plugin_sync;
 
 use bridge::{AppRuntime, Bridge, DeviceVerdict};
 use offline::{days_to_ms, decide_beat, decide_start, BeatAction, OfflineGrant, Probe, StartMode, DEFAULT_VALID_DAYS};
-use a11_terminal::LocalTerminal;
+use a11_terminal::CollectedData;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -49,11 +49,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 /// 本机指纹只采集一次（PowerShell 有成本），壳与后续握手共用同一份结果。
-static LOCAL_TERMINAL: OnceLock<LocalTerminal> = OnceLock::new();
+static LOCAL_TERMINAL: OnceLock<CollectedData> = OnceLock::new();
 
 /// 心跳只允许一条：start / recheck 都可能触发进 APP 端，避免重复探测。
 static HEARTBEAT_RUNNING: AtomicBool = AtomicBool::new(false);
-fn local_terminal() -> &'static LocalTerminal {
+fn local_terminal() -> &'static CollectedData {
     LOCAL_TERMINAL.get_or_init(a11_terminal::collect)
 }
 
@@ -406,7 +406,7 @@ fn inject_machine_guid(app: &AppHandle, machine_guid: &str) {
 ///
 /// 不在页面里改任何 UI：未登录时 `/api/cmd` 直接拒绝，脚本静默吞掉错误，
 /// 下一轮再试。这样「后台收集、后台发送」对用户完全无感。
-fn submit_device_via_page(app: &AppHandle, fp: &LocalTerminal, terminal_id: &str) {
+fn submit_device_via_page(app: &AppHandle, fp: &CollectedData, terminal_id: &str) {
     let Ok(tid) = terminal_id.parse::<i64>() else { return };
     let Some(w) = app.get_webview_window("main") else { return };
     let block = fp.asset_block(tid, a11::util::datetime_i64());
@@ -695,7 +695,7 @@ fn open_settings(app: AppHandle) -> Result<(), String> {
 
 /// 本机设备指纹（采集核心在 a11-terminal）：供桌面暗线 terminal_hello 上报使用。
 #[tauri::command]
-fn terminal_fingerprint() -> LocalTerminal {
+fn terminal_fingerprint() -> CollectedData {
     local_terminal().clone()
 }
 

@@ -32,8 +32,8 @@ mod upload;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use a11::util::{datetime_i64_from_text, datetime_iso};
-use a11_terminal::LocalTerminal;
+use a11::util::datetime_iso;
+use a11_terminal::CollectedData;
 use anyhow::{Context, Result};
 use eframe::egui;
 
@@ -65,7 +65,7 @@ fn default_data_json_name(now: chrono::DateTime<chrono::Local>) -> String {
 
 /// 导出采集数据 JSON：与 `submit_flow` 的采集增量 payload 同真源（a11-terminal），
 /// 内容与发给服务器的完全一致，仅终端 id 值为 0（离线导出尚未 hello 认定）。
-fn export_data_json(d: &LocalTerminal, path: &str) -> Result<()> {
+fn export_data_json(d: &CollectedData, path: &str) -> Result<()> {
     let json = serde_json::to_string_pretty(&d.export_data_json())?;
     std::fs::write(path, format!("{json}\n"))
         .with_context(|| format!("写入采集数据失败：{path}"))?;
@@ -192,11 +192,11 @@ enum Action {
 
 struct CollectorApp {
     /// 后台异步采集的本机指纹；上传与导出 JSON 共用这一份。
-    local: LocalTerminal,
+    local: CollectedData,
     collecting: bool,
     collected_ok: bool,
     /// 后台采集线程的落点：Some = 已完成（Ok/Err 都在）。
-    collect_result: Arc<Mutex<Option<Result<LocalTerminal>>>>,
+    collect_result: Arc<Mutex<Option<Result<CollectedData>>>>,
     /// 倒计时起点（启动瞬间设定）。
     countdown_start: Instant,
     /// 单选按钮当前选中项（尚未确认）。
@@ -230,7 +230,7 @@ impl CollectorApp {
         let last_probe_at = Arc::new(Mutex::new("尚未检查".to_string()));
         let server_addr = Arc::new(Mutex::new(a11::DEFAULT_SERVER_URL.to_string()));
         let mut app = Self {
-            local: LocalTerminal::default(),
+            local: CollectedData::default(),
             collecting: true,
             collected_ok: false,
             collect_result: collect_result.clone(),
@@ -493,16 +493,15 @@ impl eframe::App for CollectorApp {
                             ui.label("system_uuid"); ui.label(local.system_uuid.to_guid()); ui.end_row();
                             ui.label("cpu"); ui.label(local.cpu.to_hex()); ui.end_row();
                             ui.label("cpu_model"); ui.label(&local.cpu_model); ui.end_row();
-                            ui.label("mac_set"); ui.label(&local.mac_set); ui.end_row();
-                            ui.label("disk_serial_set"); ui.label(&local.disk_serial_set); ui.end_row();
+                            ui.label("macs"); ui.label(local.macs.iter().map(|m| m.to_text()).collect::<Vec<_>>().join(", ")); ui.end_row();
+                            ui.label("disks"); ui.label(local.disks.iter().map(|d| format!("{}({})", d.serial, d.capacity)).collect::<Vec<_>>().join(", ")); ui.end_row();
                             ui.label("brand_model"); ui.label(&local.brand_model); ui.end_row();
                             ui.label("terminal_kind"); ui.label(format!("{} ({})", local.terminal_kind, a11::terminal::terminal_kind_text(local.terminal_kind))); ui.end_row();
                             ui.label("memory"); ui.label(&local.memory); ui.end_row();
                             ui.label("gpu"); ui.label(&local.gpu); ui.end_row();
-                            ui.label("disk_capacity"); ui.label(&local.disk_capacity); ui.end_row();
                             ui.label("os_version"); ui.label(&local.os_version); ui.end_row();
-                            ui.label("os_install_time"); ui.label(datetime_iso(datetime_i64_from_text(&local.os_install_time))); ui.end_row();
-                            ui.label("monitors"); ui.label(&local.monitors); ui.end_row();
+                            ui.label("os_install_time"); ui.label(datetime_iso(local.os_install_time)); ui.end_row();
+                            ui.label("monitors"); ui.label(local.monitors.join(", ")); ui.end_row();
                         });
                     });
 
@@ -816,30 +815,34 @@ mod tests {
     #[test]
     fn exported_fields_match_flow_payload_shape() {
         // 导出内容走 a11-terminal 同真源：cpu 为 i64 位模式，不含人工资产字段与 __rid。
-        let d: LocalTerminal = serde_json::from_value(serde_json::json!({
-            "machine_guid": "11111111-2222-3333-4444-555555555555",
-            "system_uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-            "cpu": a11::I64::from_hex("BFEBFBFF000306A9").to_wire(),
-            "cpu_model": "i5-4590",
-            "mac_set": "AA:BB:CC:DD:EE:FF",
-            "disk_serial_set": "WD-abc",
-            "brand_model": "Dell OptiPlex 7020",
-            "terminal_kind": 3,
-            "memory": "8GB",
-            "gpu": "Intel HD 4600",
-            "disk_capacity": "500GB",
-            "os_version": "Windows 10",
-            "os_install_time": "",
-            "monitors": "DELL P2419H"
-        }))
-        .unwrap();
+        let d = CollectedData::from_json(
+            &serde_json::json!({
+                "machine_guid": "11111111-2222-3333-4444-555555555555",
+                "system_uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                "cpu": "BFEBFBFF000306A9",
+                "cpu_model": "i5-4590",
+                "macs": ["AA-BB-CC-DD-EE-FF"],
+                "disks": [{"serial": "WD-abc", "capacity": "500GB", "disk_type": 0}],
+                "brand": "Dell OptiPlex 7020",
+                "chassis": 3,
+                "memory": "8GB",
+                "gpu": "Intel HD 4600",
+                "os": "Windows 10",
+                "install_ms": 0,
+                "monitors": ["DELL P2419H"]
+            })
+            .to_string(),
+        );
         let v = d.export_data_json();
         assert_eq!(v["cpu"], a11::I64::from_hex("BFEBFBFF000306A9").to_wire());
         assert!(v.get("asset_no").is_none(), "采集口不填人工资产字段");
         assert!(v.get("__rid").is_none(), "采集 payload 不重复内嵌 __rid");
         assert_eq!(v["terminal_id"], 0);
-        assert_eq!(v["macs"], serde_json::json!(["AA:BB:CC:DD:EE:FF"]));
-        assert_eq!(v["disks"], serde_json::json!(["WD-abc"]));
+        assert_eq!(v["macs"], serde_json::json!(["AA-BB-CC-DD-EE-FF"]));
+        assert_eq!(
+            v["disks"],
+            serde_json::json!([{"serial": "WD-abc", "capacity": "500GB", "disk_type": 0}])
+        );
         assert_eq!(v["monitors"], serde_json::json!(["DELL P2419H"]));
         assert_eq!(v.as_object().unwrap().len(), 14);
     }

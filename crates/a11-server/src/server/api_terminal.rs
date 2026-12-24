@@ -113,6 +113,13 @@ fn terminal_hello_inner(
 
     // 原始 MAC 串保留无线前缀（用于 net_type 判定与排序），指纹规范化会剥离前缀。
     let mac_csv = macs.join(",");
+    // 强类型 MAC 列表：无线前缀→MacNetType，48 位压缩值→I64，供独立锚点表落库。
+    let mac_entries: Vec<a11::MacEntry> = macs
+        .iter()
+        .filter_map(|s| a11::MacEntry::from_text(s))
+        .collect();
+    // 强类型硬盘列表：握手并行数组（disk_serials + disk_capacity）归一为单盘条目。
+    let disk_entries = a11::disk_entries_from_hello(&disk_serials, &disk_capacity);
     // 规范化指纹
     let fp = Anchors::new_i128(
         *machine_guid,
@@ -203,13 +210,12 @@ fn terminal_hello_inner(
         };
         // 锚点变化时同步覆盖独立指纹表；无变化则保留旧锚点（等 IT 实地核实）。
         if !changes.is_empty() {
-            a11::db::replace_terminal_macs(&db, tid, &mac_csv, || {
+            a11::db::replace_terminal_macs(&db, tid, &mac_entries, || {
                 to_raw_id(&state.new_id(a11::model::IdKind::Mac)).unwrap_or(0)
             })?;
-            a11::db::replace_terminal_disks(
-                &db, tid, &fp.disk_serial_set, &disk_capacity,
-                || to_raw_id(&state.new_id(a11::model::IdKind::Disk)).unwrap_or(0),
-            )?;
+            a11::db::replace_terminal_disks(&db, tid, &disk_entries, || {
+                to_raw_id(&state.new_id(a11::model::IdKind::Disk)).unwrap_or(0)
+            })?;
         }
         // 瘦身库只写主表 10 列中的可变部分：state / last_hello / audit。
         // 资产字段（cpu_model 等）由 IT 合并后的流程增量投影到 main.it_assets，不在此写。
@@ -311,13 +317,12 @@ fn terminal_hello_inner(
                      "disk_serial_set": fp.disk_serial_set }
         });
         // 重装更新全部锚点：独立表覆盖写。
-        a11::db::replace_terminal_macs(&db, tid, &mac_csv, || {
+        a11::db::replace_terminal_macs(&db, tid, &mac_entries, || {
             to_raw_id(&state.new_id(a11::model::IdKind::Mac)).unwrap_or(0)
         })?;
-        a11::db::replace_terminal_disks(
-            &db, tid, &fp.disk_serial_set, &disk_capacity,
-            || to_raw_id(&state.new_id(a11::model::IdKind::Disk)).unwrap_or(0),
-        )?;
+        a11::db::replace_terminal_disks(&db, tid, &disk_entries, || {
+            to_raw_id(&state.new_id(a11::model::IdKind::Disk)).unwrap_or(0)
+        })?;
         // 重装同样只更新主表锚点/状态/审计 7 列；资产字段走流程投影。
         db.execute(
             "UPDATE terminals SET machine_guid=?1, system_uuid=?2, cpu=?3, \
@@ -423,13 +428,12 @@ fn terminal_hello_inner(
         }
     };
     // 锚点表（macs / disks）随暂存一起落，确认入库时无需再迁移。
-    a11::db::replace_terminal_macs(&db, tid, &mac_csv, || {
+    a11::db::replace_terminal_macs(&db, tid, &mac_entries, || {
         to_raw_id(&state.new_id(a11::model::IdKind::Mac)).unwrap_or(0)
     })?;
-    a11::db::replace_terminal_disks(
-        &db, tid, &fp.disk_serial_set, &disk_capacity,
-        || to_raw_id(&state.new_id(a11::model::IdKind::Disk)).unwrap_or(0),
-    )?;
+    a11::db::replace_terminal_disks(&db, tid, &disk_entries, || {
+        to_raw_id(&state.new_id(a11::model::IdKind::Disk)).unwrap_or(0)
+    })?;
     state.audit(
         "terminal_request",
         peer_ip,

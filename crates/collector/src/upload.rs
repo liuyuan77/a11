@@ -17,7 +17,7 @@
 
 use anyhow::{anyhow, Context, Result};
 use a11::model::Delta;
-use a11_terminal::LocalTerminal;
+use a11_terminal::CollectedData;
 
 /// 上传参数（GUI 表单 / CLI 参数）。
 #[derive(Debug, Clone)]
@@ -37,7 +37,7 @@ pub struct UploadParams {
 /// - payload = IT 协议机器采集列 JSON（14 键：11 标量 + `macs` / `disks` / `monitors` 三集合），
 ///   **采集口只报机器采集字段，人工资产字段与 `__rid` 均不出现**；
 /// - `id` / `end` = 当前北京时间 time-id（十进制串，非全量包 `"0"`，不触发归档）。
-pub fn build_it_block(terminal_id: i64, d: &LocalTerminal, now: i64) -> Delta {
+pub fn build_it_block(terminal_id: i64, d: &CollectedData, now: i64) -> Delta {
     // 采集增量构造已下沉到 `a11-terminal`（collector / nvwa 共用一份，避免两处漂移）。
     d.asset_block(terminal_id, now)
 }
@@ -92,9 +92,9 @@ pub fn push_local_assets(p: &UploadParams) -> Result<String> {
     push_collected(&d, p)
 }
 
-/// 用已采集的 `LocalTerminal` 发流程：hello（认定设备）→ login(1号) → submit_flow → logout。
+/// 用已采集的 `CollectedData` 发流程：hello（认定设备）→ login(1号) → submit_flow → logout。
 /// 成功返回给人看的摘要；任何一步失败都带上下文报错（GUI 日志 / CLI stderr）。
-pub fn push_collected(d: &LocalTerminal, p: &UploadParams) -> Result<String> {
+pub fn push_collected(d: &CollectedData, p: &UploadParams) -> Result<String> {
     if d.machine_guid.is_zero() {
         return Err(anyhow!("MachineGuid 未采集到，无法认定设备；请先排查 WMI"));
     }
@@ -164,24 +164,25 @@ mod tests {
     use a11::model::RawChange;
     use a11::model::ChangeOp;
 
-    fn sample() -> LocalTerminal {
-        serde_json::from_value(serde_json::json!({
-            "machine_guid": "11111111-2222-3333-4444-555555555555",
-            "system_uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-            "cpu": a11::I64::from_hex("BFEBFBFF000306A9").to_wire(),
-            "cpu_model": "i5-4590",
-            "mac_set": "AA:BB:CC:DD:EE:FF",
-            "disk_serial_set": "WD-abc123",
-            "brand_model": "Dell OptiPlex 7020",
-            "terminal_kind": 1,
-            "memory": "8GB",
-            "gpu": "Intel HD 4600",
-            "disk_capacity": "500GB",
-            "os_version": "Windows 10",
-            "os_install_time": "2024-01-02 03:04:05",
-            "monitors": "DELL P2419H"
-        }))
-        .unwrap()
+    fn sample() -> CollectedData {
+        CollectedData::from_json(
+            &serde_json::json!({
+                "machine_guid": "11111111-2222-3333-4444-555555555555",
+                "system_uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                "cpu": "BFEBFBFF000306A9",
+                "cpu_model": "i5-4590",
+                "macs": ["AA-BB-CC-DD-EE-FF"],
+                "disks": [{"serial": "WD-abc123", "capacity": "500GB", "disk_type": 0}],
+                "brand": "Dell OptiPlex 7020",
+                "chassis": 10,
+                "memory": "8GB",
+                "gpu": "Intel HD 4600",
+                "os": "Windows 10",
+                "install_ms": 1704164645000i64,
+                "monitors": ["DELL P2419H"]
+            })
+            .to_string(),
+        )
     }
 
     #[test]
@@ -203,11 +204,14 @@ mod tests {
         // payload 只含 14 个机器采集字段（11 标量 + 3 集合）
         let fields: serde_json::Value = serde_json::from_slice(&c.payload).unwrap();
         assert_eq!(fields["terminal_id"], tid);
-        assert_eq!(fields["terminal_kind"], 1);
+        assert_eq!(fields["terminal_kind"], 10);
         assert_eq!(fields["brand_model"], "Dell OptiPlex 7020");
         assert!(fields["os_install_time"].as_i64().unwrap() > 0);
-        assert_eq!(fields["macs"], serde_json::json!(["AA:BB:CC:DD:EE:FF"]));
-        assert_eq!(fields["disks"], serde_json::json!(["WD-abc123"]));
+        assert_eq!(fields["macs"], serde_json::json!(["AA-BB-CC-DD-EE-FF"]));
+        assert_eq!(
+            fields["disks"],
+            serde_json::json!([{"serial": "WD-abc123", "capacity": "500GB", "disk_type": 0}])
+        );
         assert_eq!(fields["monitors"], serde_json::json!(["DELL P2419H"]));
         assert_eq!(fields.as_object().unwrap().len(), 14);
         for key in [

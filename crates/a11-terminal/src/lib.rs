@@ -32,9 +32,9 @@ use a11::{I128, I64};
 use a11::terminal::terminal_kind_code_from_text;
 
 /// 本机资产指纹（未规范化原值），字段与 `terminals` 台账 / `TerminalHello` 一一对应。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub struct LocalTerminal {
+pub struct CollectedData {
     /// MachineGuid：I128 位模式（采集源 GUID 文本解析；库内 BLOB(16) 小端、线上 base64）。
     pub machine_guid: I128,
     /// System UUID：I128 位模式（同 MachineGuid 口径）。
@@ -43,55 +43,140 @@ pub struct LocalTerminal {
     pub cpu: I64,
     /// CPU 完整型号（展示用，如 `Intel(R) Core(TM) i5-4590 CPU @ 3.30GHz`），不参与认定。
     pub cpu_model: String,
-    /// 逗号分隔的 MAC 集
-    pub mac_set: String,
-    /// 逗号分隔的硬盘序列号集
-    pub disk_serial_set: String,
+    /// MAC 集合：强类型 `MacEntry`（48 位压缩值 `I64` + 有线/无线枚举），无线前缀已入 `net_type`。
+    pub macs: Vec<a11::MacEntry>,
+    /// 硬盘集合：强类型 `DiskEntry`（序列号 + 容量显示值 + 机械/固态枚举）。
+    pub disks: Vec<a11::DiskEntry>,
     pub brand_model: String,
     /// 设备形态：SMBIOS ChassisTypes 原始数字（库内 i64），展示时换算笔记本/台式机。
     /// 一体机按台式机统计（显示屏在显示器行单列）；服务器/未知为 0，由其它表格统计。
     pub terminal_kind: i64,
     pub memory: String,
     pub gpu: String,
-    /// 按盘容量用 `+` 拼接；只用于填充 `terminal_disks` 与资产表现场展示，主表不保存聚合列。
-    pub disk_capacity: String,
     pub os_version: String,
-    pub os_install_time: String,
-    pub monitors: String,
+    /// 系统安装时间：const-time 内部绝对毫秒 i64（0 = 未填），采集端直接换算。
+    pub os_install_time: i64,
+    /// 显示器名称集合（采集原值）
+    pub monitors: Vec<String>,
 }
 
-/// 解析 `key=value` 采集输出（纯函数，便于无 Windows 环境单测）。
-fn parse_kv(text: &str, d: &mut LocalTerminal) {
-    for line in text.lines() {
-        let Some((k, v)) = line.split_once('=') else { continue };
-        let (k, v) = (k.trim(), v.trim());
-        match k {
-            "machine_guid" => d.machine_guid = a11::terminal::normalize_guid(v),
-            "system_uuid" => d.system_uuid = a11::terminal::normalize_guid(v),
-            "cpu" => d.cpu = I64::from_hex(v),
-            "cpu_model" => d.cpu_model = v.to_string(),
-            "macs" => d.mac_set = v.to_string(),
-            "disks" => d.disk_serial_set = v.to_string(),
-            "brand" => d.brand_model = v.to_string(),
-            "chassis" => d.terminal_kind = kind_from_chassis(v),
-            "terminal_kind" => d.terminal_kind = terminal_kind_code_from_text(v),
-            "memory" => d.memory = v.to_string(),
-            "gpu" => d.gpu = v.to_string(),
-            "capacity" => d.disk_capacity = v.to_string(),
-            "os" => d.os_version = v.to_string(),
-            // 规范来源：注册表 Unix 毫秒 → const-time 内部 i64 → 可读文本，
-            // 下游 datetime_i64_from_text 能无损还原；无该键（非 Windows/旧版）时保留 install 兜底。
-            "install_ms" => {
-                if let Ok(ms) = v.parse::<i64>() {
-                    let ms = a11::util::datetime_i64_from_unix_ms(ms);
-                    if ms > 0 {
-                        d.os_install_time = a11::util::datetime_text(ms);
-                    }
-                }
-            }
-            "install" => d.os_install_time = v.to_string(),
-            "monitors" => d.monitors = v.to_string(),
-            _ => {}
+/// PowerShell 直出 JSON → `CollectedData` 的中间结构（字段名与采集脚本对齐）。
+/// 单元素数组在 Windows PowerShell 5.1 `ConvertTo-Json` 下会压成标量，
+/// 故三个集合统一走 `one_or_many` 兼容标量与数组。
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+struct RawCollected {
+    // 锚点保留原始文本，非法值由 from_wire 归零，不让单字段异常毁掉整份采集内容。
+    machine_guid: Option<String>,
+    system_uuid: Option<String>,
+    cpu: Option<String>,
+    cpu_model: Option<String>,
+    #[serde(default, deserialize_with = "one_or_many")]
+    macs: Vec<String>,
+    #[serde(default, deserialize_with = "one_or_many")]
+    disks: Vec<a11::DiskEntry>,
+    brand: Option<String>,
+    chassis: Option<serde_json::Value>,
+    terminal_kind: Option<String>,
+    memory: Option<String>,
+    gpu: Option<String>,
+    os: Option<String>,
+    install: Option<String>,
+    /// 注册表 InstallDate 的 Unix 毫秒，Rust 侧换算为 const-time 内部毫秒。
+    install_ms: Option<i64>,
+    #[serde(default, deserialize_with = "one_or_many")]
+    monitors: Vec<String>,
+}
+
+fn one_or_many<'de, D, T>(de: D) -> std::result::Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany<T> {
+        One(T),
+        Many(Vec<T>),
+    }
+    Ok(match OneOrMany::<T>::deserialize(de)? {
+        OneOrMany::One(v) => vec![v],
+        OneOrMany::Many(v) => v,
+    })
+}
+
+impl CollectedData {
+    /// 解析采集脚本直出的结构化 JSON（纯函数，便于无 Windows 环境单测）。
+    /// `install_ms` 直接在采集端换算为 const-time 内部 i64；`install` 文本仅作兜底。
+    pub fn from_json(text: &str) -> Self {
+        let text = text.trim_start_matches('\u{feff}');
+        let Ok(raw) = serde_json::from_str::<RawCollected>(text) else {
+            return Self::default();
+        };
+        let chassis = raw.chassis.as_ref().map(|v| match v {
+            serde_json::Value::String(s) => kind_from_chassis(s),
+            serde_json::Value::Number(n) => kind_from_chassis(&n.to_string()),
+            _ => 0,
+        });
+        let install_ms = raw
+            .install_ms
+            .and_then(|ms| {
+                let ms = a11::util::datetime_i64_from_unix_ms(ms);
+                (ms > 0).then_some(ms)
+            })
+            .or_else(|| {
+                raw.install
+                    .as_deref()
+                    .map(a11::util::datetime_i64_from_text)
+                    .filter(|ms| *ms > 0)
+            })
+            .unwrap_or(0);
+        Self {
+            machine_guid: raw
+                .machine_guid
+                .as_deref()
+                .and_then(I128::from_wire)
+                .unwrap_or(I128::ZERO),
+            system_uuid: raw
+                .system_uuid
+                .as_deref()
+                .and_then(I128::from_wire)
+                .unwrap_or(I128::ZERO),
+            cpu: raw
+                .cpu
+                .as_deref()
+                .and_then(I64::from_wire)
+                .unwrap_or(I64::from_i64(0)),
+            cpu_model: raw.cpu_model.unwrap_or_default(),
+            // 兼容数组、单元素压扁标量以及历史逗号串三种形态。
+            macs: raw
+                .macs
+                .iter()
+                .flat_map(|s| s.split(','))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .filter_map(a11::MacEntry::from_text)
+                .collect(),
+            disks: raw.disks,
+            brand_model: raw.brand.unwrap_or_default(),
+            terminal_kind: raw
+                .terminal_kind
+                .as_deref()
+                .map(terminal_kind_code_from_text)
+                .or(chassis)
+                .unwrap_or(0),
+            memory: raw.memory.unwrap_or_default(),
+            gpu: raw.gpu.unwrap_or_default(),
+            os_version: raw.os.unwrap_or_default(),
+            os_install_time: install_ms,
+            monitors: raw
+                .monitors
+                .iter()
+                .flat_map(|s| s.split(','))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect(),
         }
     }
 }
@@ -229,7 +314,7 @@ pub fn short_cpu_model(full: &str) -> String {
 
 /// Windows 采集：单条 PowerShell 取全部字段，不引入 WMI / 注册表 crate。
 #[cfg(windows)]
-pub fn collect() -> LocalTerminal {
+pub fn collect() -> CollectedData {
     let script = r#"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'SilentlyContinue'
@@ -241,35 +326,20 @@ $macItems = @(Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.MacAddr
   $prefix = if ($_.InterfaceType -match 'Wireless|Wi-Fi') { '无线' } else { '' }
   "$prefix$($_.MacAddress.Trim())"
 })
-$macs = ($macItems -join ',')
-$diskLines = @(Get-PhysicalDisk | Sort-Object DeviceId | ForEach-Object {
+$diskItems = @(Get-PhysicalDisk | Sort-Object DeviceId | ForEach-Object {
   $serial = if ($_.SerialNumber) { $_.SerialNumber.Trim() } else { '' }
   $cap = if ($_.Size) { '{0}GB' -f [math]::Round($_.Size / 1GB) } else { '' }
-  if ($_.MediaType -eq 'SSD') { $cap = "$cap SSD" }
-  [pscustomobject]@{ Serial = $serial; Cap = $cap }
-})
-$disks = (($diskLines | ForEach-Object { $_.Serial } | Where-Object { $_ }) -join ',')
+  $diskType = if ($_.MediaType -eq 'SSD') { 1 } else { 0 }
+  if ($diskType -eq 1 -and $cap) { $cap = "$cap SSD" }
+  [pscustomobject]@{ serial = $serial; capacity = $cap; disk_type = $diskType }
+} | Where-Object { $_.serial })
 $gpu = (Get-CimInstance Win32_VideoController | Select-Object -First 1).Name
 $os = Get-CimInstance Win32_OperatingSystem
-$mons = (Get-CimInstance Win32_DesktopMonitor | ForEach-Object { $_.Name }) -join ','
+$monItems = @(Get-CimInstance Win32_DesktopMonitor | ForEach-Object { $_.Name } | Where-Object { $_ })
 $chassis = @((Get-CimInstance Win32_SystemEnclosure | Select-Object -First 1).ChassisTypes)[0]
 $mem = if ($cs.TotalPhysicalMemory) { '{0}GB' -f [math]::Round($cs.TotalPhysicalMemory / 1GB) } else { '' }
-$cap = (($diskLines | Where-Object { $_.Serial } | ForEach-Object { $_.Cap }) -join ' + ')
-Write-Output "machine_guid=$g"
-Write-Output "system_uuid=$($p.UUID)"
-Write-Output "cpu=$($c.ProcessorId)"
-Write-Output "cpu_model=$($c.Name)"
-Write-Output "macs=$macs"
-Write-Output "disks=$disks"
-Write-Output "brand=$($cs.Manufacturer) $($cs.Model)"
-Write-Output "chassis=$chassis"
-Write-Output "memory=$mem"
-Write-Output "gpu=$gpu"
-Write-Output "capacity=$cap"
-Write-Output "os=$($os.Caption) $($os.Version)"
-Write-Output "install=$($os.InstallDate)"
 # 安装时间的规范来源：注册表 InstallDate 是 Unix 秒（无本地化歧义），
-# 直接 ×1000 交给 Rust 用 const-time 换算；WMI InstallDate 仅作兜底（DateTime → Unix ms）。
+# 直接 ×1000 交给 Rust 用 const-time 换算；WMI InstallDate 仅作兜底文本。
 $installMs = 0
 try {
   $instSec = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name InstallDate -ErrorAction Stop).InstallDate
@@ -278,48 +348,98 @@ try {
 if ($installMs -le 0) {
   try { $installMs = ([DateTimeOffset]$os.InstallDate).ToUnixTimeMilliseconds() } catch { }
 }
-Write-Output "install_ms=$installMs"
-Write-Output "monitors=$mons"
+$payload = [ordered]@{
+  machine_guid = $g
+  system_uuid  = $p.UUID
+  cpu          = $c.ProcessorId
+  cpu_model    = $c.Name
+  macs         = $macItems
+  disks        = $diskItems
+  brand        = "$($cs.Manufacturer) $($cs.Model)"
+  chassis      = $chassis
+  memory       = $mem
+  gpu          = $gpu
+  os           = "$($os.Caption) $($os.Version)"
+  install      = if ($os.InstallDate) { [string]$os.InstallDate } else { '' }
+  install_ms   = $installMs
+  monitors     = $monItems
+}
+$payload | ConvertTo-Json -Compress -Depth 4
 "#;
     let Ok(out) = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
     else {
-        return LocalTerminal::default();
+        return CollectedData::default();
     };
     if !out.status.success() {
-        return LocalTerminal::default();
+        return CollectedData::default();
     }
-    let mut d = LocalTerminal::default();
-    parse_kv(&String::from_utf8_lossy(&out.stdout), &mut d);
-    d
+    CollectedData::from_json(&String::from_utf8_lossy(&out.stdout))
 }
 
 /// 非 Windows 平台暂无采集实现，返回空指纹（调用方按「MachineGuid 缺失」处理）。
 #[cfg(not(windows))]
-pub fn collect() -> LocalTerminal {
-    LocalTerminal::default()
+pub fn collect() -> CollectedData {
+    CollectedData::default()
 }
 
-impl LocalTerminal {
-    /// 采集侧逗号分隔串 → 字符串数组（集合）：去空项与两端空白，保留无线 MAC 前缀。
-    fn csv_list(s: &str) -> Vec<String> {
-        s.split(',')
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(str::to_string)
-            .collect()
+/// 采集数据 JSON（IT 协议机器采集列）强类型输出结构：终端确认流程 payload 的唯一真源。
+/// 14 键：11 个标量 + `macs`（文本数组）/ `disks`（单盘对象数组）/ `monitors`（文本数组）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct AssetPayload {
+    pub terminal_id: i64,
+    pub machine_guid: String,
+    pub system_uuid: String,
+    pub cpu: String,
+    pub cpu_model: String,
+    pub brand_model: String,
+    pub terminal_kind: i64,
+    pub memory: String,
+    pub gpu: String,
+    pub os_version: String,
+    /// const-time 内部绝对毫秒 i64（0 = 未填）
+    pub os_install_time: i64,
+    /// MAC 文本集合（无线项带 `无线 ` 前缀）
+    pub macs: Vec<String>,
+    /// 单盘对象数组：`{"serial","capacity","disk_type"}`
+    pub disks: Vec<a11::DiskEntry>,
+    pub monitors: Vec<String>,
+}
+
+impl CollectedData {
+    /// MAC 集合 → 采集上报文本集合（无线项带 `无线 ` 前缀），供 `Anchors` / `TerminalHello` 使用。
+    fn mac_texts(&self) -> Vec<String> {
+        self.macs.iter().map(|m| m.to_text()).collect()
+    }
+
+    /// 硬盘序列号文本集合（供 `Anchors` 指纹比对，容量/介质不参与认定）。
+    fn disk_serials(&self) -> Vec<String> {
+        self.disks.iter().map(|d| d.serial.clone()).collect()
+    }
+
+    /// 按盘容量显示值拼接（供 `terminal_hello.disk_capacity` 握手协议兼容）。
+    fn disk_capacity_text(&self) -> String {
+        self.disks
+            .iter()
+            .map(|d| d.capacity.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" + ")
     }
 
     /// 五个辅助锚点走与 `terminal_hello` 相同的规范化，保证后续握手能命中本机记录。
     pub fn anchors(&self) -> a11::terminal::Anchors {
+        let mac_csv = self.mac_texts().join(",");
+        let disk_csv = self.disk_serials().join(",");
         a11::terminal::Anchors::new_i128(
             self.machine_guid,
             self.system_uuid,
             self.cpu,
-            &self.mac_set,
-            &self.disk_serial_set,
+            &mac_csv,
+            &disk_csv,
         )
     }
 
@@ -330,15 +450,35 @@ impl LocalTerminal {
             system_uuid: self.system_uuid,
             cpu: self.cpu,
             cpu_model: self.cpu_model.clone(),
-            macs: Self::csv_list(&self.mac_set),
-            disk_serials: Self::csv_list(&self.disk_serial_set),
+            macs: self.mac_texts(),
+            disk_serials: self.disk_serials(),
             brand_model: self.brand_model.clone(),
             terminal_kind: self.terminal_kind,
             memory: self.memory.clone(),
             gpu: self.gpu.clone(),
-            disk_capacity: self.disk_capacity.clone(),
+            disk_capacity: self.disk_capacity_text(),
             os_version: self.os_version.clone(),
-            os_install_time: self.os_install_time.clone(),
+            os_install_time: a11::util::datetime_text(self.os_install_time),
+            monitors: self.monitors.join(","),
+        }
+    }
+
+    /// 强类型采集输出结构（14 键），serde 直出即采集 JSON。
+    pub fn to_asset_payload(&self, terminal_id: i64) -> AssetPayload {
+        AssetPayload {
+            terminal_id,
+            machine_guid: self.machine_guid.to_wire(),
+            system_uuid: self.system_uuid.to_wire(),
+            cpu: self.cpu.to_wire(),
+            cpu_model: self.cpu_model.clone(),
+            brand_model: self.brand_model.clone(),
+            terminal_kind: self.terminal_kind,
+            memory: self.memory.clone(),
+            gpu: self.gpu.clone(),
+            os_version: self.os_version.clone(),
+            os_install_time: self.os_install_time,
+            macs: self.mac_texts(),
+            disks: self.disks.clone(),
             monitors: self.monitors.clone(),
         }
     }
@@ -353,26 +493,8 @@ impl LocalTerminal {
     /// 协议层 `ROW_ID_KEY` 仍供 IT 0 包 / 增量链使用。
     /// （`terminal_id` 仅作台账行归属，导出时以 0 占位，见 [`Self::export_data_json`]。）
     pub fn asset_payload(&self, terminal_id: i64) -> serde_json::Value {
-        serde_json::json!({
-            "terminal_id": terminal_id,
-            // 三个认定锚点：IT 确认流程按 TERMINAL_COLUMNS 逐列取值，缺列会显示为空。
-            // machine_guid/system_uuid 按 I128 线上口径传 base64（db_value 还原 BLOB(16) 小端）；
-            // cpu 按 I64 线上口径传 base64 不透明串（FlowDraft 解析时还原 i64 位模式）。
-            "machine_guid": self.machine_guid.to_wire(),
-            "system_uuid": self.system_uuid.to_wire(),
-            "cpu": self.cpu.to_wire(),
-            "cpu_model": self.cpu_model,
-            "brand_model": self.brand_model,
-            "terminal_kind": self.terminal_kind,
-            "memory": self.memory,
-            "gpu": self.gpu,
-            "os_version": self.os_version,
-            "os_install_time": a11::util::datetime_i64_from_text(&self.os_install_time),
-            // 三个集合：MAC 集 / 硬盘序列号集 / 显示器名集，JSON 数组表达，无数据为 []。
-            "macs": Self::csv_list(&self.mac_set),
-            "disks": Self::csv_list(&self.disk_serial_set),
-            "monitors": Self::csv_list(&self.monitors),
-        })
+        serde_json::to_value(self.to_asset_payload(terminal_id))
+            .expect("采集 payload 编码不应失败")
     }
 
     /// 离线「导出采集数据」：内容与终端确认流程 payload 完全一致（同一真源），
@@ -490,7 +612,7 @@ pub fn seed_local_terminal_with(
     conn: &Connection,
     ids: &mut SystemTimeId,
     source: &str,
-    d: &LocalTerminal,
+    d: &CollectedData,
 ) -> Result<Option<String>> {
     if d.machine_guid.is_zero() {
         return Ok(None);
@@ -507,7 +629,7 @@ pub fn seed_local_terminal_with(
         d.memory.trim(),
         d.gpu.trim(),
         d.os_version.trim(),
-        a11::util::datetime_i64_from_text(d.os_install_time.trim()),
+        d.os_install_time,
     );
 
     // ---- 路径一：MachineGuid 命中 → 刷新核对字段，锚点变化只标记待核实 ----
@@ -553,13 +675,12 @@ pub fn seed_local_terminal_with(
         };
         // 锚点变化时同步覆盖独立指纹表；无变化则保留原样（不覆盖旧锚点）。
         if !changes.is_empty() {
-            a11::db::replace_terminal_macs(conn, tid, &d.mac_set, || {
+            a11::db::replace_terminal_macs(conn, tid, &d.macs, || {
                 ids.next_id(IdKind::Mac).as_i64()
             })?;
-            a11::db::replace_terminal_disks(
-                conn, tid, &a.disk_serial_set, &d.disk_capacity,
-                || ids.next_id(IdKind::Disk).as_i64(),
-            )?;
+            a11::db::replace_terminal_disks(conn, tid, &d.disks, || {
+                ids.next_id(IdKind::Disk).as_i64()
+            })?;
         }
         conn.execute(
             "UPDATE terminals SET cpu_model=?1, brand_model=?2, terminal_kind=?3, memory=?4, gpu=?5, \
@@ -621,13 +742,12 @@ pub fn seed_local_terminal_with(
             new_state = a11::terminal::state_mark_soft_id_changed(new_state);
         }
         // 重装更新全部锚点：独立表覆盖写。
-        a11::db::replace_terminal_macs(conn, tid, &d.mac_set, || {
+        a11::db::replace_terminal_macs(conn, tid, &d.macs, || {
             ids.next_id(IdKind::Mac).as_i64()
         })?;
-        a11::db::replace_terminal_disks(
-            conn, tid, &a.disk_serial_set, &d.disk_capacity,
-            || ids.next_id(IdKind::Disk).as_i64(),
-        )?;
+        a11::db::replace_terminal_disks(conn, tid, &d.disks, || {
+            ids.next_id(IdKind::Disk).as_i64()
+        })?;
         conn.execute(
             "UPDATE terminals SET machine_guid=?1, system_uuid=?2, cpu=?3, \
              cpu_model=?4, brand_model=?5, terminal_kind=?6, memory=?7, \
@@ -674,11 +794,10 @@ pub fn seed_local_terminal_with(
         ],
     )?;
     // 独立指纹表：新设备写入 mac/disk。
-    a11::db::replace_terminal_macs(conn, id, &d.mac_set, || ids.next_id(IdKind::Mac).as_i64())?;
-    a11::db::replace_terminal_disks(
-        conn, id, &a.disk_serial_set, &d.disk_capacity,
-        || ids.next_id(IdKind::Disk).as_i64(),
-    )?;
+    a11::db::replace_terminal_macs(conn, id, &d.macs, || ids.next_id(IdKind::Mac).as_i64())?;
+    a11::db::replace_terminal_disks(conn, id, &d.disks, || {
+        ids.next_id(IdKind::Disk).as_i64()
+    })?;
     Ok(Some(format!("本机设备已补录（confirmed，来源={by}）：{}", a.machine_guid.to_guid())))
 }
 
@@ -759,57 +878,70 @@ mod tests {
     }
 
     #[test]
-    fn parse_kv_ignores_unknown_and_blank_lines() {
-        let mut d = LocalTerminal::default();
-        parse_kv(
-            "machine_guid=ABC-123\nmacs=AA-BB, CC-DD\nunknown=x\n\n  cpu = BFEBFBFF000906EA \n",
-            &mut d,
+    fn from_json_parses_sets_and_accepts_single_item_arrays() {
+        // PowerShell 5.1 单元素数组会压成标量，one_or_many 必须兼容。
+        let d = CollectedData::from_json(
+            r#"{"machine_guid":"ABC-123","cpu":"BFEBFBFF000906EA",
+                "macs":"AA-BB-CC-DD-EE-01, 无线 AA-BB-CC-DD-EE-02, INVALID",
+                "disks":{"serial":"DSK1","capacity":"256GB SSD","disk_type":1},
+                "monitors":"DELL P2419H"}"#,
         );
         assert_eq!(d.machine_guid, I128::ZERO); // 非标准 GUID 归为缺席
-        assert_eq!(d.mac_set, "AA-BB, CC-DD");
-        assert_eq!(d.cpu, I64::from_hex("BFEBFBFF000906EA"));
-        assert!(d.gpu.is_empty());
-    }
-
-    #[test]
-    fn parse_kv_install_ms_overrides_localized_wmi_text() {
-        let mut d = LocalTerminal::default();
-        // 旧 WMI 本地化文本先落、规范 install_ms 后到 → 以后者为准，且无损换算。
-        parse_kv("install=11/27/2026 14:30:03\ninstall_ms=1795761003000\n", &mut d);
-        assert_eq!(d.os_install_time, "2026-11-27 14:30:03");
         assert_eq!(
-            a11::util::datetime_i64_from_text(&d.os_install_time),
-            843_921_003_000,
+            d.macs,
+            vec![
+                a11::MacEntry::new(I64::from_i64(0xAABBCCDDEE01), a11::MacNetType::Wired),
+                a11::MacEntry::new(I64::from_i64(0xAABBCCDDEE02), a11::MacNetType::Wireless),
+            ]
         );
-        // 无 install_ms（旧采集文件）→ 保留原文本兜底。
-        let mut old = LocalTerminal::default();
-        parse_kv("install=2026-11-27 14:30:03\n", &mut old);
-        assert_eq!(old.os_install_time, "2026-11-27 14:30:03");
-        // install_ms=0（注册表/WMI 都失败）→ 不覆盖原文本。
-        let mut zero = LocalTerminal::default();
-        parse_kv("install=2026-11-27 14:30:03\ninstall_ms=0\n", &mut zero);
-        assert_eq!(zero.os_install_time, "2026-11-27 14:30:03");
+        assert_eq!(d.cpu, I64::from_hex("BFEBFBFF000906EA"));
+        assert_eq!(
+            d.disks,
+            vec![a11::DiskEntry::new("DSK1", "256GB SSD", a11::DiskType::Ssd)]
+        );
+        assert_eq!(d.monitors, vec!["DELL P2419H"]);
+        assert!(d.gpu.is_empty());
+        assert!(CollectedData::from_json("not json").machine_guid.is_zero());
     }
 
     #[test]
-    fn parse_kv_chassis_stores_numeric_kind() {
-        let mut d = LocalTerminal::default();
-        parse_kv("chassis=13\n", &mut d); // 一体机 → 台式机代码
-        assert_eq!(d.terminal_kind, 13);
-        parse_kv("chassis=10\n", &mut d);
-        assert_eq!(d.terminal_kind, 10);
-        parse_kv("terminal_kind=笔记本\n", &mut d); // 兼容旧采集文件
-        assert_eq!(d.terminal_kind, 10);
-        parse_kv("chassis=\n", &mut d);
-        assert_eq!(d.terminal_kind, 0);
+    fn from_json_install_ms_converts_to_const_time_directly() {
+        // 规范来源注册表 Unix 毫秒直接换算为 const-time 内部 i64，不经文本往返。
+        let d = CollectedData::from_json(
+            r#"{"install":"11/27/2026 14:30:03","install_ms":1795761003000}"#,
+        );
+        assert_eq!(d.os_install_time, 843_921_003_000);
+        assert_eq!(a11::util::datetime_text(d.os_install_time), "2026-11-27 14:30:03");
+        // 无 install_ms → 文本兜底。
+        let old = CollectedData::from_json(r#"{"install":"2026-11-27 14:30:03"}"#);
+        assert_eq!(old.os_install_time, 843_921_003_000);
+        // install_ms=0 → 文本兜底不被覆盖。
+        let zero = CollectedData::from_json(
+            r#"{"install":"2026-11-27 14:30:03","install_ms":0}"#,
+        );
+        assert_eq!(zero.os_install_time, 843_921_003_000);
+    }
+
+    #[test]
+    fn from_json_chassis_stores_numeric_kind() {
+        assert_eq!(CollectedData::from_json(r#"{"chassis":13}"#).terminal_kind, 13);
+        assert_eq!(CollectedData::from_json(r#"{"chassis":10}"#).terminal_kind, 10);
+        assert_eq!(
+            CollectedData::from_json(r#"{"terminal_kind":"笔记本"}"#).terminal_kind,
+            10
+        );
+        assert_eq!(CollectedData::from_json(r#"{"chassis":null}"#).terminal_kind, 0);
     }
 
     #[test]
     fn client_msg_splits_sets_and_keeps_fields() {
-        let d = LocalTerminal {
+        let d = CollectedData {
             machine_guid: I128::from_hex("0ea3ea04-1111-2222-3333-444455556666"),
-            mac_set: "AA-BB, , CC-DD".into(),
-            disk_serial_set: "D1,D2".into(),
+            macs: vec![a11::MacEntry::from_text("AA-BB-CC-DD-EE-01").unwrap()],
+            disks: vec![
+                a11::DiskEntry::new("D1", "256GB SSD", a11::DiskType::Ssd),
+                a11::DiskEntry::new("D2", "2TB", a11::DiskType::Hdd),
+            ],
             brand_model: "ACME Box".into(),
             ..Default::default()
         };
@@ -822,7 +954,7 @@ mod tests {
         else {
             panic!("应为 TerminalHello");
         };
-        assert_eq!(macs, vec!["AA-BB", "CC-DD"]);
+        assert_eq!(macs, vec!["AA-BB-CC-DD-EE-01"]);
         assert_eq!(disk_serials, vec!["D1", "D2"]);
         assert_eq!(brand_model, "ACME Box");
     }
@@ -831,7 +963,7 @@ mod tests {
     fn asset_block_payload_carries_identity_anchors() {
         // IT 确认流程按 TERMINAL_COLUMNS 逐列取值：三个锚点缺列会显示为空。
         // machine_guid/system_uuid 传文本，cpu 按 I64 线上口径传 base64 串（FlowDraft 还原 i64）。
-        let d = LocalTerminal {
+        let d = CollectedData {
             machine_guid: I128::from_hex("c12d6597-9e65-4d93-a695-9361a0366044"),
             system_uuid: I128::from_hex("904F8C2B-2DA2-EC11-A283-D8BBC1C1BDA2"),
             cpu: I64::from_hex("BFEBFBFF000906EA"),
@@ -851,7 +983,7 @@ mod tests {
     #[test]
     fn export_data_json_equals_flow_payload() {
         // 离线导出与 submit_flow 采集增量同真源：除终端 id 外逐字段一致。
-        let d = LocalTerminal {
+        let d = CollectedData {
             machine_guid: I128::from_hex("c12d6597-9e65-4d93-a695-9361a0366044"),
             system_uuid: I128::from_hex("904F8C2B-2DA2-EC11-A283-D8BBC1C1BDA2"),
             cpu: I64::from_hex("BFEBFBFF000906EA"),
@@ -860,9 +992,15 @@ mod tests {
             memory: "8GB".into(),
             gpu: "Intel HD".into(),
             os_version: "Windows 10".into(),
-            mac_set: "AA-BB-CC-DD-EE-01, 无线 AA-BB-CC-DD-EE-02".into(),
-            disk_serial_set: "SSD-1,HDD-2".into(),
-            monitors: "DELL P2419H,默认监视器".into(),
+            macs: vec![
+                a11::MacEntry::from_text("AA-BB-CC-DD-EE-01").unwrap(),
+                a11::MacEntry::from_text("无线 AA-BB-CC-DD-EE-02").unwrap(),
+            ],
+            disks: vec![
+                a11::DiskEntry::new("SSD-1", "512GB SSD", a11::DiskType::Ssd),
+                a11::DiskEntry::new("HDD-2", "2TB", a11::DiskType::Hdd),
+            ],
+            monitors: vec!["DELL P2419H".into(), "默认监视器".into()],
             ..Default::default()
         };
         let exported = d.export_data_json();
@@ -874,7 +1012,13 @@ mod tests {
         assert_eq!(exported["terminal_id"], 0);
         // 三个集合按 JSON 数组表达，无线 MAC 前缀保留。
         assert_eq!(exported["macs"], serde_json::json!(["AA-BB-CC-DD-EE-01", "无线 AA-BB-CC-DD-EE-02"]));
-        assert_eq!(exported["disks"], serde_json::json!(["SSD-1", "HDD-2"]));
+        assert_eq!(
+            exported["disks"],
+            serde_json::json!([
+                {"serial": "SSD-1", "capacity": "512GB SSD", "disk_type": 1},
+                {"serial": "HDD-2", "capacity": "2TB", "disk_type": 0}
+            ])
+        );
         assert_eq!(exported["monitors"], serde_json::json!(["DELL P2419H", "默认监视器"]));
         // 采集 payload 仅 14 个机器采集字段（11 标量 + 3 集合）；__rid 与人工资产字段不在采集口出现。
         for key in [
@@ -895,7 +1039,7 @@ mod tests {
 
     #[test]
     fn anchors_normalize_like_server() {
-        let d = LocalTerminal {
+        let d = CollectedData {
             machine_guid: I128::from_hex("0EA3EA04-1111-2222-3333-444455556666"),
             system_uuid: I128::from_hex("ABCDEF01-2222-3333-4444-555566667777"),
             ..Default::default()
@@ -924,8 +1068,8 @@ mod tests {
         c
     }
 
-    fn dev(guid: &str, uuid: &str, cpu: &str) -> LocalTerminal {
-        LocalTerminal {
+    fn dev(guid: &str, uuid: &str, cpu: &str) -> CollectedData {
+        CollectedData {
             machine_guid: I128::from_hex(guid),
             system_uuid: I128::from_hex(uuid),
             cpu: I64::from_hex(cpu),
@@ -1123,8 +1267,14 @@ mod tests {
             "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
             "0000000000000001",
         );
-        d.mac_set = "无线11-22-33-44-55-66,AA-BB-CC-DD-EE-FF".into();
-        d.disk_serial_set = "DSK1,DSK2".into();
+        d.macs = vec![
+            a11::MacEntry::from_text("无线11-22-33-44-55-66").unwrap(),
+            a11::MacEntry::from_text("AA-BB-CC-DD-EE-FF").unwrap(),
+        ];
+        d.disks = vec![
+            a11::DiskEntry::new("DSK1", "256GB SSD", a11::DiskType::Ssd),
+            a11::DiskEntry::new("DSK2", "2TB", a11::DiskType::Hdd),
+        ];
         seed_local_terminal_with(&c, &mut ids, "test", &d).unwrap();
         let tid: i64 = c.query_row("SELECT id FROM terminals", [], |r| r.get(0)).unwrap();
         // 独立表按先有线后无线存两行 MAC、两行硬盘；无线前缀入库时剥离。

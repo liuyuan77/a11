@@ -350,8 +350,8 @@ pub fn list_devices() -> Result<Value, String> {
     }))
 }
 
-/// 把 IT 本地库设备行映射到 collector 同款 21 列「设备信息登记表.xlsx」。
-/// 颜色口径与采集工具一致：空/未知/无=淡红，品牌及型号=淡黄（需复核），其余=白。
+/// 把 IT 本地库设备行映射到 21 列「设备信息登记表.xlsx」。
+/// 颜色口径：空/未知/无=淡红，品牌及型号=淡黄（需复核），其余=白。
 fn ledger_rows(devices: &[Value]) -> Vec<Vec<(String, a11_terminal::ledger_xlsx::CellMark)>> {
     use a11_terminal::ledger_xlsx::{blank, list, marked, CellMark, LEDGER_COLUMNS};
     let get = |r: &Value, k: &str| r.get(k).and_then(Value::as_str).unwrap_or_default().to_string();

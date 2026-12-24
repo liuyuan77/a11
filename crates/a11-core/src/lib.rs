@@ -19,10 +19,16 @@ pub mod terminal;
 pub mod resource_types;
 pub mod enroll;
 pub mod util;
-// 无领域语义的 64/128 位整数锚点（CPU ProcessorId / MachineGuid / System UUID），
+// 无领域语义的 64/128 位整数锚点（CPU ProcessorId / MAC / MachineGuid / System UUID），
 // 线上编码与 Id 同口径、类型严格隔离；数据库 BLOB(16) 走 I128 小端字节互换
 pub mod i64_wire;
 pub use i64_wire::I64;
+// MAC 强类型：48 位压缩值（I64）+ 有线/无线枚举，库列与 IT 全量包整数形状一致
+pub mod mac;
+pub use mac::{MacEntry, MacNetType};
+// 硬盘强类型：单盘序列号 + 容量显示值 + 机械/固态枚举，与 terminal_disks 三列一致
+pub mod disk;
+pub use disk::{disk_entries_from_hello, DiskEntry, DiskType};
 pub mod i128_wire;
 pub use i128_wire::I128;
 pub mod md;

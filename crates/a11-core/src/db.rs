@@ -206,143 +206,76 @@ pub fn load_terminal_disks(conn: &Connection, tid: i64) -> Result<String> {
 }
 
 /// 覆盖写某终端的 MAC 列表：先删旧行，按「先有线后无线、同类按 MAC 值升序」排序后分配 id。
-/// 上报串里无线项可带 `无线` 前缀；入库剥前缀只存 48 位 i64 值，并以 `net_type=1` 标记。
-/// 排序键 = (net_type, mac_i64, 原上报顺序)，确保 id 先后即录入先后且可复现。
+/// 入参为强类型 [`crate::MacEntry`]（`I64` 48 位压缩值 + `MacNetType` 枚举），无线前缀已在
+/// 采集/握手入口剥离；稳定排序保证同键项保留原上报顺序，id 先后即录入先后且可复现。
 /// `next_id` 为领域 id 分配器（调用方用 `ids.next_id(IdKind::Mac)`，返回已编码的 raw i64）。
 pub fn replace_terminal_macs<F>(
     conn: &Connection,
     tid: i64,
-    mac_csv: &str,
+    macs: &[crate::MacEntry],
     mut next_id: F,
 ) -> Result<()>
 where
     F: FnMut() -> i64,
 {
     conn.execute("DELETE FROM terminal_macs WHERE terminal_id=?1", params![tid])?;
-    let mut rows: Vec<(i64, i64, usize)> = mac_csv
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .enumerate()
-        .filter_map(|(order, text)| {
-            let (net_type, clean) = crate::terminal::mac_net_type_and_text(text);
-            let mac_text = crate::terminal::normalize_macs(&[clean.to_string()]);
-            if mac_text.is_empty() {
-                None
-            } else {
-                let value = crate::util::mac_text_to_i64(&mac_text);
-                if value == 0 {
-                    None
-                } else {
-                    Some((value, net_type, order))
-                }
-            }
-        })
+    let mut rows: Vec<crate::MacEntry> = macs
+        .iter()
+        .copied()
+        .filter(|m| m.as_i64() != 0)
         .collect();
     if rows.is_empty() {
         return Ok(());
     }
-    rows.sort_by(|a, b| {
-        a.1.cmp(&b.1)
-            .then_with(|| a.0.cmp(&b.0))
-            .then_with(|| a.2.cmp(&b.2))
-    });
+    rows.sort_by_key(|m| (m.net_type.as_i64(), m.as_i64()));
     let mut stmt = conn.prepare(
         "INSERT INTO terminal_macs (id, terminal_id, mac, net_type) \
          VALUES (?1, ?2, ?3, ?4)",
     )?;
-    for (mac, net_type, _) in rows {
-        stmt.execute(params![next_id(), tid, mac, net_type])?;
+    for m in rows {
+        stmt.execute(params![next_id(), tid, m.as_i64(), m.net_type.as_i64()])?;
     }
     Ok(())
 }
 
-/// 从容量显示值判定硬盘类型：`SSD`/`固态` 为固态(1)，其余默认机械(0)。
-fn disk_type_from_capacity(capacity: &str) -> i64 {
-    let upper = capacity.to_ascii_uppercase();
-    if upper.contains("SSD") || capacity.contains("固态") {
-        1
-    } else {
-        0
-    }
-}
-
-/// 容量显示值转成用于排序的 GB 数值；无法识别时按 0。
-fn capacity_sort_gb(capacity: &str) -> f64 {
-    let upper = capacity.to_ascii_uppercase();
-    let mut num = String::new();
-    let mut chars = upper.trim_start().chars().peekable();
-    while let Some(&c) = chars.peek() {
-        if c.is_ascii_whitespace() {
-            chars.next();
-        } else if c.is_ascii_digit() || c == '.' {
-            num.push(c);
-            chars.next();
-        } else {
-            break;
-        }
-    }
-    let v = num.parse::<f64>().unwrap_or(0.0);
-    if upper.contains("TB") {
-        v * 1024.0
-    } else if upper.contains("GB") {
-        v
-    } else if upper.contains("MB") {
-        v / 1024.0
-    } else {
-        v
-    }
-}
-
 /// 覆盖写某终端的硬盘列表（先删后插，无 seq）。
-/// `disk_csv` 为序列号逗号串；`capacity_text` 为按盘输出的容量串（如 `512GB SSD + 1TB`），
-/// 按位置与序列号对齐。录入顺序 = id 顺序：先固态后机械，同类容量从大到小。
+/// 入参为强类型单盘列表 [`crate::DiskEntry`]，不再靠两个并行 CSV 按位置对齐；
+/// 录入顺序 = id 顺序：先固态后机械，同类容量从大到小，同值按原上报顺序。
 /// `next_id` 为领域 id 分配器（调用方用 `ids.next_id(IdKind::Disk)`）。
 pub fn replace_terminal_disks<F>(
     conn: &Connection,
     tid: i64,
-    disk_csv: &str,
-    capacity_text: &str,
+    disks: &[crate::DiskEntry],
     mut next_id: F,
 ) -> Result<()>
 where
     F: FnMut() -> i64,
 {
     conn.execute("DELETE FROM terminal_disks WHERE terminal_id=?1", params![tid])?;
-    let serials: Vec<&str> = disk_csv
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if serials.is_empty() {
-        return Ok(());
-    }
-    let capacities: Vec<String> = capacity_text
-        .split('+')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    let mut rows: Vec<(String, String, i64, f64, usize)> = serials
-        .into_iter()
+    let mut rows: Vec<(&crate::DiskEntry, f64, usize)> = disks
+        .iter()
         .enumerate()
-        .map(|(order, serial)| {
-            let capacity = capacities.get(order).cloned().unwrap_or_default();
-            let disk_type = disk_type_from_capacity(&capacity);
-            let gb = capacity_sort_gb(&capacity);
-            (serial.to_string(), capacity, disk_type, gb, order)
-        })
+        .filter(|(_, d)| !d.serial.trim().is_empty())
+        .map(|(order, d)| (d, d.sort_gb(), order))
         .collect();
     rows.sort_by(|a, b| {
-        b.2.cmp(&a.2)
-            .then_with(|| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal))
-            .then_with(|| a.4.cmp(&b.4))
+        b.0.disk_type
+            .cmp(&a.0.disk_type)
+            .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| a.2.cmp(&b.2))
     });
     let mut stmt = conn.prepare(
         "INSERT INTO terminal_disks (id, terminal_id, serial, capacity, disk_type) \
          VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
-    for (serial, capacity, disk_type, _, _) in rows {
-        stmt.execute(params![next_id(), tid, serial, capacity, disk_type])?;
+    for (d, _, _) in rows {
+        stmt.execute(params![
+            next_id(),
+            tid,
+            d.serial.trim(),
+            d.capacity.trim(),
+            d.disk_type.as_i64()
+        ])?;
     }
     Ok(())
 }
@@ -773,13 +706,8 @@ struct ChainProjection {
 /// IT 包携带的终端指纹快照（库内已是规范化值，投影时原样落库，不做二次归一化）。
 #[derive(Default)]
 struct FingerprintProjection {
-    macs: Vec<FingerprintMac>,
+    macs: Vec<crate::MacEntry>,
     disks: Vec<FingerprintDisk>,
-}
-
-struct FingerprintMac {
-    mac: i64,
-    net_type: i64,
 }
 
 struct FingerprintDisk {
@@ -920,10 +848,12 @@ fn replay_resource_chain(conn: &Connection, resource_id: crate::DefaultId) -> Re
                         fp.macs = macs
                             .iter()
                             .filter_map(|m| {
-                                chain_i64(m.get("mac")).map(|mac| FingerprintMac {
-                                    mac,
-                                    net_type: chain_i64(m.get("net_type")).unwrap_or(0),
-                                })
+                                chain_i64(m.get("mac")).map(|mac| crate::MacEntry::new(
+                                    crate::I64::from_i64(mac),
+                                    crate::MacNetType::from_i64(
+                                        chain_i64(m.get("net_type")).unwrap_or(0),
+                                    ).unwrap_or_default(),
+                                ))
                             })
                             .collect();
                     }
@@ -1078,8 +1008,8 @@ pub fn project_sources(conn: &mut Connection) -> Result<()> {
                         stmt.execute(params![
                             mac_ids.next_id(IdKind::Mac).as_i64(),
                             target_id,
-                            m.mac,
-                            m.net_type
+                            m.as_i64(),
+                            m.net_type.as_i64()
                         ])?;
                     }
                 }
@@ -1808,17 +1738,22 @@ mod tests {
         let tid = 41i64;
 
         // 上报顺序：无线、有线、WiFi；录入应按有线 → 无线按值升序（11… < 66…）。
+        let reported = [
+            "无线66-77-88-99-AA-BB",
+            "AA-BB-CC-DD-EE-FF",
+            "wifi 11-22-33-44-55-66",
+        ];
+        let entries: Vec<crate::MacEntry> = reported
+            .iter()
+            .filter_map(|s| crate::MacEntry::from_text(s))
+            .collect();
+        assert_eq!(entries.len(), 3);
         let mut next = 2000;
-        replace_terminal_macs(
-            &conn,
-            tid,
-            "无线66-77-88-99-AA-BB,AA-BB-CC-DD-EE-FF,wifi 11-22-33-44-55-66",
-            || {
-                let id = next;
-                next += 1;
-                id
-            },
-        )
+        replace_terminal_macs(&conn, tid, &entries, || {
+            let id = next;
+            next += 1;
+            id
+        })
         .unwrap();
 
         let rows: Vec<(i64, i64)> = conn
@@ -1872,17 +1807,17 @@ mod tests {
 
         // 上报顺序：机械512G、机械2T、固态256G、固态1T；录入应按固态1T、固态256G、机械2T、机械512G。
         let mut next = 1000;
-        replace_terminal_disks(
-            &conn,
-            tid,
-            "H1,H2,H3,H4",
-            "512GB + 2TB + 256GB SSD + 1TB SSD",
-            || {
-                let id = next;
-                next += 1;
-                id
-            },
-        )
+        let disks = vec![
+            crate::DiskEntry::new("H1", "512GB", crate::DiskType::Hdd),
+            crate::DiskEntry::new("H2", "2TB", crate::DiskType::Hdd),
+            crate::DiskEntry::new("H3", "256GB SSD", crate::DiskType::Ssd),
+            crate::DiskEntry::new("H4", "1TB SSD", crate::DiskType::Ssd),
+        ];
+        replace_terminal_disks(&conn, tid, &disks, || {
+            let id = next;
+            next += 1;
+            id
+        })
         .unwrap();
 
         let rows: Vec<(String, String, i64)> = conn
