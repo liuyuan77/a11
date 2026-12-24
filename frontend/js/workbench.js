@@ -66,7 +66,34 @@ const Workbench = {
     if (itSync) itSync.onclick = () => {
       if (typeof syncItContent === 'function') syncItContent();
     };
+    this.initRailAutoHide();
     this.switchTool('contacts');
+  },
+
+  /** 工具条自动隐藏：鼠标靠左进入热区展开，移开且无焦点时收起。 */
+  initRailAutoHide() {
+    const rail = document.querySelector('.rail');
+    const hot = $('rail-hotzone');
+    const layout = document.querySelector('.layout');
+    if (!rail || !hot || !layout) return;
+    let timer = null;
+    const show = () => {
+      clearTimeout(timer);
+      rail.classList.add('open');
+      layout.classList.add('rail-open');
+    };
+    const hide = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (rail.matches(':hover') || hot.matches(':hover') || rail.contains(document.activeElement)) return;
+        rail.classList.remove('open');
+        layout.classList.remove('rail-open');
+      }, 160);
+    };
+    hot.addEventListener('mouseenter', show);
+    rail.addEventListener('mouseenter', show);
+    hot.addEventListener('mouseleave', hide);
+    rail.addEventListener('mouseleave', hide);
   },
 
   /** 每次登录（ready）后重置到默认工具（通讯录）、默认展开、默认显示 */
@@ -86,6 +113,10 @@ const Workbench = {
     if (!this.PANELS[tool]) tool = 'contacts';
     this.tool = tool;
     S.tool = tool;
+
+    // IT/HR 为单表单工具：收起全局面板列，原列 2 已在 view-it / view-hr 内嵌。
+    const workspace = document.querySelector('.workspace');
+    if (workspace) workspace.classList.toggle('single', tool === 'it' || tool === 'hr');
 
     document.querySelectorAll('.rail-btn[data-tool]').forEach(b => {
       b.classList.toggle('active', b.dataset.tool === tool);

@@ -1,7 +1,6 @@
 /* ============================================================
-   主界面框架：类微信三列（工具列 / 面板列 / 对话列）
-   聊天、通讯录、流程、计划共用右侧对话列：点工具切换，或被新消息指引回聊天。
-   后续新增业务模块时各自建立独立 css 文件，只复用 theme.css 的变量与组件。
+   主界面框架：工具列（左缘热区唤出，自动隐藏）+ 统一工作区
+   工作区内按工具形态自定分栏：通讯/文档/流程保留内部分栏，IT/HR 为单表单。
    ============================================================ */
 
 #app { display: none; height: 100vh; }
@@ -26,12 +25,30 @@
 /* 登录视图默认隐藏：由 resumeSession 在未登录时显式显示，避免刷新闪现。 */
 #auth { display: none; }
 
-.layout { display: flex; height: 100vh; }
+.layout { display: flex; height: 100vh; position: relative; }
 
-/* ---------- ① 工具列 ---------- */
+/* 左缘热区：鼠标进入唤出工具条，移开后自动收起；中间细竖线作轻量提示 */
+#rail-hotzone {
+  position: absolute; left: 0; top: 0; bottom: 0; width: 8px; z-index: 42;
+}
+#rail-hotzone::after {
+  content: ''; position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+  width: 2px; height: 48px; background: var(--line); border-radius: 0 2px 2px 0;
+}
+.layout.rail-open #rail-hotzone::after { opacity: 0; }
+
+/* 统一工作区：面板列 + 对话列；工具条展开时整体右移 76px，收起时占满 */
+.workspace {
+  display: flex; flex: 1; min-width: 0; min-height: 0;
+  transition: margin-left .18s ease;
+}
+.layout.rail-open .workspace { margin-left: 76px; }
+.workspace.single > .panel { display: none; }
+
+/* ---------- ① 工具列（浮层，默认收起） ---------- */
 .rail {
+  position: absolute; left: 0; top: 0; bottom: 0; z-index: 41;
   width: 76px;
-  flex-shrink: 0;
   background: #eef1f7;
   border-right: 1px solid var(--line);
   display: flex;
@@ -39,7 +56,10 @@
   align-items: center;
   padding: 16px 0 14px;
   color: #6b7488;
+  transform: translateX(-100%);
+  transition: transform .18s ease;
 }
+.rail.open { transform: translateX(0); }
 .rail-brand { margin-bottom: 22px; }
 .rail-brand .logo-mark { width: 36px; height: 36px; display: block; }
 .rail-tools { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100%; }
@@ -566,7 +586,7 @@
 .it-fi-meta { font-size: 11px; color: var(--muted); }
 .it-flow-item .btn { position: absolute; right: 10px; top: 10px; }
 
-.it-form { flex-direction: column; height: 100%; min-height: 0; background: var(--panel, #fff); }
+.it-form { flex-direction: column; flex: 1; min-height: 0; background: var(--panel, #fff); }
 .it-form-head { padding: 16px 18px 12px; border-bottom: 1px solid var(--line); }
 .it-form-title { font-size: 17px; font-weight: 600; }
 .it-form-sub { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.5; }
@@ -623,7 +643,7 @@
 @media (max-width: 900px) { .it-form-body { grid-template-columns: 1fr; } }
 
 /* ========== IT 本地库 · 全部设备（只读列表 + 导出信息设备） ========== */
-.it-all { flex-direction: column; height: 100%; min-height: 0; background: var(--panel, #fff); }
+.it-all { flex-direction: column; flex: 1; min-height: 0; background: var(--panel, #fff); }
 .it-all-head {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 14px 18px; border-bottom: 1px solid var(--line); flex-wrap: wrap;
@@ -649,3 +669,23 @@
 .it-all-detail-item { display: flex; gap: 8px; font-size: 11px; line-height: 1.5; }
 .it-all-detail-item span { color: var(--muted); min-width: 84px; flex-shrink: 0; }
 .it-all-detail-item code { word-break: break-all; font-family: var(--mono, monospace); }
+
+/* ---------- 单表单工具（IT/HR）：原列 2 内嵌进主表单 ---------- */
+.panel-view.embedded {
+  flex: 0 0 auto; width: auto;
+  border-right: none; border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.panel-view.embedded .panel-head { height: 46px; }
+.workspace.single #panel-it .list { flex: 0 1 auto; max-height: 152px; }
+.workspace.single #panel-it #it-flow-list {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 8px; padding: 8px 14px; align-content: start;
+}
+.workspace.single #panel-it .it-flow-item {
+  position: relative; border: 1px solid var(--line); border-radius: 8px; padding: 10px;
+}
+.workspace.single #panel-it .it-panel-foot { padding: 8px 14px; }
+.workspace.single #panel-it .it-panel-foot .btn { flex: 0 0 auto; }
+.workspace.single #panel-hr .hr-form { width: 100%; max-width: 760px; margin: 0 auto; }
+.workspace.single #panel-hr .hr-hint { text-align: left; }

@@ -233,21 +233,22 @@
   </div>
 </div>
 
-<!-- ========== 主界面：类微信三列（工具列 / 面板列 / 对话列） ==========
-     聊天、通讯录、流程、计划共用右侧对话列：点工具切换，或被新消息指引回聊天。 -->
+<!-- ========== 主界面：工具列（左缘热区唤出）+ 统一工作区 ==========
+     工作区内按工具形态自定分栏：通讯/文档/流程保留内部分栏，IT/HR 为单表单。 -->
 <div id="app">
   <div class="layout">
+    <div id="rail-hotzone" aria-hidden="true"></div>
 
-    <!-- ① 工具列 -->
+    <!-- ① 工具列（默认收起，鼠标靠左自动浮出） -->
     <div class="rail">
       <div class="rail-brand" title="A11 · 合一">
         <svg class="logo-mark" viewBox="0 0 40 40" role="img" aria-label="A11"><use href="#brand-a11"/></svg>
       </div>
       <nav class="rail-tools">
         <!-- 聊天与通讯录已合一：单一入口，第二列即通讯录，点成员直接进聊天 -->
-        <button class="rail-btn active" data-tool="contacts" title="通讯录" aria-label="通讯录">
+        <button class="rail-btn active" data-tool="contacts" title="通讯" aria-label="通讯">
           <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-chat"/></svg>
-          <span class="rail-txt">通讯录</span>
+          <span class="rail-txt">通讯</span>
           <span class="rail-badge" id="rail-unread" style="display:none"></span>
         </button>
         <button class="rail-btn" data-tool="flow" title="流程" aria-label="流程">
@@ -290,7 +291,8 @@
       </div>
     </div>
 
-    <!-- ② 面板列：随工具切换 -->
+    <!-- ② 统一工作区：面板列 + 对话列，IT/HR 时面板列收起、单表单占满 -->
+    <div class="workspace">
     <div class="panel">
       <section class="panel-view" id="panel-chat" style="display:none">
         <div class="panel-head">
@@ -327,44 +329,6 @@
           <div class="ph-item"><div class="ph-avatar"></div><div class="ph-lines"><div class="ph-line"></div><div class="ph-line short"></div></div></div>
           <div class="ph-item"><div class="ph-avatar"></div><div class="ph-lines"><div class="ph-line"></div><div class="ph-line short"></div></div></div>
           <p class="ph-note">计划列表预留位<br>待接入任务 / 日程业务后填充</p>
-        </div>
-      </section>
-
-      <section class="panel-view" id="panel-hr" style="display:none">
-        <div class="panel-head">
-          <span class="panel-title">人事编辑</span>
-          <span class="hr-pending" id="hr-pending">—</span>
-        </div>
-        <div class="hr-form">
-          <label>资源 id（十进制）</label>
-          <input id="hr-resource" placeholder="如 3096224743817316" spellcheck="false">
-          <label>操作</label>
-          <select id="hr-op">
-            <option value="2">改 Update</option>
-            <option value="1">增 Insert</option>
-            <option value="3">删 Delete</option>
-            <option value="4">标记 Mark</option>
-          </select>
-          <label>整行快照 JSON（增/改必填；删/标记可留空）</label>
-          <textarea id="hr-fields" rows="6" placeholder='{"user_id":3096224743817316,"position":"高级工程师"}' spellcheck="false"></textarea>
-          <div class="hr-actions">
-            <button class="btn btn-ghost btn-sm" id="hr-stage" type="button">暂存动作</button>
-            <button class="btn btn-primary btn-sm" id="hr-save" type="button">保存并上传</button>
-          </div>
-          <p class="hr-hint">每次编辑暂存一条增量记录；点「保存并上传」才把这段时间的所有动作压缩成一条增量上传。</p>
-        </div>
-      </section>
-
-      <section class="panel-view" id="panel-it" style="display:none">
-        <div class="panel-head">
-          <span class="panel-title">待确认设备</span>
-          <span class="hr-pending" id="it-pending">—</span>
-          <button class="btn-link" id="it-refresh" type="button" title="重新拉取待确认流程">刷新</button>
-        </div>
-        <div class="list" id="it-flow-list"></div>
-        <div class="it-panel-foot">
-          <button class="btn btn-ghost btn-sm" id="it-all-devices" type="button">显示全部设备</button>
-          <button class="btn btn-ghost btn-sm" id="it-sync" type="button">同步 IT 内容</button>
         </div>
       </section>
 
@@ -428,6 +392,30 @@
       </section>
 
       <section class="content-view" id="view-hr" style="display:none">
+        <section class="panel-view embedded" id="panel-hr" style="display:none">
+          <div class="panel-head">
+            <span class="panel-title">人事编辑</span>
+            <span class="hr-pending" id="hr-pending">—</span>
+          </div>
+          <div class="hr-form">
+            <label>资源 id（十进制）</label>
+            <input id="hr-resource" placeholder="如 3096224743817316" spellcheck="false">
+            <label>操作</label>
+            <select id="hr-op">
+              <option value="2">改 Update</option>
+              <option value="1">增 Insert</option>
+              <option value="3">删 Delete</option>
+              <option value="4">标记 Mark</option>
+            </select>
+            <label>整行快照 JSON（增/改必填；删/标记可留空）</label>
+            <textarea id="hr-fields" rows="6" placeholder='{"user_id":3096224743817316,"position":"高级工程师"}' spellcheck="false"></textarea>
+            <div class="hr-actions">
+              <button class="btn btn-ghost btn-sm" id="hr-stage" type="button">暂存动作</button>
+              <button class="btn btn-primary btn-sm" id="hr-save" type="button">保存并上传</button>
+            </div>
+            <p class="hr-hint">每次编辑暂存一条增量记录；点「保存并上传」才把这段时间的所有动作压缩成一条增量上传。</p>
+          </div>
+        </section>
         <div class="content-empty hr-content">
           <div class="ce-ico"><svg viewBox="0 0 24 24"><use href="#ico-contacts"/></svg></div>
           <h2>人事增量同步</h2>
@@ -439,6 +427,18 @@
       </section>
 
       <section class="content-view" id="view-it" style="display:none">
+        <section class="panel-view embedded" id="panel-it" style="display:none">
+          <div class="panel-head">
+            <span class="panel-title">待确认设备</span>
+            <span class="hr-pending" id="it-pending">—</span>
+            <button class="btn-link" id="it-refresh" type="button" title="重新拉取待确认流程">刷新</button>
+          </div>
+          <div class="list" id="it-flow-list"></div>
+          <div class="it-panel-foot">
+            <button class="btn btn-ghost btn-sm" id="it-all-devices" type="button">显示全部设备</button>
+            <button class="btn btn-ghost btn-sm" id="it-sync" type="button">同步 IT 内容</button>
+          </div>
+        </section>
         <!-- 未载入草稿时的占位；载入后由 ItPanel 填入 25 列编辑表单 -->
         <div class="content-empty hr-content" id="view-it-empty">
           <div class="ce-ico"><span class="plugin-ico" data-plugin-icon-id="562949953421316" aria-hidden="true"></span></div>
@@ -475,6 +475,7 @@
         </div>
       </section>
     </div>
+    </div><!-- /workspace -->
   </div>
 </div>
 
