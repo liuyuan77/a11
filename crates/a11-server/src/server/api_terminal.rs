@@ -10,7 +10,7 @@
 //! 上报值须先经 `a11::terminal` 规范化（GUID 小写、MAC 统一 `AA-BB-...`、
 //! 序列号大写），比较全部基于规范化后的值。
 //!
-//! **瘦身库适配（2026-12-14 收口）**：身份库 terminals 只留 10 列（4 锚点 + 归属 +
+//! **瘦身库适配（2026-12-14 收口）**：资源调度中心 terminals 只留 10 列（4 锚点 + 归属 +
 //! 状态审计）；IT 资产关系副本（it_assets / it_terminals / monitors）已全部废除，
 //! 资产信息随 0 包进 `chain.deltas`。本模块只做**设备认定**，不写任何资产副本。
 //! `os_install_time` 的 bit1 软件ID变化判定从 `chain.deltas` 增量读取
@@ -25,11 +25,11 @@ use a11::terminal::{
     TERMINAL_FALLBACK_ID,
 };
 use a11::model::{ClientMsg, ServerMsg};
+use a11::I64;
 
 use crate::state::AppState;
 use crate::util::{
-    cpu_hex_from_value, cpu_hex_to_i64, datetime_i64, datetime_i64_from_text,
-    guid_hex_from_value, guid_text_to_blob, now, to_wire,
+    datetime_i64, datetime_i64_from_text, guid_hex_from_value, now, to_wire,
 };
 
 /// 把审计事件追加进 terminals.audit（JSON 数组，保留最近 50 条防膨胀）。
@@ -114,10 +114,10 @@ fn terminal_hello_inner(
     // 原始 MAC 串保留无线前缀（用于 net_type 判定与排序），指纹规范化会剥离前缀。
     let mac_csv = macs.join(",");
     // 规范化指纹
-    let fp = Anchors::new(
-        machine_guid,
-        system_uuid,
-        cpu,
+    let fp = Anchors::new_i128(
+        *machine_guid,
+        *system_uuid,
+        *cpu,
         &mac_csv,
         &disk_serials.join(","),
     );
@@ -145,7 +145,7 @@ fn terminal_hello_inner(
     });
 
     // 兜底：MachineGuid 缺失（nil/空/无法解析）→ 兜底设备 Terminal:0，无真实 id → 拦截离线。
-    if fp.machine_guid.is_empty() {
+    if fp.machine_guid.is_zero() {
         state.audit("terminal_hello", peer_ip, "MachineGuid 缺失，回落兜底设备 Terminal:0");
         return Ok(vec![ServerMsg::TerminalAck {
             terminal_id: to_wire(TERMINAL_FALLBACK_ID),
@@ -159,16 +159,17 @@ fn terminal_hello_inner(
 
     // ---------- 路径一：MachineGuid 命中 ----------
     // 只取主表锚点/状态/审计列；os_install_time 已外迁，另从资源库读。
-    let hit: Option<(i64, String, String, i64, String)> = db
+    let hit: Option<(i64, String, I64, i64, String)> = db
         .query_row(
             "SELECT id, system_uuid, cpu, state, audit \
              FROM terminals WHERE machine_guid=?1",
-            params![guid_text_to_blob(&fp.machine_guid)],
+            params![fp.machine_guid.to_sql()],
             |r| {
                 let uuid: rusqlite::types::Value = r.get(1)?;
                 let cpu: rusqlite::types::Value = r.get(2)?;
                 Ok((
-                    r.get(0)?, guid_hex_from_value(&uuid), cpu_hex_from_value(&cpu),
+                    r.get(0)?, guid_hex_from_value(&uuid),
+                    I64::from_sql(&cpu).unwrap_or_default(),
                     r.get::<_, i64>(3)?, r.get(4)?,
                 ))
             },
@@ -179,7 +180,7 @@ fn terminal_hello_inner(
         let old_install = stored_install_time(&db, tid);
         let old_macs = a11::db::load_terminal_macs(&db, tid)?;
         let old_disks = a11::db::load_terminal_disks(&db, tid)?;
-        let stored = Anchors::new("", &old_uuid, &old_cpu, &old_macs, &old_disks);
+        let stored = Anchors::new("", &old_uuid, old_cpu, &old_macs, &old_disks);
         let changes = anchor_changes(&stored, &fp);
         // 锚点变化 → bit0 核实异常；os_install_time 变化 → bit1 软件ID变化存疑（仅报警）。
         let mut new_state = state_with_abnormal(state_bits, !changes.is_empty());
@@ -194,9 +195,9 @@ fn terminal_hello_inner(
             serde_json::json!({
                 "type": "anchor_change", "at": now_str, "changes": changes,
                 "reported": reported,
-                "old": { "system_uuid": old_uuid, "cpu": old_cpu,
+                "old": { "system_uuid": old_uuid, "cpu": old_cpu.to_wire(),
                          "mac_set": old_macs, "disk_serial_set": old_disks },
-                "new": { "system_uuid": fp.system_uuid, "cpu": fp.cpu,
+                "new": { "system_uuid": fp.system_uuid.to_guid(), "cpu": fp.cpu.to_wire(),
                          "mac_set": fp.mac_set, "disk_serial_set": fp.disk_serial_set }
             })
         };
@@ -237,12 +238,12 @@ fn terminal_hello_inner(
     // ---------- 路径二：MachineGuid 不中，锚点吻合 = 同机重装 ----------
     // 候选：SystemUUID 强匹配先查，再全表扫弱匹配（cpu/mac/disk ≥ 2）。
     // mac/disk 已拆到独立表，这里先取主表锚点，再逐条 load 拼成 Anchors。
-    let mut candidates: Vec<(i64, String, String, String)> = {
+    let mut candidates: Vec<(i64, String, String, I64)> = {
         let mut stmt = db.prepare(
             "SELECT id, machine_guid, system_uuid, cpu \
              FROM terminals WHERE id<>?1 AND length(system_uuid)=16 AND system_uuid=?2",
         )?;
-        stmt.query_map(params![TERMINAL_FALLBACK_ID, guid_text_to_blob(&fp.system_uuid)], |r| {
+        stmt.query_map(params![TERMINAL_FALLBACK_ID, fp.system_uuid.to_sql()], |r| {
             let guid: rusqlite::types::Value = r.get(1)?;
             let uuid: rusqlite::types::Value = r.get(2)?;
             let cpu: rusqlite::types::Value = r.get(3)?;
@@ -250,7 +251,7 @@ fn terminal_hello_inner(
                 r.get::<_, i64>(0)?,
                 guid_hex_from_value(&guid),
                 guid_hex_from_value(&uuid),
-                cpu_hex_from_value(&cpu),
+                I64::from_sql(&cpu).unwrap_or_default(),
             ))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?
@@ -259,7 +260,7 @@ fn terminal_hello_inner(
         let mut stmt = db.prepare(
             "SELECT id, machine_guid, system_uuid, cpu FROM terminals WHERE id<>?1",
         )?;
-        let rows: Vec<(i64, String, String, String)> = stmt
+        let rows: Vec<(i64, String, String, I64)> = stmt
             .query_map(params![TERMINAL_FALLBACK_ID], |r| {
                 let guid: rusqlite::types::Value = r.get(1)?;
                 let uuid: rusqlite::types::Value = r.get(2)?;
@@ -268,7 +269,7 @@ fn terminal_hello_inner(
                     r.get::<_, i64>(0)?,
                     guid_hex_from_value(&guid),
                     guid_hex_from_value(&uuid),
-                    cpu_hex_from_value(&cpu),
+                    I64::from_sql(&cpu).unwrap_or_default(),
                 ))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -277,8 +278,8 @@ fn terminal_hello_inner(
             .filter(|(tid, _, _, c)| {
                 let macs = a11::db::load_terminal_macs(&db, *tid).unwrap_or_default();
                 let disks = a11::db::load_terminal_disks(&db, *tid).unwrap_or_default();
-                let stored = Anchors::new("", "", c, &macs, &disks);
-                let fp_only = Anchors::new("", "", &fp.cpu, &fp.mac_set, &fp.disk_serial_set);
+                let stored = Anchors::new("", "", *c, &macs, &disks);
+                let fp_only = Anchors::new("", "", fp.cpu, &fp.mac_set, &fp.disk_serial_set);
                 anchors_likely_same(&stored, &fp_only)
             })
             .collect();
@@ -288,7 +289,7 @@ fn terminal_hello_inner(
         // 同机重装：MachineGuid 已变，锚点吻合 → 沿用记录、更新 MachineGuid、置待核实。
         let old_macs = a11::db::load_terminal_macs(&db, tid)?;
         let old_disks = a11::db::load_terminal_disks(&db, tid)?;
-        let stored = Anchors::new(&old_guid, &old_uuid, &old_cpu, &old_macs, &old_disks);
+        let stored = Anchors::new(&old_guid, &old_uuid, old_cpu, &old_macs, &old_disks);
         let mut changes = anchor_changes(&stored, &fp);
         changes.push("machine_guid");
         let (state_bits, old_audit): (i64, String) = db.query_row(
@@ -304,9 +305,9 @@ fn terminal_hello_inner(
             "type": "reinstall_pending_review", "at": now_str, "changes": changes,
             "reported": reported,
             "old": { "machine_guid": old_guid, "system_uuid": old_uuid,
-                     "cpu": old_cpu, "mac_set": old_macs, "disk_serial_set": old_disks },
-            "new": { "machine_guid": fp.machine_guid, "system_uuid": fp.system_uuid,
-                     "cpu": fp.cpu, "mac_set": fp.mac_set,
+                     "cpu": old_cpu.to_wire(), "mac_set": old_macs, "disk_serial_set": old_disks },
+            "new": { "machine_guid": fp.machine_guid.to_guid(), "system_uuid": fp.system_uuid.to_guid(),
+                     "cpu": fp.cpu.to_wire(), "mac_set": fp.mac_set,
                      "disk_serial_set": fp.disk_serial_set }
         });
         // 重装更新全部锚点：独立表覆盖写。
@@ -322,8 +323,8 @@ fn terminal_hello_inner(
             "UPDATE terminals SET machine_guid=?1, system_uuid=?2, cpu=?3, \
              state=?4, last_hello=?5, audit=?6 WHERE id=?7",
             params![
-                guid_text_to_blob(&fp.machine_guid), guid_text_to_blob(&fp.system_uuid),
-                cpu_hex_to_i64(&fp.cpu),
+                fp.machine_guid.to_sql(), fp.system_uuid.to_sql(),
+                fp.cpu.to_sql(),
                 new_state, at_i64, push_audit(&old_audit, &audit_event.to_string()), tid,
             ],
         )?;
@@ -332,7 +333,7 @@ fn terminal_hello_inner(
             peer_ip,
             &format!(
                 "设备 {} MachineGuid 变更（{} → {}）但锚点吻合，标记待核实（权限不衰减）",
-                tid, old_guid, fp.machine_guid
+                tid, old_guid, fp.machine_guid.to_guid()
             ),
         );
         let abnormal = new_state & a11::terminal::STATE_ABNORMAL != 0;
@@ -352,7 +353,7 @@ fn terminal_hello_inner(
     let existing: Option<(i64, i64, String)> = db
         .query_row(
             "SELECT id, state, audit FROM terminal_requests WHERE machine_guid=?1",
-            params![guid_text_to_blob(&fp.machine_guid)],
+            params![fp.machine_guid.to_sql()],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .ok();
@@ -372,8 +373,8 @@ fn terminal_hello_inner(
                  os_version=?10, os_install_time=?11, state=0, last_seen=?12, audit=?13 \
                  WHERE id=?14",
                 params![
-                    guid_text_to_blob(&fp.system_uuid),
-                    cpu_hex_to_i64(&fp.cpu),
+                    fp.system_uuid.to_sql(),
+                    fp.cpu.to_sql(),
                     fp.mac_set,
                     fp.disk_serial_set,
                     disk_capacity,
@@ -402,9 +403,9 @@ fn terminal_hello_inner(
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,0,0,0,?14,?14,?15)",
                 params![
                     tid_new,
-                    guid_text_to_blob(&fp.machine_guid),
-                    guid_text_to_blob(&fp.system_uuid),
-                    cpu_hex_to_i64(&fp.cpu),
+                    fp.machine_guid.to_sql(),
+                    fp.system_uuid.to_sql(),
+                    fp.cpu.to_sql(),
                     fp.mac_set,
                     fp.disk_serial_set,
                     disk_capacity,
@@ -434,7 +435,7 @@ fn terminal_hello_inner(
         peer_ip,
         &format!(
             "新设备待确认：MachineGuid {}（id={}，未入库，确认前不可离线）",
-            fp.machine_guid,
+            fp.machine_guid.to_guid(),
             to_wire(tid)
         ),
     );
@@ -455,6 +456,7 @@ fn to_raw_id(wire: &str) -> Result<i64> {
 
 #[cfg(test)]
 mod tests {
+    use a11::util::guid_text_to_blob;
     use super::*;
     use crate::state::AppState;
     use a11::model::{SystemTimeId, ClientMsg};
@@ -486,9 +488,9 @@ mod tests {
 
     fn hello_msg(guid: &str, uuid: &str, cpu: &str) -> ClientMsg {
         ClientMsg::TerminalHello {
-            machine_guid: guid.to_string(),
-            system_uuid: uuid.to_string(),
-            cpu: cpu.to_string(),
+            machine_guid: a11::I128::from_hex(guid),
+            system_uuid: a11::I128::from_hex(uuid),
+            cpu: I64::from_hex(cpu),
             cpu_model: "i7-12700".to_string(),
             macs: vec!["AA-BB-CC-DD-EE-FF".to_string()],
             disk_serials: vec!["DISK001".to_string()],
@@ -583,7 +585,7 @@ mod tests {
                     tid.parse::<i64>().unwrap(),
                     guid_text_to_blob(guid),
                     guid_text_to_blob(uuid),
-                    cpu_hex_to_i64(cpu),
+                    I64::from_hex(cpu).to_sql(),
                 ],
             )
             .unwrap();

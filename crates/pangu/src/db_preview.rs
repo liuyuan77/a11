@@ -1,9 +1,9 @@
-//! 身份库只读预览：表结构（字段信息）+ 表内容。
+//! 资源调度中心只读预览：表结构（字段信息）+ 表内容。
 //!
-//! 口径与管理口「身份库阅读」一致：
-//! - 覆盖身份库 7 张表（users / departments / department_members /
+//! 口径与管理口「资源调度中心阅读」一致：
+//! - 覆盖资源调度中心 7 张表（users / departments / department_members /
 //!   terminals / terminal_macs / terminal_disks / app_log 运行日志），
-//!   app_log v3.7 归位身份库；显示器 monitors 作为 IT 资产副本已废除；
+//!   app_log v3.7 归位资源调度中心；显示器 monitors 作为 IT 资产副本已废除；
 //!   会话库不在预览范围；
 //! - 结构信息展示真实列（含 password 列名，便于核对建库结果），
 //!   但表内容**永不展示 password 哈希**；
@@ -76,7 +76,7 @@ const TABLE_SPECS: &[TableSpec] = &[
               FROM terminal_disks ORDER BY id LIMIT 200",
     },
     TableSpec {
-        // v3.7 起 app_log 归位身份库：id 低 48 位时间 + 高 14 位 kind 类型，无 ts 列。
+        // v3.7 起 app_log 归位资源调度中心：id 低 48 位时间 + 高 14 位 kind 类型，无 ts 列。
         // 与管理口同一口径：一列「时间」由 id 还原，一列「类型」由高位 kind 现算。
         name: "app_log",
         label: "运行日志（建库审计 + 启动诊断 + 业务审计，按时间倒序）",
@@ -111,7 +111,7 @@ struct TablePreview {
     total_rows: i64,
 }
 
-/// 盘古 GUI 内嵌的身份库预览状态。
+/// 盘古 GUI 内嵌的资源调度中心预览状态。
 pub struct DbPreview {
     tables: Vec<TablePreview>,
     selected: String,
@@ -473,7 +473,7 @@ mod tests {
         assert_eq!(
             p.tables.len(),
             7,
-            "身份库应有 7 张表（含 app_log 和两张认定锚点表；monitors 已废除）"
+            "资源调度中心应有 7 张表（含 app_log 和两张认定锚点表；monitors 已废除）"
         );
         let terminals = p.tables.iter().find(|t| t.name == "terminals").unwrap();
         assert!(terminals.headers.iter().any(|h| h == "state"));

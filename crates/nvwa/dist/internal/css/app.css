@@ -554,7 +554,8 @@
 /* ========== IT 网页版编辑器：第二列待确认列表 + 第三列 25 列表单 ========== */
 .it-empty { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 12px; line-height: 1.8; }
 .it-empty small { opacity: .7; }
-.it-panel-foot { padding: 10px 14px; border-top: 1px solid var(--line); }
+.it-panel-foot { padding: 10px 14px; border-top: 1px solid var(--line); display: flex; gap: 8px; }
+.it-panel-foot .btn { flex: 1; }
 .it-flow-item {
   padding: 10px 12px; border-bottom: 1px solid var(--line); cursor: pointer;
   display: flex; flex-direction: column; gap: 4px; position: relative;
@@ -620,3 +621,31 @@
 .it-form-actions { display: flex; gap: 10px; }
 .it-form-actions .btn { flex: 1; }
 @media (max-width: 900px) { .it-form-body { grid-template-columns: 1fr; } }
+
+/* ========== IT 本地库 · 全部设备（只读列表 + 导出信息设备） ========== */
+.it-all { flex-direction: column; height: 100%; min-height: 0; background: var(--panel, #fff); }
+.it-all-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 14px 18px; border-bottom: 1px solid var(--line); flex-wrap: wrap;
+}
+.it-all-title { font-size: 16px; font-weight: 600; }
+.it-all-sub { font-size: 11px; color: var(--muted); margin-top: 4px; word-break: break-all; }
+.it-all-actions { display: flex; gap: 8px; }
+.it-all-body { flex: 1; min-height: 0; overflow: auto; }
+.it-all-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.it-all-table th {
+  position: sticky; top: 0; z-index: 1; background: var(--bg2, #f2f4f7);
+  text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap;
+}
+.it-all-table td {
+  padding: 7px 10px; border-bottom: 1px solid var(--line); max-width: 180px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.it-all-table tbody tr { cursor: pointer; }
+.it-all-table tbody tr:hover { background: rgba(37,99,235,.07); }
+.it-all-detail { display: none; border-top: 1px solid var(--line); padding: 12px 18px; max-height: 40%; overflow: auto; }
+.it-all-detail-title { font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+.it-all-detail-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px 14px; }
+.it-all-detail-item { display: flex; gap: 8px; font-size: 11px; line-height: 1.5; }
+.it-all-detail-item span { color: var(--muted); min-width: 84px; flex-shrink: 0; }
+.it-all-detail-item code { word-break: break-all; font-family: var(--mono, monospace); }

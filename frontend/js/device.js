@@ -85,7 +85,8 @@ async function openDevicePanel() {
   info.style.cssText =
     'font-size:13px;line-height:1.8;padding:10px 12px;border-radius:10px;' +
     'background:rgba(127,127,127,.08);';
-  const devShort = (d.machine_guid || '').slice(0, 18) + (d.machine_guid ? '…' : '');
+  const devGuid = DisplayI128.guid(d.machine_guid);
+  const devShort = devGuid.slice(0, 18) + (devGuid.length > 18 ? '…' : '');
   info.innerHTML =
     '设备：<b>' + devShort + '</b>（terminal ' + (d.terminal_id || '—') + '）<br>' +
     '拥有人：<b>' + ownerName + '</b><br>' +

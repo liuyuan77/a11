@@ -24,7 +24,7 @@ use rusqlite::params;
 use a11::db::{ASSET_ANON_ID, PANGU_ID};
 use a11::model::{DeviceInfo, DeviceUserView, ServerMsg};
 use a11::terminal::STATE_ABNORMAL;
-use a11::util::{guid_text_to_blob, to_raw, to_wire};
+use a11::util::{to_raw, to_wire};
 
 use crate::state::{AppState, DeviceCtx, DeviceRole, Session};
 
@@ -35,10 +35,10 @@ use crate::state::{AppState, DeviceCtx, DeviceRole, Session};
 pub(crate) fn resolve_device(
     state: &AppState,
     me: i64,
-    machine_guid: &str,
+    machine_guid: &a11::I128,
 ) -> Result<Option<DeviceCtx>> {
-    let guid = machine_guid.trim();
-    if guid.is_empty() {
+    let guid = a11::terminal::normalize_guid_i128(*machine_guid);
+    if guid.is_zero() {
         if me == ASSET_ANON_ID {
             return Ok(None); // collector 资产报送的匿名通道
         }
@@ -52,7 +52,7 @@ pub(crate) fn resolve_device(
     if me == ASSET_ANON_ID {
         bail!("1 号是系统占位账号，没有客户端登录权；资产报送请使用 collector 工具");
     }
-    let blob = guid_text_to_blob(guid);
+    let blob = guid.to_sql();
     let db = state.db.lock().unwrap();
 
     // ① 已确认入库：拥有人 / 被授权人 / 都不是
@@ -69,7 +69,7 @@ pub(crate) fn resolve_device(
         }
         if owner == me {
             return Ok(Some(DeviceCtx {
-                guid: guid.to_string(),
+                guid,
                 terminal_id,
                 owner,
                 role: DeviceRole::Owner,
@@ -83,7 +83,7 @@ pub(crate) fn resolve_device(
         )?;
         if granted > 0 {
             return Ok(Some(DeviceCtx {
-                guid: guid.to_string(),
+                guid,
                 terminal_id,
                 owner,
                 role: DeviceRole::Granted,
@@ -106,7 +106,7 @@ pub(crate) fn resolve_device(
         .ok();
     if let Some((terminal_id, submitter)) = pending {
         return Ok(Some(DeviceCtx {
-            guid: guid.to_string(),
+            guid,
             terminal_id,
             owner: submitter,
             role: DeviceRole::Pending,
@@ -273,7 +273,7 @@ pub(crate) fn grant_device_user(
             |r| r.get(0),
         )?;
         if exists == 0 {
-            bail!("用户 {} 不存在于身份库", to_wire(target));
+            bail!("用户 {} 不存在于资源调度中心", to_wire(target));
         }
         // 双保险：台账归属必须仍是本人（防止会话与台账不一致）。
         let owner: i64 = db.query_row(
@@ -298,7 +298,7 @@ pub(crate) fn grant_device_user(
         &format!(
             "授权 {} 只读使用设备 {}（terminal={}）",
             to_wire(target),
-            ctx.guid,
+            ctx.guid.to_guid(),
             to_wire(ctx.terminal_id)
         ),
     );
@@ -383,25 +383,25 @@ mod tests {
     }
 
     /// 已确认入库的设备（owner 为真实用户）。
-    fn add_terminal(state: &AppState, id: i64, owner: i64, guid: &str) {
+    fn add_terminal(state: &AppState, id: i64, owner: i64, guid: a11::I128) {
         let db = state.db.lock().unwrap();
         db.execute(
             "INSERT INTO main.terminals \
              (id,machine_guid,system_uuid,cpu,owner,owner_suffix,state,edit_mask,last_hello,audit) \
              VALUES (?1,?2,x'',0,?3,'',0,0,0,'[]')",
-            params![id, guid_text_to_blob(guid), owner],
+            params![id, guid.to_sql(), owner],
         )
         .unwrap();
     }
 
     /// 待确认暂存（握过手但 IT 还没确认）。
-    fn add_pending(state: &AppState, id: i64, submitter: i64, guid: &str) {
+    fn add_pending(state: &AppState, id: i64, submitter: i64, guid: a11::I128) {
         let db = state.db.lock().unwrap();
         db.execute(
             "INSERT INTO main.terminal_requests \
              (id,machine_guid,system_uuid,cpu,submitter,state,created_at) \
              VALUES (?1,?2,x'',0,?3,0,0)",
-            params![id, guid_text_to_blob(guid), submitter],
+            params![id, guid.to_sql(), submitter],
         )
         .unwrap();
     }
@@ -416,9 +416,9 @@ mod tests {
     fn anon_1_is_placeholder_without_client_login() {
         let (st, dir) = test_state("anon");
         // 1 号仅剩 asset 匿名通道（无设备）
-        assert!(resolve_device(&st, a11::db::ASSET_ANON_ID, "").unwrap().is_none());
+        assert!(resolve_device(&st, a11::db::ASSET_ANON_ID, &a11::I128::ZERO).unwrap().is_none());
         // 一旦带设备身份，就是「在女娲里登录」，一律拒绝
-        let e = resolve_device(&st, a11::db::ASSET_ANON_ID, "11111111-2222-3333-4444-555555555555")
+        let e = resolve_device(&st, a11::db::ASSET_ANON_ID, &a11::I128::from_hex("11111111-2222-3333-4444-555555555555"))
             .unwrap_err();
         assert!(e.to_string().contains("占位"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -428,7 +428,7 @@ mod tests {
     fn login_requires_device_for_real_users() {
         let (st, dir) = test_state("req");
         add_user(&st, 100, "张三");
-        let e = resolve_device(&st, 100, "").unwrap_err();
+        let e = resolve_device(&st, 100, &a11::I128::ZERO).unwrap_err();
         assert!(e.to_string().contains("女娲"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -437,10 +437,10 @@ mod tests {
     fn pending_device_can_login_but_readonly() {
         let (st, dir) = test_state("pending");
         add_user(&st, 100, "张三");
-        let guid = "11111111-2222-3333-4444-555555555555";
+        let guid = a11::I128::from_hex("11111111-2222-3333-4444-555555555555");
         add_pending(&st, 5001, 100, guid);
 
-        let ctx = resolve_device(&st, 100, guid).unwrap().expect("应有设备");
+        let ctx = resolve_device(&st, 100, &guid).unwrap().expect("应有设备");
         assert_eq!(ctx.role, DeviceRole::Pending);
         assert_eq!(ctx.terminal_id, 5001);
 
@@ -456,23 +456,23 @@ mod tests {
         let (st, dir) = test_state("roles");
         add_user(&st, 100, "张三");
         add_user(&st, 200, "李四");
-        let guid = "11111111-2222-3333-4444-555555555555";
+        let guid = a11::I128::from_hex("11111111-2222-3333-4444-555555555555");
         add_terminal(&st, 5001, 100, guid);
 
         // 拥有人：完整写权
-        let owner_ctx = resolve_device(&st, 100, guid).unwrap().expect("应有设备");
+        let owner_ctx = resolve_device(&st, 100, &guid).unwrap().expect("应有设备");
         assert_eq!(owner_ctx.role, DeviceRole::Owner);
         let s100 = session_of(&st, "100");
         s100.bind_device(owner_ctx);
         s100.require_writable().unwrap();
 
         // 未授权的人：登录被拒
-        let e = resolve_device(&st, 200, guid).unwrap_err();
+        let e = resolve_device(&st, 200, &guid).unwrap_err();
         assert!(e.to_string().contains("未授权"), "{e}");
 
         // 授权后：可登录；服务器不再替人拦写（权限分工：写由客户端按登录人判）
         grant_device_user(&st, &s100, "200").unwrap();
-        let g = resolve_device(&st, 200, guid).unwrap().expect("应有设备");
+        let g = resolve_device(&st, 200, &guid).unwrap().expect("应有设备");
         assert_eq!(g.role, DeviceRole::Granted);
         let s200 = session_of(&st, "200");
         s200.bind_device(g);
@@ -489,7 +489,7 @@ mod tests {
 
         // 被授权人可以自行退出；退出后又被拒
         revoke_device_user(&st, &s200, "200").unwrap();
-        assert!(resolve_device(&st, 200, guid).is_err());
+        assert!(resolve_device(&st, 200, &guid).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -499,12 +499,12 @@ mod tests {
         add_user(&st, 100, "张三");
         add_user(&st, 200, "李四");
         add_user(&st, 300, "王五");
-        let guid = "11111111-2222-3333-4444-555555555555";
+        let guid = a11::I128::from_hex("11111111-2222-3333-4444-555555555555");
         add_terminal(&st, 5001, 100, guid);
         let s100 = session_of(&st, "100");
-        s100.bind_device(resolve_device(&st, 100, guid).unwrap().unwrap());
+        s100.bind_device(resolve_device(&st, 100, &guid).unwrap().unwrap());
         grant_device_user(&st, &s100, "200").unwrap();
-        let g = resolve_device(&st, 200, guid).unwrap().unwrap();
+        let g = resolve_device(&st, 200, &guid).unwrap().unwrap();
         let s200 = session_of(&st, "200");
         s200.bind_device(g);
         let e = grant_device_user(&st, &s200, "300").unwrap_err();
@@ -519,12 +519,12 @@ mod tests {
         let (st, dir) = test_state("device_gate");
         add_user(&st, 100, "张三");
         add_user(&st, 200, "IT");
-        let guid = "11111111-2222-3333-4444-555555555555";
+        let guid = a11::I128::from_hex("11111111-2222-3333-4444-555555555555");
         add_terminal(&st, 5001, 200, guid);
         let s200 = session_of(&st, "200");
-        s200.bind_device(resolve_device(&st, 200, guid).unwrap().unwrap());
+        s200.bind_device(resolve_device(&st, 200, &guid).unwrap().unwrap());
         grant_device_user(&st, &s200, "100").unwrap();
-        let g = resolve_device(&st, 100, guid).unwrap().unwrap();
+        let g = resolve_device(&st, 100, &guid).unwrap().unwrap();
         let s100 = session_of(&st, "100");
         s100.bind_device(g);
 

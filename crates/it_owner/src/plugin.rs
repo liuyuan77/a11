@@ -1,10 +1,10 @@
 //! it_owner 的插件身份与受管（--managed）模式循环。
 //!
-//! # 一个 exe 两种模式
+//! # 入口形态
 //!
-//! - `--standalone`（默认，双击）：直接开 GUI 离线版，现状不变；
-//! - `--managed`（被女娲拉起）：从 stdin 逐行读 [`HostMsg`]，从 stdout 回 [`PluginMsg`]，
-//!   收到 `OpenWindow` 时拉起 GUI。两种模式共用 lib.rs 核心链路。
+//! - 普通 CLI：读 Excel → 字段对齐 → 品牌归一 → 导出标准表 / 报告；
+//! - `--managed`（被女娲拉起）：从 stdin 逐行读 [`HostMsg`]，从 stdout 回 [`PluginMsg`]；
+//!   独立 GUI 已弃用移除，收到 `OpenWindow` 时仅按回调记审计、不开窗口。
 //!
 //! # 权限边界（红线）
 //!
@@ -48,9 +48,9 @@ impl Plugin for InfodevPlugin {
 
 /// 受管模式：stdio 换行 JSON 协议循环。
 ///
-/// `on_open_window` 是外部传入的回调——收到 `OpenWindow` 时拉起 GUI（阻塞至窗口关闭），
-/// 返回后继续循环。签名 `(台账路径, 模型目录)`，均由宿主下发或 GUI 层给默认值。
-/// GUI 逻辑留在 gui.rs，本模块不依赖 eframe。
+/// `on_open_window` 是外部传入的回调——收到 `OpenWindow` 时调用（现仅记审计，
+/// 不再拉起任何 GUI 窗口），返回后继续循环。签名 `(台账路径, 模型目录)`。
+/// 本模块不依赖 eframe / rfd。
 ///
 /// 返回 `Ok(())` 表示收到 `Shutdown` 或 stdin 正常结束。
 pub fn serve_managed<F>(on_open_window: F) -> io::Result<()>
@@ -143,12 +143,12 @@ where
                 )?;
             }
             HostMsg::OpenWindow { input } => {
-                // 受管模式拉起 GUI；模型目录取当前服务版本（未激活用 pending）。
+                // 独立 GUI 已弃用移除；模型目录仍取当前服务版本（未激活用 pending）。
                 let dir = gate.effective_model_dir().map(str::to_string);
                 match on_open_window(input, dir) {
                     Ok(()) => emit(
                         &mut out,
-                        &PluginMsg::Audit { summary: "窗口已关闭".into() },
+                        &PluginMsg::Audit { summary: "OpenWindow 已忽略（独立 GUI 已移除）".into() },
                     )?,
                     Err(e) => emit(&mut out, &PluginMsg::Error { message: e })?,
                 }

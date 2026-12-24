@@ -44,7 +44,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix="a11_enroll_")
     db = os.path.join(tmp, "a11.db")
     audit = os.path.join(tmp, "audit.log")
-    # 身份库必须由盘古工具建（服务端只打开既有库，不自建）
+    # 资源调度中心必须由盘古工具建（服务端只打开既有库，不自建）
     subprocess.run([PANGU, "--init", db], check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     env = dict(os.environ)

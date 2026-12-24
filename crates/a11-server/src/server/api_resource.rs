@@ -1,9 +1,9 @@
-//! IT 资源增量链与身份增量（服务器作为读者，投影生成身份库副本）。
+//! IT 资源增量链与身份增量（服务器作为读者，投影生成资源调度中心副本）。
 //!
 //! # 定位（知识库《IT资源库与服务器身份设计定稿说明》）
 //!
-//! - 三类资源（人事 / IT / 身份库）**初始拥有人都是 11 号（PANGU，万物起源）**；
-//!   移交模块实现后，own 从 11 号移交给真实拥有人（身份库→Server、IT→IT管理员）。
+//! - 三类资源（人事 / IT / 资源调度中心）**初始拥有人都是 11 号（PANGU，万物起源）**；
+//!   移交模块实现后，own 从 11 号移交给真实拥有人（资源调度中心→Server、IT→IT管理员）。
 //! - 服务器对 `hr` / `it` / `info` 是读者（read），读增量后提取有用部分投影进资源调度中心；
 //!   中心由服务器拥有（own），生成全量身份增量供全体拉取。
 //! - 架构定调（2026-12-14）：增量的唯一真源是 `chain` 库（a11_chain.db）的三条链；
@@ -151,7 +151,7 @@ pub(crate) fn pull_scope_blocks(
 
 /// 由全量快照构造身份增量：payload 直接是快照 JSON 文本，不套 RawChange/op 标记。
 fn identity_snapshot_delta(snapshot: &serde_json::Value, now: i64) -> Result<a11::model::Delta> {
-    // 包级 resource_id = 身份库固定资源锚点（这是谁的货）。
+    // 包级 resource_id = 资源调度中心固定资源锚点（这是谁的货）。
     Ok(a11::model::Delta::from_value(
         RESOURCE_ID_IDENTITY,
         a11::model::SystemTimeId::new(0).to_id(a11::model::IdKind::Delta),
@@ -160,9 +160,9 @@ fn identity_snapshot_delta(snapshot: &serde_json::Value, now: i64) -> Result<a11
     )?)
 }
 
-/// 生成并写入一份身份库全量副本增量（服务器投影产物，移交后 own=Server）。
+/// 生成并写入一份资源调度中心全量副本增量（服务器投影产物，移交后 own=Server）。
 ///
-/// - 内容 = users + departments 视图 JSON（身份库默认协议，见定稿 6.7）；
+/// - 内容 = users + departments 视图 JSON（资源调度中心默认协议，见定稿 6.7）；
 /// - 传输 = 通讯录体积有限，按**全增量**传整份快照，不带修改标记（不做逐条
 ///   Insert/Update/Delete 的 `ChangeOp` 净变化）——payload 直接就是
 ///   `{"users":[...],"departments":[...]}` 文本，收方整份替换；
@@ -180,7 +180,7 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     let block_json = serde_json::to_string(&block)?;
     let next_id_wire = block_id_to_wire(block.next_id.time_bits());
 
-    // 身份库锚点 wire（单表 deltas 的分区键）。
+    // 资源调度中心锚点 wire（单表 deltas 的分区键）。
     let rid_wire = block_id_to_wire(RESOURCE_ID_IDENTITY.as_i64());
     let mut db = state.db.lock().unwrap();
     let tx = db.transaction()?;
@@ -207,7 +207,7 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     Ok(())
 }
 
-/// 拉取当前身份库全量副本增量（读者=全体；网页/女娲本地副本）。
+/// 拉取当前资源调度中心全量副本增量（读者=全体；网页/女娲本地副本）。
 ///
 /// 身份链恒 1 增量，无需 since 分页；payload 直接是 `{"users","departments"}` 快照文本，
 /// 收方整份替换（通讯录全增量，不带修改标记）。
@@ -421,11 +421,11 @@ pub(crate) fn ensure_scope_resources(state: &AppState) -> Result<()> {
 /// - 写权唯一路径：与人事增量共用 `check_write_auth`——登录且设备 owner = 登录者；
 ///   盘的初始 own=0 放行仅属建库阶段，**1 号不写资源增量**（它只发流程，见 api_flow）。
 /// - 存储与投影：`start=0` 全量包先归档；资产明细随包进链，不再落 it_assets。
-/// - 触发：服务器作为读者，增量落库后立即重投影身份库全量包（见定稿 7.2）。
+/// - 触发：服务器作为读者，增量落库后立即重投影资源调度中心全量包（见定稿 7.2）。
 pub(crate) fn push_it_block(
     state: &AppState,
     session: &Arc<Session>,
-    machine_guid: &str,
+    machine_guid: &a11::I128,
     block: &Delta,
 ) -> Result<Vec<ServerMsg>> {
     let uploader =
@@ -461,7 +461,7 @@ pub(crate) fn push_it_block(
                 rid_wire,
                 block_id_to_wire(block.id.time_bits()),
                 block_id_to_wire(block.next_id.time_bits()),
-                payload, machine_guid, uploader, now
+                payload, machine_guid.to_wire(), uploader, now
             ],
         )?;
         tx.commit()?;
@@ -483,7 +483,7 @@ pub(crate) fn push_it_block(
             machine_guid
         ),
     );
-    // 服务器读者：IT 增量落库后重投影身份库全量包（幂等，链上恒 1 增量）。
+    // 服务器读者：IT 增量落库后重投影资源调度中心全量包（幂等，链上恒 1 增量）。
     emit_identity_snapshot(state)?;
     Ok(vec![])
 }
@@ -566,11 +566,11 @@ pub(crate) fn bind_resource(
     state: &AppState,
     session: &Arc<Session>,
     resource_id: &str,
-    machine_guid: &str,
+    machine_guid: &a11::I128,
 ) -> Result<Vec<ServerMsg>> {
     let uploader = session.current_uid()?;
     let me = to_raw(&uploader)?;
-    if machine_guid.trim().is_empty() {
+    if machine_guid.is_zero() {
         return Err(anyhow!("设备未认可：缺少 machine_guid"));
     }
     let rid = resource_id
@@ -622,7 +622,7 @@ pub(crate) fn bind_resource(
     );
     Ok(vec![ServerMsg::ResourceBound {
         resource_id: to_wire(rid),
-        machine_guid: machine_guid.trim().to_string(),
+        machine_guid: *machine_guid,
     }])
 }
 

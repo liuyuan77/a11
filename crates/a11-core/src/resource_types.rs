@@ -44,7 +44,7 @@ pub const RESOURCE_TYPE_CHAT: i64 = 5;
 pub const STANDARD_RESOURCE_TYPES: &[ResourceTypeSeed] = &[
     ResourceTypeSeed { id: 1, code: "res_hr", name: "人事资源", storage_mode: 1 },
     ResourceTypeSeed { id: 2, code: "res_it", name: "IT资源", storage_mode: 1 },
-    ResourceTypeSeed { id: 3, code: "res_identity", name: "身份库资源", storage_mode: 2 },
+    ResourceTypeSeed { id: 3, code: "res_identity", name: "资源调度中心资源", storage_mode: 2 },
     ResourceTypeSeed { id: 4, code: "res_info", name: "信息中心资源", storage_mode: 2 },
     ResourceTypeSeed { id: RESOURCE_TYPE_CHAT, code: "chat", name: "通讯录聊天", storage_mode: 2 },
 ];

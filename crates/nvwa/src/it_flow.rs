@@ -12,7 +12,6 @@ const PENDING_FILE: &str = "a11_it_flow_pending.json";
 const PRECEDENTS_FILE: &str = "a11_brand_precedents.json";
 const CPU_PRECEDENTS_FILE: &str = "a11_cpu_precedents.json";
 const GPU_PRECEDENTS_FILE: &str = "a11_gpu_precedents.json";
-const EDITOR_EXE: &str = "it_owner-gui.exe";
 
 /// nvwa.exe 所在目录（资源目录体系的根，与 exe 同级）。
 pub fn install_dir() -> Result<PathBuf, String> {
@@ -44,56 +43,6 @@ pub fn it_dir() -> Result<PathBuf, String> {
         .parent()
         .map(|p| p.to_path_buf())
         .ok_or_else(|| "无法推导 IT 资源目录".to_string())
-}
-
-fn editor_exe(it: &PathBuf) -> PathBuf {
-    let local = it.join(EDITOR_EXE);
-    if local.is_file() {
-        return local;
-    }
-    let install = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join(EDITOR_EXE)))
-        .unwrap_or_else(|| PathBuf::from(EDITOR_EXE));
-    install
-}
-
-/// 把流程单写到 IT 目录并拉起 IT 编辑插件（窗口 modality 由用户自行处理）。
-pub fn open_editor(flow: &Value) -> Result<String, String> {
-    let it = it_dir()?;
-    std::fs::create_dir_all(&it).map_err(|e| e.to_string())?;
-    let flow_id = flow.get("id").and_then(Value::as_str).unwrap_or("flow");
-    let stamp = a11::util::datetime_i64();
-    let safe: String = flow_id
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .collect();
-    let path = it.join(format!("flow-{safe}-{stamp}.json"));
-    std::fs::write(&path, serde_json::to_string_pretty(flow).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("写流程草稿失败：{e}"))?;
-
-    let exe = editor_exe(&it);
-    let model = if it.join("model").is_dir() {
-        it.join("model")
-    } else {
-        std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join("model")))
-            .unwrap_or_else(|| PathBuf::from("model"))
-    };
-    let mut cmd = std::process::Command::new(&exe);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：不闪控制台，GUI 窗口照常出现
-    }
-    cmd.arg("--in")
-        .arg(&path)
-        .arg("--model")
-        .arg(&model)
-        .spawn()
-        .map_err(|e| format!("拉起 IT 编辑插件失败（{}）：{e}", exe.display()))?;
-    Ok(format!("已打开 IT 编辑插件：{}", path.display()))
 }
 
 /// 判例库路径（IT 资源目录，与本地 24 列库同处，随资源整体移交）。
@@ -388,4 +337,122 @@ pub fn clear_pending() -> Result<(), String> {
         std::fs::remove_file(&path).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// 「IT 本地库 → 显示全部设备」：只读列出 a11_it.db 全部设备（展示值 + MAC/硬盘锚点）。
+pub fn list_devices() -> Result<Value, String> {
+    let dir = it_dir()?;
+    let devices = a11::it_flow::list_local_devices(&dir).map_err(|e| format!("{e:#}"))?;
+    Ok(serde_json::json!({
+        "db": dir.join("a11_it.db").to_string_lossy(),
+        "count": devices.len(),
+        "devices": devices,
+    }))
+}
+
+/// 把 IT 本地库设备行映射到 collector 同款 21 列「设备信息登记表.xlsx」。
+/// 颜色口径与采集工具一致：空/未知/无=淡红，品牌及型号=淡黄（需复核），其余=白。
+fn ledger_rows(devices: &[Value]) -> Vec<Vec<(String, a11_terminal::ledger_xlsx::CellMark)>> {
+    use a11_terminal::ledger_xlsx::{blank, list, marked, CellMark, LEDGER_COLUMNS};
+    let get = |r: &Value, k: &str| r.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    devices
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let cpu_hex = get(r, "cpu")
+                .parse::<i64>()
+                .map(a11::util::cpu_i64_to_hex)
+                .unwrap_or_default();
+            let row = vec![
+                ((i + 1).to_string(), CellMark::Normal),                 // no：已确认设备填序号
+                marked(get(r, "asset_no")),                             // asset_no
+                marked(get(r, "terminal_kind")),                        // device_name
+                marked(get(r, "owner")),                                // owner（责任人 id）
+                {
+                    let brand = get(r, "brand_model");
+                    if brand.is_empty() { blank() } else { (brand, CellMark::Warn) }
+                },                                                       // brand_model 需复核
+                marked(get(r, "cpu_model")),                            // cpu（可读型号）
+                marked(get(r, "memory")),                               // memory
+                marked(get(r, "gpu")),                                  // gpu
+                marked(get(r, "disk_capacity")),                        // disk_capacity
+                marked(list(&get(r, "disk_serial_set"))),               // disk_serial_set
+                marked(list(&get(r, "mac_set"))),                       // mac_set
+                marked(get(r, "os_version")),                           // os_version
+                marked(get(r, "os_install_time")),                      // os_install_time
+                marked(get(r, "security_level")),                       // security_level
+                marked(get(r, "usage")),                                // usage
+                marked(get(r, "location")),                             // location
+                marked(get(r, "usage_state")),                          // usage_state
+                marked(get(r, "purchase_date")),                        // purchase_date
+                marked(get(r, "machine_guid")),                         // software_id
+                marked(get(r, "system_uuid")),                          // hardware_id
+                marked(cpu_hex),                                         // processor_id
+            ];
+            assert_eq!(row.len(), LEDGER_COLUMNS.len(), "登记表列数必须与采集工具一致");
+            row
+        })
+        .collect()
+}
+
+/// 「导出信息设备」：弹保存对话框，按采集工具样式写出 IT 本地库全部设备。
+/// 用户取消返回 Ok(None)。
+pub fn export_devices_xlsx() -> Result<Option<String>, String> {
+    let dir = it_dir()?;
+    let devices = a11::it_flow::list_local_devices(&dir).map_err(|e| format!("{e:#}"))?;
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("Excel", &["xlsx"])
+        .set_title("导出信息设备（IT 本地库全部设备）")
+        .set_file_name(a11_terminal::ledger_xlsx::default_all_devices_xlsx_name())
+        .save_file()
+    else {
+        return Ok(None);
+    };
+    let path_str = path.to_string_lossy().into_owned();
+    a11_terminal::ledger_xlsx::save_ledger_xlsx(&ledger_rows(&devices), &path_str)
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(Some(path_str))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ledger_rows_match_collector_columns() {
+        let devices = vec![serde_json::json!({
+            "id": "12345",
+            "asset_no": "ZC-001",
+            "terminal_kind": "台式机",
+            "owner": "11",
+            "brand_model": "LENOVO V14",
+            "cpu_model": "i5-4590",
+            "cpu": "123456789012345",
+            "memory": "8GB",
+            "gpu": "Intel HD 4600",
+            "disk_capacity": "1TB",
+            "disk_serial_set": "WD-123",
+            "mac_set": "AA-BB-CC-DD-EE-FF",
+            "os_version": "Win10",
+            "os_install_time": "2026-12-20 05:08:47",
+            "security_level": "互联网",
+            "usage": "办公",
+            "location": "合肥分院",
+            "usage_state": "在用",
+            "purchase_date": "",
+            "machine_guid": "11111111-2222-3333-4444-555555555555",
+            "system_uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        })];
+        let rows = ledger_rows(&devices);
+        assert_eq!(rows.len(), 1);
+        let r = &rows[0];
+        assert_eq!(r.len(), a11_terminal::ledger_xlsx::LEDGER_COLUMNS.len());
+        assert_eq!(r[0].0, "1");
+        assert_eq!(r[2].0, "台式机");
+        assert_eq!(r[4].1, a11_terminal::ledger_xlsx::CellMark::Warn);
+        assert_eq!(r[10].0, "AA-BB-CC-DD-EE-FF");
+        assert_eq!(r[17].1, a11_terminal::ledger_xlsx::CellMark::Missing);
+        assert_eq!(r[18].0, "11111111-2222-3333-4444-555555555555");
+        assert!(!r[20].0.is_empty(), "ProcessorId 应还原为 hex");
+    }
 }

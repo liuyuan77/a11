@@ -456,7 +456,7 @@ async function loadIdentityTable() {
     }));
     const thead = '<tr>' + d.headers.map(h => '<th>' + escHtml(h) + '</th>').join('') + '</tr>';
     const tbody = rows.length
-      ? rows.map(r => '<tr>' + r.map(c => '<td>' + escHtml(c) + '</td>').join('') + '</tr>').join('')
+      ? rows.map(r => '<tr>' + r.map((c, i) => '<td>' + escHtml(d.headers[i] === 'cpu' ? DisplayI64.hex(c) : c) + '</td>').join('') + '</tr>').join('')
       : '<tr><td colspan="' + d.headers.length + '" style="color:var(--muted)">（空表）</td></tr>';
     const table = $('id-table');
     table.tHead.innerHTML = thead;

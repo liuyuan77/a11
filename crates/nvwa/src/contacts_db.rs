@@ -3,7 +3,7 @@
 //! # 定位
 //!
 //! 通讯录（users / departments / department_members）默认全员可读、无需权限控制，
-//! 是「断网也能查看」的第一批数据。本模块维护一份**独立于服务端身份库**的只读副本：
+//! 是「断网也能查看」的第一批数据。本模块维护一份**独立于服务端资源调度中心**的只读副本：
 //!
 //! - 在线时：`bridge_cmd` 转发 `login` / `resume` 的响应里带 `ready` 事件，
 //!   由 [`cache_response`] 嗅探并把 me/users/departments 整份替换进本地库；

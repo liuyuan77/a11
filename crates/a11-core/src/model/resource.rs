@@ -13,7 +13,7 @@ use crate::{DefaultId, DefaultTimeId};
 // 固定资源锚点 ID（包级 resource_id，2026-12-15 增量库合并定稿）
 // ============================================================
 //
-// 信息中心 / 资源调度中心（原身份库）/ 人事 / IT 各分配一个固定 ID，
+// 信息中心 / 资源调度中心 / 人事 / IT 各分配一个固定 ID，
 // kind = Resource(0x0002)、time = 1/2/3/4。它们是这几份「广义资源」在上层
 // 归属 / 分发 / 接收比对中的真源：增量自带 resource_id = 「这是谁的货」，
 // 与 resources.owner_id（拥有者，随移交变）是两个维度。
@@ -32,14 +32,14 @@ pub const fn fixed_resource_id(time: i64) -> Id {
 
 /// 信息中心固定资源 ID（序号 = 1，新增）。
 pub const RESOURCE_ID_INFO: Id = fixed_resource_id(1);
-/// 资源调度中心固定资源 ID（序号 = 2，原身份库 identity）。
+/// 资源调度中心固定资源 ID（序号 = 2，原 identity）。
 pub const RESOURCE_ID_SCHEDULE: Id = fixed_resource_id(2);
 /// 人事资源库固定资源 ID（序号 = 3）。
 pub const RESOURCE_ID_HR: Id = fixed_resource_id(3);
 /// IT 资源库固定资源 ID（序号 = 4，旧值 2 已废弃）。
 pub const RESOURCE_ID_IT: Id = fixed_resource_id(4);
 
-/// 兼容别名：原「身份库」锚点即现资源调度中心（见 [`RESOURCE_ID_SCHEDULE`]）。
+/// 兼容别名：资源调度中心锚点（见 [`RESOURCE_ID_SCHEDULE`]）。
 /// 保留此名只减小调用面改动；新代码一律用 `RESOURCE_ID_SCHEDULE`。
 pub const RESOURCE_ID_IDENTITY: Id = RESOURCE_ID_SCHEDULE;
 

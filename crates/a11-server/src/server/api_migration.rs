@@ -174,7 +174,7 @@ fn raw_id(wire: &str, what: &str) -> Result<i64> {
 }
 
 /// 解析设备并要求它等于期望终端（各步「谁有权做这一步」的唯一依据）。
-fn require_device(state: &AppState, machine_guid: &str, want: i64) -> Result<i64> {
+fn require_device(state: &AppState, machine_guid: &a11::I128, want: i64) -> Result<i64> {
     let (tid, _owner, _bits) = {
         let db = state.db.lock().unwrap();
         crate::api_sync::recognized_device(&db, machine_guid)?
@@ -277,7 +277,7 @@ fn anchor_label(anchor: i64) -> &'static str {
     match anchor {
         RES_HR => "人事资源",
         RES_IT => "IT资源",
-        RES_SCHEDULE => "身份库",
+        RES_SCHEDULE => "资源调度中心",
         RES_INFO => "信息中心",
         _ => "资源",
     }
@@ -350,7 +350,7 @@ fn sync_readers(
     Ok(())
 }
 
-/// 交给服务器：自持库（身份库 / 信息中心）只有一处、就在**运行本服务端的那台机器**
+/// 交给服务器：自持库（资源调度中心 / 信息中心）只有一处、就在**运行本服务端的那台机器**
 /// 上（服务器可多台，但库跟随其宿主，登录哪台就是哪台的 `Server:id`）。服务器不是人、
 /// 没有「确认接收」的动作，按用户定调「自己申请自己批」优化：提出即受理、即提交。
 ///
@@ -368,10 +368,10 @@ fn propose_to_server(
     let me = session.current_uid()?;
     let me_raw = to_raw(&me)?;
     let anchor = anchor.ok_or_else(|| anyhow!("资源未登记类型，无法移交"))?;
-    // 只有自持库（身份库 / 信息中心）能交给服务器；HR / IT 源库必须选具体接收人。
+    // 只有自持库（资源调度中心 / 信息中心）能交给服务器；HR / IT 源库必须选具体接收人。
     if anchor != RES_SCHEDULE && anchor != RES_INFO {
         return Err(anyhow!(
-            "只有身份库与信息中心交给服务器；人事与 IT 源库必须选具体接收人（双边确认）"
+            "只有资源调度中心与信息中心交给服务器；人事与 IT 源库必须选具体接收人（双边确认）"
         ));
     }
     let label = anchor_label(anchor);
@@ -463,8 +463,8 @@ fn propose_to_server(
             "UPDATE main.resources SET owner_id=?1, terminal_id=0 WHERE id=?2",
             params![server, res_raw],
         )?;
-        // 老拥有者转只读封存；身份库「读权限全体」——其余账号一律补 read 行。
-        // 信息中心按包级授权收敛，不继承身份库的全体可读。
+        // 老拥有者转只读封存；资源调度中心「读权限全体」——其余账号一律补 read 行。
+        // 信息中心按包级授权收敛，不继承资源调度中心的全体可读。
         sync_readers(&tx, anchor, from_owner, server)?;
         if anchor == crate::api_resource::RES_SCHEDULE {
             tx.execute(
@@ -533,7 +533,7 @@ pub(crate) fn propose_migration(
     resource_id: &str,
     to_owner: &str,
     to_terminal: &str,
-    machine_guid: &str,
+    machine_guid: &a11::I128,
     note: &str,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
@@ -578,7 +578,7 @@ pub(crate) fn propose_migration(
         Err(e) => return Err(e),
     };
     if !pangu {
-        if machine_guid.trim().is_empty() {
+        if machine_guid.is_zero() {
             return Err(anyhow!("请先完成资源绑定，在修改终端上发起移交"));
         }
         require_device(state, machine_guid, from_term)?;
@@ -677,7 +677,7 @@ pub(crate) fn accept_migration(
     state: &AppState,
     session: &Arc<Session>,
     migration_id: &str,
-    machine_guid: &str,
+    machine_guid: &a11::I128,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
     let me_raw = to_raw(&me)?;
@@ -802,7 +802,7 @@ pub(crate) fn seal_migration(
     state: &AppState,
     session: &Arc<Session>,
     migration_id: &str,
-    machine_guid: &str,
+    machine_guid: &a11::I128,
     block: &Delta,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
@@ -897,7 +897,7 @@ pub(crate) fn confirm_migration(
     state: &AppState,
     session: &Arc<Session>,
     migration_id: &str,
-    machine_guid: &str,
+    machine_guid: &a11::I128,
     cursor: &str,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
@@ -967,7 +967,7 @@ pub(crate) fn commit_migration(
     state: &AppState,
     session: &Arc<Session>,
     migration_id: &str,
-    machine_guid: &str,
+    machine_guid: &a11::I128,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
     let mig_id = raw_id(migration_id, "移交单 id")?;
@@ -1410,11 +1410,11 @@ mod tests {
     }
 
     /// 造一台已登记终端（machine_guid 非空，owner 指定）。
-    fn add_terminal(state: &AppState, id: i64, guid: &str, owner: i64) {
+    fn add_terminal(state: &AppState, id: i64, guid: a11::I128, owner: i64) {
         let db = state.db.lock().unwrap();
         db.execute(
             "INSERT INTO main.terminals (id,machine_guid,owner,state) VALUES (?1,?2,?3,0)",
-            params![id, a11::util::guid_text_to_blob(guid), owner],
+            params![id, guid.to_sql(), owner],
         )
         .unwrap();
     }
@@ -1467,8 +1467,8 @@ mod tests {
         block_id_from_wire(migration_id).unwrap()
     }
 
-    /// 身份库交服务器：服务器不是人、没有「确认接收」，提出即受理即提交；
-    /// 老拥有者转只读封存，身份库读权限全体，归属落到本机 `Server:id`。
+    /// 资源调度中心交服务器：服务器不是人、没有「确认接收」，提出即受理即提交；
+    /// 老拥有者转只读封存，资源调度中心读权限全体，归属落到本机 `Server:id`。
     #[test]
     fn identity_to_server_auto_commits() {
         let (st, _dir) = slim_state("to_server");
@@ -1477,7 +1477,7 @@ mod tests {
         let pangu = session_of(&st, "11");
 
         // to_owner 为空 = 交给保存这份库的服务器。
-        let out = propose_migration(&st, &pangu, &to_wire(2002), "", "", "", "").unwrap();
+        let out = propose_migration(&st, &pangu, &to_wire(2002), "", "", &a11::I128::ZERO, "").unwrap();
         let ServerMsg::MigrationState { stage, .. } = &out[0] else {
             panic!("回执类型错误");
         };
@@ -1501,7 +1501,7 @@ mod tests {
             );
             assert_eq!(term, 0, "服务器无终端");
 
-            // own 由 resources.owner_id 表达（不再写读者表）；身份库读权限全体。
+            // own 由 resources.owner_id 表达（不再写读者表）；资源调度中心读权限全体。
             let anchor = crate::api_resource::RES_SCHEDULE;
             let own_in_readers: i64 = db
                 .query_row(
@@ -1523,11 +1523,11 @@ mod tests {
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .unwrap();
             assert!(read.contains(&a11::db::PANGU_ID), "老拥有者 PANGU 应保留封存只读");
-            assert!(read.contains(&500), "身份库读权限全体");
+            assert!(read.contains(&500), "资源调度中心读权限全体");
         }
 
         // 已归服务器后不能重复移交。
-        let err = propose_migration(&st, &pangu, &to_wire(2002), "", "", "", "").unwrap_err();
+        let err = propose_migration(&st, &pangu, &to_wire(2002), "", "", &a11::I128::ZERO, "").unwrap_err();
         assert!(format!("{err:#}").contains("已由服务器持有"), "{err:#}");
     }
 
@@ -1537,13 +1537,13 @@ mod tests {
     fn bilateral_six_steps() {
         let (st, dir) = slim_state("bilateral");
         add_user(&st, 500, "IT管理员");
-        add_terminal(&st, 1001, "11111111-1111-1111-1111-111111111111", a11::db::PANGU_ID);
-        add_terminal(&st, 1002, "22222222-2222-2222-2222-222222222222", 500);
+        add_terminal(&st, 1001, a11::I128::from_hex("11111111-1111-1111-1111-111111111111"), a11::db::PANGU_ID);
+        add_terminal(&st, 1002, a11::I128::from_hex("22222222-2222-2222-2222-222222222222"), 500);
         add_resource(&st, 2001, "res_it");
         let pangu = session_of(&st, "11");
 
         // 提出：盘古通道无设备；资源不动、不冻结
-        let out = propose_migration(&st, &pangu, &to_wire(2001), "500", "", "", "").unwrap();
+        let out = propose_migration(&st, &pangu, &to_wire(2001), "500", "", &a11::I128::ZERO, "").unwrap();
         let mig = mig_id_of(&out);
         let ServerMsg::MigrationState { stage, .. } = &out[0] else {
             panic!()
@@ -1554,8 +1554,8 @@ mod tests {
 
         // 接收人受理：冻结开始
         let receiver = session_of(&st, "500");
-        let guid = "22222222-2222-2222-2222-222222222222";
-        let out = accept_migration(&st, &receiver, &to_wire(mig), guid).unwrap();
+        let guid = a11::I128::from_hex("22222222-2222-2222-2222-222222222222");
+        let out = accept_migration(&st, &receiver, &to_wire(mig), &guid).unwrap();
         let ServerMsg::MigrationState { stage, .. } = &out[0] else {
             panic!()
         };
@@ -1568,7 +1568,7 @@ mod tests {
             &st,
             &pangu,
             &to_wire(mig),
-            "11111111-1111-1111-1111-111111111111",
+            &a11::I128::from_hex("11111111-1111-1111-1111-111111111111"),
             &block("205"),
         )
         .unwrap();
@@ -1578,11 +1578,11 @@ mod tests {
         assert_eq!(stage, "snapshot");
 
         // 收不全不许确认
-        let err = confirm_migration(&st, &receiver, &to_wire(mig), guid, "200").unwrap_err();
+        let err = confirm_migration(&st, &receiver, &to_wire(mig), &guid, "200").unwrap_err();
         assert!(format!("{err:#}").contains("未收全"), "{err:#}");
-        assert!(confirm_migration(&st, &receiver, &to_wire(mig), guid, "").is_err());
+        assert!(confirm_migration(&st, &receiver, &to_wire(mig), &guid, "").is_err());
 
-        let out = confirm_migration(&st, &receiver, &to_wire(mig), guid, "205").unwrap();
+        let out = confirm_migration(&st, &receiver, &to_wire(mig), &guid, "205").unwrap();
         let ServerMsg::MigrationState { stage, .. } = &out[0] else {
             panic!()
         };
@@ -1599,7 +1599,7 @@ mod tests {
             assert_eq!(o, a11::db::PANGU_ID, "提交前不得改归属");
         }
 
-        let out = commit_migration(&st, &receiver, &to_wire(mig), guid).unwrap();
+        let out = commit_migration(&st, &receiver, &to_wire(mig), &guid).unwrap();
         let ServerMsg::MigrationState {
             stage,
             sealed_until,
@@ -1696,12 +1696,12 @@ mod tests {
         let (st, dir) = slim_state("pangu_no_term");
         add_user(&st, 500, "IT管理员");
         // PANGU 名下登记一台终端，让 `from_terminal` 真的非 0（复现「有终端信息」的情形）。
-        add_terminal(&st, 1001, "11111111-1111-1111-1111-111111111111", a11::db::PANGU_ID);
-        add_terminal(&st, 1002, "22222222-2222-2222-2222-222222222222", 500);
+        add_terminal(&st, 1001, a11::I128::from_hex("11111111-1111-1111-1111-111111111111"), a11::db::PANGU_ID);
+        add_terminal(&st, 1002, a11::I128::from_hex("22222222-2222-2222-2222-222222222222"), 500);
         add_resource(&st, 2003, "res_it");
         let pangu = session_of(&st, "11");
 
-        let out = propose_migration(&st, &pangu, &to_wire(2003), "500", "", "", "").unwrap();
+        let out = propose_migration(&st, &pangu, &to_wire(2003), "500", "", &a11::I128::ZERO, "").unwrap();
         let mig = mig_id_of(&out);
         {
             let db = st.db.lock().unwrap();
@@ -1716,11 +1716,11 @@ mod tests {
         }
 
         let receiver = session_of(&st, "500");
-        let guid = "22222222-2222-2222-2222-222222222222";
-        accept_migration(&st, &receiver, &to_wire(mig), guid).unwrap();
+        let guid = a11::I128::from_hex("22222222-2222-2222-2222-222222222222");
+        accept_migration(&st, &receiver, &to_wire(mig), &guid).unwrap();
 
         // 关键断言：不带设备身份、走盘古通道，封存必须成功。
-        let out = seal_migration(&st, &pangu, &to_wire(mig), "", &block("301"))
+        let out = seal_migration(&st, &pangu, &to_wire(mig), &a11::I128::ZERO, &block("301"))
             .expect("盘古通道封存不得要求设备身份");
         let ServerMsg::MigrationState { stage, .. } = &out[0] else {
             panic!("回执类型错误");
@@ -1736,7 +1736,7 @@ mod tests {
             )
             .unwrap();
         }
-        let err = seal_migration(&st, &receiver, &to_wire(mig), guid, &block("302")).unwrap_err();
+        let err = seal_migration(&st, &receiver, &to_wire(mig), &guid, &block("302")).unwrap_err();
         assert!(
             format!("{err:#}").contains("未记录老终端"),
             "非盘古通道缺终端应被拒：{err:#}"
@@ -1751,12 +1751,12 @@ mod tests {
     fn reject_leaves_resource_untouched() {
         let (st, dir) = slim_state("reject");
         add_user(&st, 500, "IT管理员");
-        add_terminal(&st, 1001, "11111111-1111-1111-1111-111111111111", a11::db::PANGU_ID);
-        add_terminal(&st, 1002, "22222222-2222-2222-2222-222222222222", 500);
+        add_terminal(&st, 1001, a11::I128::from_hex("11111111-1111-1111-1111-111111111111"), a11::db::PANGU_ID);
+        add_terminal(&st, 1002, a11::I128::from_hex("22222222-2222-2222-2222-222222222222"), 500);
         add_resource(&st, 2002, "res_hr");
         let pangu = session_of(&st, "11");
         let out =
-            propose_migration(&st, &pangu, &to_wire(2002), "500", "", "", "不需要").unwrap();
+            propose_migration(&st, &pangu, &to_wire(2002), "500", "", &a11::I128::ZERO, "不需要").unwrap();
         let mig = mig_id_of(&out);
         let receiver = session_of(&st, "500");
         let out = reject_migration(&st, &receiver, &to_wire(mig), "人员未到位").unwrap();
@@ -1776,7 +1776,7 @@ mod tests {
         let fstate = flow_engine::flow_state(&st, mig).unwrap().unwrap();
         assert_eq!(fstate, flow_engine::FLOW_ABANDONED);
         // 拒收后可以有新单
-        assert!(propose_migration(&st, &pangu, &to_wire(2002), "500", "", "", "").is_ok());
+        assert!(propose_migration(&st, &pangu, &to_wire(2002), "500", "", &a11::I128::ZERO, "").is_ok());
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1787,22 +1787,22 @@ mod tests {
         let (st, dir) = slim_state("guards");
         add_user(&st, 500, "IT管理员");
         add_user(&st, 501, "无设备的人");
-        add_terminal(&st, 1001, "11111111-1111-1111-1111-111111111111", a11::db::PANGU_ID);
-        add_terminal(&st, 1002, "22222222-2222-2222-2222-222222222222", 500);
+        add_terminal(&st, 1001, a11::I128::from_hex("11111111-1111-1111-1111-111111111111"), a11::db::PANGU_ID);
+        add_terminal(&st, 1002, a11::I128::from_hex("22222222-2222-2222-2222-222222222222"), 500);
         add_resource(&st, 2003, "res_it");
 
         let not_owner = session_of(&st, "500");
-        let err = propose_migration(&st, &not_owner, &to_wire(2003), "500", "", "", "")
+        let err = propose_migration(&st, &not_owner, &to_wire(2003), "500", "", &a11::I128::ZERO, "")
             .unwrap_err();
         assert!(format!("{err:#}").contains("只有资源拥有者"), "{err:#}");
 
         let pangu = session_of(&st, "11");
         for bad in ["1", "11"] {
-            let err = propose_migration(&st, &pangu, &to_wire(2003), bad, "", "", "")
+            let err = propose_migration(&st, &pangu, &to_wire(2003), bad, "", &a11::I128::ZERO, "")
                 .unwrap_err();
             assert!(format!("{err:#}").contains("占位"), "{err:#}");
         }
-        let err = propose_migration(&st, &pangu, &to_wire(2003), "501", "", "", "")
+        let err = propose_migration(&st, &pangu, &to_wire(2003), "501", "", &a11::I128::ZERO, "")
             .unwrap_err();
         assert!(
             format!("{err:#}").contains("还没有经 IT 确认的终端"),

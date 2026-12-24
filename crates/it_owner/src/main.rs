@@ -76,7 +76,7 @@ fn print_help() {
            --dry-run           只打印结果，不写文件\n\
            --list-fields       打印内置标准字段词典（无需模型）\n\
            --managed           受管模式：被女娲拉起，走 stdio 协议循环\n\n\
-         图形界面：it_owner-gui（双击运行，选文件、点按钮即可）"
+         注：独立 GUI 已弃用，女娲内 IT 编辑走网页表单（it_draft_load / it_draft_save）"
     );
 }
 
@@ -84,8 +84,8 @@ fn main() -> Result<()> {
     let args = parse_args()?;
 
     // 受管模式：被女娲宿主拉起，走 stdio 换行 JSON 协议循环。
-    // CLI 版不拉 GUI 窗口（窗口能力在 it_owner-gui），收到 OpenWindow 时只记审计、
-    // 不往 stdout 写任何内容（stdout 是协议通道）。
+    // 独立 GUI 已弃用，收到 OpenWindow 时只记审计、不往 stdout 写任何内容
+    // （stdout 是协议通道）。
     if args.managed {
         return it_owner::serve_managed(|_input, _model_dir| Ok(()))
             .map_err(|e| anyhow::anyhow!("受管协议循环异常：{e}"));

@@ -6,7 +6,7 @@
 //! - **启动**：三类资源（hr / it / identity）初始 own 全挂 0 号（服务端
 //!   `api_resource::ensure_tables` / 本模块 [`ensure_block_readers`] 播种）；
 //! - **传承**：移交模块把 own 从 0 号改到真实拥有人——
-//!   身份库 → 保存它的服务器（`Server:id`，[`IdKind::Server`] + time-id 生成）、
+//!   资源调度中心 → 保存它的服务器（`Server:id`，[`IdKind::Server`] + time-id 生成）、
 //!   HR → HR 拥有者账号（User + 设备绑权）、IT → IT管理员账号（与人事类似）。
 //!
 //! 移交是起源者的主动传承、不是放权；0 号始终是万物的起点与最终溯源。
@@ -40,7 +40,7 @@ pub const ROLE_READ: i64 = 2;
 /// 一次移交的结果（三类资源的最终拥有人）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransferReport {
-    /// 身份库的最终拥有人：新生成的 `Server:id`。
+    /// 资源调度中心的最终拥有人：新生成的 `Server:id`。
     pub server_id: i64,
     /// HR 资源的最终拥有人（HR 拥有者账号）。
     pub hr_owner: i64,
@@ -241,7 +241,7 @@ fn write_transfer_audit(conn: &Connection, rep: &TransferReport) -> Result<()> {
     let mut ids = SystemTimeId::new(0);
     let id = ids.next_id(IdKind::LogAudit).as_i64();
     let detail = format!(
-        "盘古移交模块：own 从 PANGU 传承——身份库→Server:{}、HR→{}、IT→{}",
+        "盘古移交模块：own 从 PANGU 传承——资源调度中心→Server:{}、HR→{}、IT→{}",
         rep.server_id, rep.hr_owner, rep.it_owner
     );
     conn.execute(

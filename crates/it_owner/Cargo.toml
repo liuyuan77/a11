@@ -1,9 +1,9 @@
 # it_owner：信息设备台账智能对齐工具（大赛演示子程序）
 #
-# 两个入口，共用 lib.rs 核心链路：
-#   it_owner     — CLI（大赛演示脚本、批处理）
-#   it_owner-gui — 独立 GUI 离线版（双击运行，选文件、点按钮）
-# 与 collector（原 asset）完全隔离：不依赖 a11-terminal 采集、不上传、不碰 nvwa。collector 本体一行不动。
+# 单一 CLI 入口（it_owner.exe），核心链路在 lib.rs；
+# 独立 GUI（原 it_owner-gui）已于 2026-12-24 弃用并从代码/发版链移除，
+# 女娲内 IT 编辑改用网页三列表单（it_draft_load / it_draft_save，底层复用 a11::it_flow）。
+# 与 collector（原 asset）完全隔离：不依赖 a11-terminal 采集、不上传、不碰 nvwa。
 #
 # 链路：读 Excel → 字段语义对齐 → 品牌型号归一 → 置信度标记 → 导出标准表 / 报告。
 
@@ -21,10 +21,6 @@ path = "src/lib.rs"
 name = "it_owner"
 path = "src/main.rs"
 
-[[bin]]
-name = "it_owner-gui"
-path = "src/gui.rs"
-
 [dependencies]
 a11-core.workspace = true
 a11-plugin.workspace = true
@@ -34,6 +30,3 @@ calamine.workspace = true
 rust_xlsxwriter.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# GUI 离线版：eframe/egui 与 collector 同版本（0.31），rfd 走 workspace 已有依赖
-eframe = "0.31"
-rfd.workspace = true

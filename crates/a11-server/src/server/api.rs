@@ -152,7 +152,7 @@ pub(crate) fn handle_msg(
             api_sync::pull_hr_blocks(state, session, &since, limit)
         }
 
-        // IT 资源增量 + 身份库副本增量（服务器读者投影底座）
+        // IT 资源增量 + 资源调度中心副本增量（服务器读者投影底座）
         ClientMsg::PushItDelta { machine_guid, delta } => {
             api_resource::push_it_block(state, session, &machine_guid, &delta)
         }

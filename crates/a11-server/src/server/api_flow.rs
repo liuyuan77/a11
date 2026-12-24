@@ -33,13 +33,12 @@ use a11::util::{to_raw, to_wire};
 
 use crate::flow_engine::{self, FlowSpec};
 use crate::state::{AppState, Session};
-use crate::util::guid_text_to_blob;
 
 /// 流程 payload：终端确认要带的东西（全量包 + 基线 + 采集设备 + 自荐归属）。
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ConfirmPayload {
-    /// 被确认设备的 machine_guid（线上文本）
-    machine_guid: String,
+    /// 被确认设备的 machine_guid（I128 线上串）
+    machine_guid: a11::I128,
     /// 基线游标（增量的起点 id），供拥有者设备做三方合并的 merge-base。
     base: String,
     delta: Delta,
@@ -75,11 +74,11 @@ fn receiver_of(state: &AppState) -> Result<i64> {
 ///
 /// 这是「IT 不确认不入库」的执行点：只有 `terminals` 里的设备才算已入库；
 /// 暂存行只能走流程，不能写资源、不能绑定、不能离线。
-fn device_state(state: &AppState, machine_guid: &str) -> Result<(i64, bool)> {
-    if machine_guid.trim().is_empty() {
+fn device_state(state: &AppState, machine_guid: &a11::I128) -> Result<(i64, bool)> {
+    if machine_guid.is_zero() {
         return Err(anyhow!("设备未认可：缺少 machine_guid"));
     }
-    let guid = guid_text_to_blob(machine_guid.trim());
+    let guid = machine_guid.to_sql();
     let db = state.db.lock().unwrap();
     let in_ledger: Option<i64> = db
         .query_row(
@@ -111,14 +110,14 @@ fn device_state(state: &AppState, machine_guid: &str) -> Result<(i64, bool)> {
 ///
 /// 用户反复登录会反复后台提交；这里**更新原单**而不是新建，
 /// 免得 `flows` 只增不减、`pull_flows` 撞 200 条上限。
-fn active_flow_of_same(state: &AppState, machine_guid: &str, initiator: i64) -> Result<Option<i64>> {
+fn active_flow_of_same(state: &AppState, machine_guid: &a11::I128, initiator: i64) -> Result<Option<i64>> {
     let rows = flow_engine::flow_active_by_type(state, flow_engine::TYPE_IT_ASSET_CONFIRM)?;
     for f in rows {
         if f.owner_id != initiator {
             continue;
         }
         if let Ok(p) = ConfirmPayload::parse(&f.content) {
-            if p.machine_guid == machine_guid {
+            if p.machine_guid == *machine_guid {
                 return Ok(Some(f.id));
             }
         }
@@ -132,7 +131,7 @@ fn active_flow_of_same(state: &AppState, machine_guid: &str, initiator: i64) -> 
 /// 直接改状态而不走 `abandon_flow`，是因为新发起人不是旧单的 initiator，
 /// 引擎的权限校验（by==holder||by==initiator）会拒绝——这是系统级的取代，
 /// 不是人工作废。只改状态与时间轴，**不删行**（作废是事实，不是抹除）。
-fn supersede_others(state: &AppState, machine_guid: &str, by: i64, keep: i64) -> Result<usize> {
+fn supersede_others(state: &AppState, machine_guid: &a11::I128, by: i64, keep: i64) -> Result<usize> {
     let pending = flow_engine::flow_active_by_type(state, flow_engine::TYPE_IT_ASSET_CONFIRM)?;
     let mut n = 0usize;
     for f in pending {
@@ -140,7 +139,7 @@ fn supersede_others(state: &AppState, machine_guid: &str, by: i64, keep: i64) ->
             continue;
         }
         if let Ok(p) = ConfirmPayload::parse(&f.content) {
-            if p.machine_guid == machine_guid {
+            if p.machine_guid == *machine_guid {
                 let now = a11::util::datetime_i64();
                 let db = state.db.lock().unwrap();
                 flow_engine::flow_mark_closed_in(
@@ -164,21 +163,21 @@ fn supersede_others(state: &AppState, machine_guid: &str, by: i64, keep: i64) ->
 pub(crate) fn submit_flow(
     state: &AppState,
     session: &Arc<Session>,
-    machine_guid: &str,
+    machine_guid: &a11::I128,
     block: &Delta,
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
     let me_raw = to_raw(&me)?;
-    if machine_guid.trim().is_empty() {
+    if machine_guid.is_zero() {
         return Err(anyhow!("设备未认可：缺少 machine_guid"));
     }
     let count: usize = block.into_value::<Vec<RawChange>>()?.len();
     if count == 0 {
         return Err(anyhow!("流程不能为空（无采集变更）"));
     }
-    let guid = machine_guid.trim();
+    let guid = *machine_guid;
     // 必须先握手：没有暂存行/台账行就无从确认这是哪台机器。
-    let (tid, in_ledger) = device_state(state, guid)?;
+    let (tid, in_ledger) = device_state(state, &guid)?;
 
     let receiver = receiver_of(state)?;
     let it_res = crate::api_resource::RES_IT;
@@ -186,7 +185,7 @@ pub(crate) fn submit_flow(
     let owner_candidate = if me_raw == a11::db::ASSET_ANON_ID { 0 } else { me_raw };
 
     let payload = serde_json::to_string(&ConfirmPayload {
-        machine_guid: guid.to_string(),
+        machine_guid: guid,
         base: block_id_to_wire(block.id.time_bits()),
         delta: block.clone(),
         submitter: me_raw,
@@ -195,7 +194,7 @@ pub(crate) fn submit_flow(
     })?;
 
     // ① 自己已有同设备在途单 → 更新内容，不新建（反复登录不刷单）。
-    if let Some(fid) = active_flow_of_same(state, guid, me_raw)? {
+    if let Some(fid) = active_flow_of_same(state, &guid, me_raw)? {
         {
             let db = state.db.lock().unwrap();
             flow_engine::flow_set_content_in(&db, fid, &payload)?;
@@ -224,7 +223,7 @@ pub(crate) fn submit_flow(
     }
 
     // ② 让别人（上一个登录人）的在途单作废，同设备只留这一份。
-    let superseded = supersede_others(state, guid, me_raw, 0)?;
+    let superseded = supersede_others(state, &guid, me_raw, 0)?;
     let flow_id = flow_engine::open_flow(
         state,
         &FlowSpec {
@@ -342,7 +341,7 @@ fn decide_owner(
         |r| r.get(0),
     )?;
     if exists == 0 {
-        return Err(anyhow!("拥有者 {} 不存在于身份库用户表", to_wire(owner)));
+        return Err(anyhow!("拥有者 {} 不存在于资源调度中心用户表", to_wire(owner)));
     }
     Ok(owner)
 }
@@ -365,12 +364,12 @@ pub(crate) fn resolve_flow(
     state: &AppState,
     session: &Arc<Session>,
     flow_id: &str,
-    machine_guid: &str,
+    machine_guid: &a11::I128,
     block: &Delta,
     owner_wire: &str,
 ) -> Result<Vec<ServerMsg>> {
     let uploader = session.current_uid()?;
-    if machine_guid.trim().is_empty() {
+    if machine_guid.is_zero() {
         return Err(anyhow!("设备未认可：缺少 machine_guid"));
     }
     let me_raw = to_raw(&session.current_uid()?)?;
@@ -406,7 +405,7 @@ pub(crate) fn resolve_flow(
         }
         let payload = ConfirmPayload::parse(&raw)?;
         let owner = decide_owner(&tx, requested, &payload, initiator)?;
-        let guid = guid_text_to_blob(&payload.machine_guid);
+        let guid = payload.machine_guid.to_sql();
 
         // ① 设备是否已入库；未入库则从暂存搬行（同一事务，要么全成要么全退）。
         let known: Option<i64> = tx
@@ -483,7 +482,7 @@ pub(crate) fn resolve_flow(
                 rid_wire,
                 block_id_to_wire(block.id.time_bits()),
                 block_id_to_wire(block.next_id.time_bits()),
-                block_json, machine_guid, uploader, now
+                block_json, machine_guid.to_wire(), uploader, now
             ],
         )?;
         // ④ 关单，棒回发起人。
@@ -625,11 +624,11 @@ mod tests {
         s
     }
 
-    fn hello_msg(guid: &str) -> ClientMsg {
+    fn hello_msg(guid: a11::I128) -> ClientMsg {
         ClientMsg::TerminalHello {
-            machine_guid: guid.to_string(),
-            system_uuid: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_string(),
-            cpu: "BFEBFBFF000A0655".to_string(),
+            machine_guid: guid,
+            system_uuid: a11::I128::from_hex("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+            cpu: a11::I64::from_hex("BFEBFBFF000A0655"),
             cpu_model: "i7-12700".to_string(),
             macs: vec!["AA-BB-CC-DD-EE-FF".to_string()],
             disk_serials: vec!["DISK001".to_string()],
@@ -671,7 +670,7 @@ mod tests {
         }
 
         // ① 握手：只进暂存
-        let guid = "11111111-2222-3333-4444-555555555555";
+        let guid = a11::I128::from_hex("11111111-2222-3333-4444-555555555555");
         let tid = ack_tid(&crate::api_terminal::terminal_hello(&st, &hello_msg(guid), "127.0.0.1").unwrap());
         {
             let db = st.db.lock().unwrap();
@@ -684,7 +683,7 @@ mod tests {
         // ② 张三（第一登录人）提交
         let s100 = session_of(&st, "100");
         let block = device_block(tid, a11::util::datetime_i64());
-        let out = submit_flow(&st, &s100, guid, &block).unwrap();
+        let out = submit_flow(&st, &s100, &guid, &block).unwrap();
         let flow_id = match &out[0] {
             ServerMsg::FlowSubmitted { flow_id, .. } => flow_id.clone(),
             _ => panic!("期望 FlowSubmitted"),
@@ -708,7 +707,7 @@ mod tests {
             &st,
             &s200,
             &flow_id,
-            "99999999-8888-7777-6666-555555555555",
+            &a11::I128::from_hex("99999999-8888-7777-6666-555555555555"),
             &block,
             &to_wire(300),
         )
@@ -769,8 +768,8 @@ mod tests {
         // 未绑定时：列得出来（等着勾选）
         assert!(crate::api_resource::list_unbound_resources(&st, &s300).unwrap().len() >= 1);
         // 设备已归李四，张三有资源也绑不上这台机器
-        assert!(crate::api_resource::bind_resource(&st, &s100, &mine.to_string(), guid).is_err());
-        crate::api_resource::bind_resource(&st, &s300, &mine.to_string(), guid).unwrap();
+        assert!(crate::api_resource::bind_resource(&st, &s100, &mine.to_string(), &guid).is_err());
+        crate::api_resource::bind_resource(&st, &s300, &mine.to_string(), &guid).unwrap();
         {
             let db = st.db.lock().unwrap();
             let t: i64 = db
@@ -779,7 +778,7 @@ mod tests {
             assert_eq!(t, tid, "绑定后修改终端 = 当前设备");
         }
         // IT 的资源不归李四，绑不上
-        assert!(crate::api_resource::bind_resource(&st, &s300, &to_wire(it_res), guid).is_err());
+        assert!(crate::api_resource::bind_resource(&st, &s300, &to_wire(it_res), &guid).is_err());
 
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
@@ -799,17 +798,17 @@ mod tests {
             )
             .unwrap();
         }
-        let guid = "22222222-3333-4444-5555-666666666666";
+        let guid = a11::I128::from_hex("22222222-3333-4444-5555-666666666666");
         let tid = ack_tid(&crate::api_terminal::terminal_hello(&st, &hello_msg(guid), "127.0.0.1").unwrap());
         let s1 = session_of(&st, "1");
         let block = device_block(tid, a11::util::datetime_i64());
-        let out = submit_flow(&st, &s1, guid, &block).unwrap();
+        let out = submit_flow(&st, &s1, &guid, &block).unwrap();
         let flow_id = match &out[0] {
             ServerMsg::FlowSubmitted { flow_id, .. } => flow_id.clone(),
             _ => panic!(),
         };
         let s200 = session_of(&st, "200");
-        let confirm = resolve_flow(&st, &s200, &flow_id, "33333333-4444-5555-6666-777777777777", &block, "");
+        let confirm = resolve_flow(&st, &s200, &flow_id, &a11::I128::from_hex("33333333-4444-5555-6666-777777777777"), &block, "");
         assert!(confirm.is_err(), "1 号无自荐，必须指定拥有者");
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
@@ -818,7 +817,7 @@ mod tests {
     #[test]
     fn payload_roundtrip_keeps_block_and_owner() {
         let raw = serde_json::to_string(&ConfirmPayload {
-            machine_guid: "guid-1".to_string(),
+            machine_guid: a11::I128::from_hex("11111111-2222-3333-4444-555555555555"),
             base: "100".to_string(),
             delta: sample_block(),
             submitter: 42,
@@ -827,7 +826,7 @@ mod tests {
         })
         .unwrap();
         let p = ConfirmPayload::parse(&raw).unwrap();
-        assert_eq!(p.machine_guid, "guid-1");
+        assert_eq!(p.machine_guid, a11::I128::from_hex("11111111-2222-3333-4444-555555555555"));
         assert_eq!(p.base, "100");
         assert_eq!(p.delta.id.time_bits(), 100);
         let changes: Vec<RawChange> = p.delta.into_value().unwrap();
@@ -840,7 +839,7 @@ mod tests {
     fn legacy_payload_without_submitter_still_parses() {
         // 旧版 asset 发的负载没有新增字段：默认 0，不能因此解析失败。
         let raw = serde_json::json!({
-            "machine_guid": "g", "base": "1",
+            "machine_guid": "11111111-2222-3333-4444-555555555555", "base": "1",
             "delta": {"resource_id": "1", "id": "1", "next_id": "2", "payload": "[]"}
         })
         .to_string();
@@ -855,7 +854,7 @@ mod tests {
         let (st, dir) = slim_state("owner_rule");
         add_user(&st, 100, "张三");
         let payload = ConfirmPayload {
-            machine_guid: "g".to_string(),
+            machine_guid: a11::I128::from_hex("11111111-2222-3333-4444-555555555555"),
             base: "1".to_string(),
             delta: sample_block(),
             submitter: a11::db::ASSET_ANON_ID,

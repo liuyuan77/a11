@@ -13,6 +13,8 @@
 //! - 锚点大面积不吻合 = 新设备（pending，兜底权限）
 //! **异常不自动断权，处理权在 IT**：review 只是标记，confirmed 权限保持。
 
+use crate::{I128, I64};
+
 /// 兜底设备 id（IdKind::Terminal = 0x0001 + time 位全 0），协议内置哨兵：
 /// MachineGuid 缺失时服务端直接回这个 id + `status=builtin` + 拒绝离线，
 /// **不落库、不属于任何人**，终端表只存真实设备。
@@ -88,26 +90,31 @@ pub fn state_mark_soft_id_changed(state: i64) -> i64 {
 // 指纹规范化
 // ============================================================
 
-/// GUID / UUID 规范化：小写去空格；占位值（全 0 / 全 F / 哨兵）一律视为空。
+/// GUID / UUID 规范化：`&str`（GUID 文本或 I128 线上 base64）→ `I128`；
+/// 占位值（全 0 / 全 F / SMBIOS 哨兵）一律归为 `I128::ZERO`（缺席）。
 ///
 /// 采集端已把无效 UUID 归一为 nil；这里再兜底一次全 0 / 全 F / 哨兵形态，
 /// 防止旧客户端直接传字符串。大小写不敏感（Windows 注册表常见大写）。
-pub fn normalize_guid(s: &str) -> String {
-    let t = s.trim().to_lowercase();
-    if t.is_empty() {
-        return String::new();
+pub fn normalize_guid(s: &str) -> I128 {
+    let raw = s.trim();
+    if raw.is_empty() {
+        return I128::ZERO;
     }
-    let hex: String = t.chars().filter(|c| c.is_ascii_hexdigit()).collect();
-    if hex.len() != 32 {
-        return String::new(); // 非标准 UUID 形态，视为缺失
+    // base64 大小写敏感，必须先按原样试解，再走十六进制/GUID 文本的小写归一。
+    let x = I128::from_base64(raw)
+        .or_else(|| I128::from_hex_strict(&raw.to_lowercase()))
+        .unwrap_or(I128::ZERO);
+    normalize_guid_i128(x)
+}
+
+/// 从数据库 / 采集读出的 `I128` 再兜底一次占位值（全 0 / 全 F / SMBIOS 哨兵）。
+pub fn normalize_guid_i128(v: I128) -> I128 {
+    match v.to_hex().as_str() {
+        "00000000000000000000000000000000"
+        | "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+        | "03000200040005000006000700080009" => I128::ZERO,
+        _ => v,
     }
-    if hex.chars().all(|c| c == '0') || hex.chars().all(|c| c == 'f') {
-        return String::new();
-    }
-    if t == "03000200-0400-0500-0006-000700080009" {
-        return String::new(); // SMBIOS 哨兵值
-    }
-    t
 }
 
 /// 序列号规范化：大写去空格（硬盘 SN 比对用）。
@@ -205,9 +212,12 @@ pub fn normalize_serials(items: &[String]) -> String {
 /// 已入库（或新上报）的五条辅助锚点（已规范化；终端 id 是独立第一锚点）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Anchors {
-    pub machine_guid: String,
-    pub system_uuid: String,
-    pub cpu: String,
+    /// MachineGuid：I128 位模式（线上 base64、库中 BLOB(16) 小端，与 Id 类型隔离）。
+    pub machine_guid: I128,
+    /// System UUID：I128 位模式（同 MachineGuid 口径）。
+    pub system_uuid: I128,
+    /// CPU 指纹锚点：I64 位模式（线上 base64，与 Id 类型隔离）。0 = 未采集到。
+    pub cpu: I64,
     pub mac_set: String,
     pub disk_serial_set: String,
 }
@@ -217,7 +227,24 @@ impl Anchors {
     pub fn new(
         machine_guid: &str,
         system_uuid: &str,
-        cpu: &str,
+        cpu: I64,
+        mac_set: &str,
+        disk_serial_set: &str,
+    ) -> Self {
+        Self::new_i128(
+            normalize_guid(machine_guid),
+            normalize_guid(system_uuid),
+            cpu,
+            mac_set,
+            disk_serial_set,
+        )
+    }
+
+    /// 已持有 `I128` 时的直接构造（仍做占位值兜底与集合规范化）。
+    pub fn new_i128(
+        machine_guid: I128,
+        system_uuid: I128,
+        cpu: I64,
         mac_set: &str,
         disk_serial_set: &str,
     ) -> Self {
@@ -225,9 +252,9 @@ impl Anchors {
             s.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
         };
         Self {
-            machine_guid: normalize_guid(machine_guid),
-            system_uuid: normalize_guid(system_uuid),
-            cpu: cpu.trim().to_string(),
+            machine_guid: normalize_guid_i128(machine_guid),
+            system_uuid: normalize_guid_i128(system_uuid),
+            cpu,
             // MAC 指纹存 i64 规范串，比对在 i64 层进行（非文本形态）。
             mac_set: normalize_macs_i64(&list(mac_set)),
             disk_serial_set: normalize_serials(&list(disk_serial_set)),
@@ -238,6 +265,14 @@ impl Anchors {
     fn is_blank(s: &str) -> bool {
         s.trim().is_empty()
     }
+
+    fn guid_blank(v: I128) -> bool {
+        v.is_zero()
+    }
+
+    fn cpu_blank(v: I64) -> bool {
+        v.as_i64() == 0
+    }
 }
 
 /// 锚点差异清单：stored（库内）与 fp（本次上报）不一致的主锚点字段名。
@@ -245,13 +280,13 @@ impl Anchors {
 /// `machine_guid` 只在重装路径比较（Known 路径 MachineGuid 必然相等）。
 pub fn anchor_changes(stored: &Anchors, fp: &Anchors) -> Vec<&'static str> {
     let mut out = Vec::new();
-    if !Anchors::is_blank(&stored.system_uuid)
-        && !Anchors::is_blank(&fp.system_uuid)
+    if !Anchors::guid_blank(stored.system_uuid)
+        && !Anchors::guid_blank(fp.system_uuid)
         && stored.system_uuid != fp.system_uuid
     {
         out.push("system_uuid");
     }
-    if !Anchors::is_blank(&stored.cpu) && !Anchors::is_blank(&fp.cpu) && stored.cpu != fp.cpu {
+    if !Anchors::cpu_blank(stored.cpu) && !Anchors::cpu_blank(fp.cpu) && stored.cpu != fp.cpu {
         out.push("cpu");
     }
     if !Anchors::is_blank(&stored.mac_set)
@@ -276,15 +311,15 @@ pub fn anchor_changes(stored: &Anchors, fp: &Anchors) -> Vec<&'static str> {
 /// - **弱匹配**：CPU / MAC 集 / 硬盘序列号集中 ≥ 2 项吻合
 /// 空（未采集到）的项不参与比对，避免误判。
 pub fn anchors_likely_same(stored: &Anchors, fp: &Anchors) -> bool {
-    if !Anchors::is_blank(&stored.system_uuid)
-        && !Anchors::is_blank(&fp.system_uuid)
+    if !Anchors::guid_blank(stored.system_uuid)
+        && !Anchors::guid_blank(fp.system_uuid)
         && stored.system_uuid == fp.system_uuid
     {
         return true;
     }
     let mut weak = 0;
-    if !Anchors::is_blank(&stored.cpu)
-        && !Anchors::is_blank(&fp.cpu)
+    if !Anchors::cpu_blank(stored.cpu)
+        && !Anchors::cpu_blank(fp.cpu)
         && stored.cpu == fp.cpu
     {
         weak += 1;
@@ -317,12 +352,15 @@ mod tests {
 
     #[test]
     fn normalize_guid_rules() {
-        assert_eq!(normalize_guid(UUID_A_UP), UUID_A);
-        assert_eq!(normalize_guid(&format!("  {} ", UUID_A)), UUID_A);
-        assert_eq!(normalize_guid(""), ""); // 空 → 缺失（走兜底）
-        assert_eq!(normalize_guid("00000000-0000-0000-0000-000000000000"), "");
-        assert_eq!(normalize_guid("not-a-uuid"), "");
-        assert_eq!(normalize_guid("03000200-0400-0500-0006-000700080009"), "");
+        let want = I128::from_hex(UUID_A);
+        assert_eq!(normalize_guid(UUID_A_UP), want);
+        assert_eq!(normalize_guid(&format!("  {} ", UUID_A)), want);
+        assert_eq!(normalize_guid(&want.to_wire()), want); // I128 线上口径
+        assert_eq!(normalize_guid(""), I128::ZERO); // 空 → 缺失（走兜底）
+        assert_eq!(normalize_guid("00000000-0000-0000-0000-000000000000"), I128::ZERO);
+        assert_eq!(normalize_guid("FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"), I128::ZERO);
+        assert_eq!(normalize_guid("not-a-uuid"), I128::ZERO);
+        assert_eq!(normalize_guid("03000200-0400-0500-0006-000700080009"), I128::ZERO);
     }
 
     #[test]
@@ -357,8 +395,8 @@ mod tests {
         );
         assert_eq!(normalize_macs_i64(&["AA-BB-CC".into()]), "");
         // 与库内 load_terminal_macs 同口径：Anchors 两侧都是 i64 串。
-        let s = Anchors::new("g", "u", "cpu", "AA-BB-CC-DD-EE-FF", "");
-        let f = Anchors::new("g", "u", "cpu", "aa:bb:cc:dd:ee:ff", "");
+        let s = Anchors::new("g", "u", I64::from_i64(1), "AA-BB-CC-DD-EE-FF", "");
+        let f = Anchors::new("g", "u", I64::from_i64(1), "aa:bb:cc:dd:ee:ff", "");
         assert_eq!(s.mac_set, f.mac_set);
     }
 
@@ -372,27 +410,27 @@ mod tests {
 
     #[test]
     fn anchor_changes_detected() {
-        let stored = Anchors::new("g1", UUID_A, "i5-5200U", "AA-BB-CC-DD-EE-FF", "DSK1");
-        let same = Anchors::new("g1", UUID_A_UP, "i5-5200U", "aa:bb:cc:dd:ee:ff", "dsk1");
+        let stored = Anchors::new("g1", UUID_A, I64::from_i64(1), "AA-BB-CC-DD-EE-FF", "DSK1");
+        let same = Anchors::new("g1", UUID_A_UP, I64::from_i64(1), "aa:bb:cc:dd:ee:ff", "dsk1");
         assert!(anchor_changes(&stored, &same).is_empty()); // 大小写差异不算变化
 
-        let diff = Anchors::new("g1", UUID_A, "i7-12700K", "AA-BB-CC-DD-EE-FF", "DSK1");
+        let diff = Anchors::new("g1", UUID_A, I64::from_i64(2), "AA-BB-CC-DD-EE-FF", "DSK1");
         assert_eq!(anchor_changes(&stored, &diff), vec!["cpu"]);
     }
 
     #[test]
     fn anchors_likely_same_rules() {
         // 强匹配：System UUID 相等
-        let s = Anchors::new("g1", UUID_A, "cpuA", "AA-BB-CC-DD-EE-FF", "D1");
-        let f = Anchors::new("g2", UUID_A, "cpuB", "11-22-33-44-55-66", "D2");
+        let s = Anchors::new("g1", UUID_A, I64::from_i64(1), "AA-BB-CC-DD-EE-FF", "D1");
+        let f = Anchors::new("g2", UUID_A, I64::from_i64(2), "11-22-33-44-55-66", "D2");
         assert!(anchors_likely_same(&s, &f));
 
         // 弱匹配：cpu + mac 两项吻合
-        let f = Anchors::new("g2", "", "cpuA", "aa:bb:cc:dd:ee:ff", "D2");
+        let f = Anchors::new("g2", "", I64::from_i64(1), "aa:bb:cc:dd:ee:ff", "D2");
         assert!(anchors_likely_same(&s, &f));
 
         // 单项弱匹配不足
-        let f = Anchors::new("g2", "", "cpuA", "11-22-33-44-55-66", "D2");
+        let f = Anchors::new("g2", "", I64::from_i64(1), "11-22-33-44-55-66", "D2");
         assert!(!anchors_likely_same(&s, &f));
 
         // 全空锚点不误判

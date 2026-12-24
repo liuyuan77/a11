@@ -16,6 +16,9 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+/// 设备信息登记表.xlsx 共享写出（collector 与女娲 IT 本地库导出共用）。
+pub mod ledger_xlsx;
+
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
@@ -25,16 +28,19 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 use a11::model::{SystemTimeId, ClientMsg, IdKind};
 use a11::rusqlite::{params, Connection};
+use a11::{I128, I64};
 use a11::terminal::terminal_kind_code_from_text;
 
 /// 本机资产指纹（未规范化原值），字段与 `terminals` 台账 / `TerminalHello` 一一对应。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct LocalTerminal {
-    pub machine_guid: String,
-    pub system_uuid: String,
-    /// ProcessorId 十六进制串（认定锚点，16 位 hex）；库内以 i64 位模式压缩存储。
-    pub cpu: String,
+    /// MachineGuid：I128 位模式（采集源 GUID 文本解析；库内 BLOB(16) 小端、线上 base64）。
+    pub machine_guid: I128,
+    /// System UUID：I128 位模式（同 MachineGuid 口径）。
+    pub system_uuid: I128,
+    /// CPU 指纹锚点：采集源 hex 解析为 I64；库内 INTEGER、线上 base64，与 Id 类型隔离。
+    pub cpu: I64,
     /// CPU 完整型号（展示用，如 `Intel(R) Core(TM) i5-4590 CPU @ 3.30GHz`），不参与认定。
     pub cpu_model: String,
     /// 逗号分隔的 MAC 集
@@ -60,9 +66,9 @@ fn parse_kv(text: &str, d: &mut LocalTerminal) {
         let Some((k, v)) = line.split_once('=') else { continue };
         let (k, v) = (k.trim(), v.trim());
         match k {
-            "machine_guid" => d.machine_guid = v.to_string(),
-            "system_uuid" => d.system_uuid = v.to_string(),
-            "cpu" => d.cpu = v.to_string(),
+            "machine_guid" => d.machine_guid = a11::terminal::normalize_guid(v),
+            "system_uuid" => d.system_uuid = a11::terminal::normalize_guid(v),
+            "cpu" => d.cpu = I64::from_hex(v),
             "cpu_model" => d.cpu_model = v.to_string(),
             "macs" => d.mac_set = v.to_string(),
             "disks" => d.disk_serial_set = v.to_string(),
@@ -297,12 +303,21 @@ pub fn collect() -> LocalTerminal {
 }
 
 impl LocalTerminal {
+    /// 采集侧逗号分隔串 → 字符串数组（集合）：去空项与两端空白，保留无线 MAC 前缀。
+    fn csv_list(s: &str) -> Vec<String> {
+        s.split(',')
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
     /// 五个辅助锚点走与 `terminal_hello` 相同的规范化，保证后续握手能命中本机记录。
     pub fn anchors(&self) -> a11::terminal::Anchors {
-        a11::terminal::Anchors::new(
-            &self.machine_guid,
-            &self.system_uuid,
-            &self.cpu,
+        a11::terminal::Anchors::new_i128(
+            self.machine_guid,
+            self.system_uuid,
+            self.cpu,
             &self.mac_set,
             &self.disk_serial_set,
         )
@@ -310,20 +325,13 @@ impl LocalTerminal {
 
     /// 组装 `terminal_hello` 报文（可直接作为 `/api/cmd` 的请求体序列化）。
     pub fn client_msg(&self) -> ClientMsg {
-        fn list(s: &str) -> Vec<String> {
-            s.split(',')
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .map(str::to_string)
-                .collect()
-        }
         ClientMsg::TerminalHello {
-            machine_guid: self.machine_guid.clone(),
-            system_uuid: self.system_uuid.clone(),
-            cpu: self.cpu.clone(),
+            machine_guid: self.machine_guid,
+            system_uuid: self.system_uuid,
+            cpu: self.cpu,
             cpu_model: self.cpu_model.clone(),
-            macs: list(&self.mac_set),
-            disk_serials: list(&self.disk_serial_set),
+            macs: Self::csv_list(&self.mac_set),
+            disk_serials: Self::csv_list(&self.disk_serial_set),
             brand_model: self.brand_model.clone(),
             terminal_kind: self.terminal_kind,
             memory: self.memory.clone(),
@@ -335,21 +343,24 @@ impl LocalTerminal {
         }
     }
 
-    /// 采集数据 JSON（IT 协议固定列）：终端确认流程 payload 的**唯一真源**。
+    /// 采集数据 JSON（IT 协议机器采集列）：终端确认流程 payload 的**唯一真源**。
     ///
     /// 与 `submit_flow` 发给服务器的采集增量逐字段、逐编码一致：
-    /// 机器采集字段机器填，人工确认字段留空 / 0——导出与发送共用这一份，杜绝两处漂移。
+    /// 只含机器采集字段（14 键：11 个标量 + `macs` / `disks` / `monitors` 三个集合），
+    /// 人工资产字段（序号 / 资产编号 / 密级 / 用途 / 放置地点 / 使用情况 / 购机日期）
+    /// 不由采集口填写，由 IT 在女娲 IT 表单补录；导出与发送共用这一份，杜绝两处漂移。
+    /// `__rid` 不在采集 payload 重复——行归属由 `terminal_id` 表达，
+    /// 协议层 `ROW_ID_KEY` 仍供 IT 0 包 / 增量链使用。
     /// （`terminal_id` 仅作台账行归属，导出时以 0 占位，见 [`Self::export_data_json`]。）
     pub fn asset_payload(&self, terminal_id: i64) -> serde_json::Value {
         serde_json::json!({
-            "__rid": terminal_id,
             "terminal_id": terminal_id,
             // 三个认定锚点：IT 确认流程按 TERMINAL_COLUMNS 逐列取值，缺列会显示为空。
-            // machine_guid/system_uuid 传 36 字符 GUID 文本（db_value 会转 BLOB(16)）；
-            // cpu 传 i64 位模式（hex 串经 cpu_hex_to_i64 编码，与 terminals.cpu 一致）。
-            "machine_guid": self.machine_guid,
-            "system_uuid": self.system_uuid,
-            "cpu": a11::util::cpu_hex_to_i64(&self.cpu),
+            // machine_guid/system_uuid 按 I128 线上口径传 base64（db_value 还原 BLOB(16) 小端）；
+            // cpu 按 I64 线上口径传 base64 不透明串（FlowDraft 解析时还原 i64 位模式）。
+            "machine_guid": self.machine_guid.to_wire(),
+            "system_uuid": self.system_uuid.to_wire(),
+            "cpu": self.cpu.to_wire(),
             "cpu_model": self.cpu_model,
             "brand_model": self.brand_model,
             "terminal_kind": self.terminal_kind,
@@ -357,19 +368,15 @@ impl LocalTerminal {
             "gpu": self.gpu,
             "os_version": self.os_version,
             "os_install_time": a11::util::datetime_i64_from_text(&self.os_install_time),
-            // 人工确认字段：留空待 IT 补
-            "no": 0,
-            "asset_no": "",
-            "security_level": "",
-            "usage": "",
-            "location": "",
-            "usage_state": "",
-            "purchase_date": 0,
+            // 三个集合：MAC 集 / 硬盘序列号集 / 显示器名集，JSON 数组表达，无数据为 []。
+            "macs": Self::csv_list(&self.mac_set),
+            "disks": Self::csv_list(&self.disk_serial_set),
+            "monitors": Self::csv_list(&self.monitors),
         })
     }
 
     /// 离线「导出采集数据」：内容与终端确认流程 payload 完全一致（同一真源），
-    /// 仅 `terminal_id` / `__rid` 用 0 占位（导出时尚未 hello 认定设备）。
+    /// 仅 `terminal_id` 用 0 占位（导出时尚未 hello 认定设备）。
     pub fn export_data_json(&self) -> serde_json::Value {
         self.asset_payload(0)
     }
@@ -377,8 +384,8 @@ impl LocalTerminal {
     /// 组装终端确认流程的采集增量（collector / nvwa 共用，唯一一份）。
     ///
     /// - 资源 = 本机终端 id（hello 认定后的 `Terminal` 资源），op = 2（Update）；
-    /// - payload = [`Self::asset_payload`]（IT 协议固定列 JSON，与导出采集数据同真源）；
-    ///   人工确认字段一律留空 / 0——机器采集的字段机器填，人工字段 IT 填；
+    /// - payload = [`Self::asset_payload`]（IT 协议机器采集列 JSON，与导出采集数据同真源）；
+    ///   只含机器采集字段，人工字段不在采集口出现，由 IT 表单补录；
     /// - `id` / `end` = 当前北京时间 time-id（非全量包 `"0"`，不触发归档）。
     pub fn asset_block(&self, terminal_id: i64, now: i64) -> a11::model::Delta {
         use a11::model::{ChangeOp, Delta, IdKind, RawChange, SystemTimeId};
@@ -485,7 +492,7 @@ pub fn seed_local_terminal_with(
     source: &str,
     d: &LocalTerminal,
 ) -> Result<Option<String>> {
-    if d.machine_guid.trim().is_empty() {
+    if d.machine_guid.is_zero() {
         return Ok(None);
     }
     let a = d.anchors();
@@ -504,18 +511,18 @@ pub fn seed_local_terminal_with(
     );
 
     // ---- 路径一：MachineGuid 命中 → 刷新核对字段，锚点变化只标记待核实 ----
-    let hit: Option<(i64, String, String, i64, String)> = conn
+    let hit: Option<(i64, String, I64, i64, String)> = conn
         .query_row(
             "SELECT id, system_uuid, cpu, state, audit \
              FROM terminals WHERE machine_guid=?1",
-            params![a11::util::guid_text_to_blob(&a.machine_guid)],
+            params![a.machine_guid.to_sql()],
             |r| {
                 use a11::rusqlite::types::Value;
                 let uuid: Value = r.get(1)?;
                 let cpu: Value = r.get(2)?;
                 Ok((
                     r.get(0)?, a11::util::guid_hex_from_value(&uuid),
-                    a11::util::cpu_hex_from_value(&cpu), r.get(3)?, r.get(4)?,
+                    I64::from_sql(&cpu).unwrap_or_default(), r.get(3)?, r.get(4)?,
                 ))
             },
         )
@@ -524,7 +531,7 @@ pub fn seed_local_terminal_with(
     if let Some((tid, old_uuid, old_cpu, state, old_audit)) = hit {
         let old_macs = a11::db::load_terminal_macs(conn, tid)?;
         let old_disks = a11::db::load_terminal_disks(conn, tid)?;
-        let stored = a11::terminal::Anchors::new("", &old_uuid, &old_cpu, &old_macs, &old_disks);
+        let stored = a11::terminal::Anchors::new("", &old_uuid, old_cpu, &old_macs, &old_disks);
         let changes = a11::terminal::anchor_changes(&stored, &a);
         // 锚点变化 → bit0 核实异常；os_install_time 变化 → bit1 软件ID变化存疑。
         let mut new_state = a11::terminal::state_with_abnormal(state, !changes.is_empty());
@@ -538,9 +545,9 @@ pub fn seed_local_terminal_with(
         } else {
             serde_json::json!({
                 "type": "seed_anchor_change", "at": at, "by": by, "changes": changes,
-                "old": {"system_uuid":old_uuid,"cpu":old_cpu,
+                "old": {"system_uuid":old_uuid,"cpu":old_cpu.to_wire(),
                         "mac_set":old_macs,"disk_serial_set":old_disks},
-                "new": {"system_uuid":a.system_uuid,"cpu":a.cpu,
+                "new": {"system_uuid":a.system_uuid.to_guid(),"cpu":a.cpu.to_wire(),
                         "mac_set":a.mac_set,"disk_serial_set":a.disk_serial_set}
             })
         };
@@ -565,7 +572,7 @@ pub fn seed_local_terminal_with(
             ],
         )?;
         return Ok(Some(if changes.is_empty() {
-            format!("本机设备已刷新（无锚点变化，来源={by}）：{}", a.machine_guid)
+            format!("本机设备已刷新（无锚点变化，来源={by}）：{}", a.machine_guid.to_guid())
         } else {
             format!(
                 "本机设备已更新：锚点变化 {:?}，已标记待核实（权限不变，来源={by}）",
@@ -581,7 +588,7 @@ pub fn seed_local_terminal_with(
          FROM terminals WHERE id<>?1",
     )?;
     let fallback = a11::terminal::TERMINAL_FALLBACK_ID;
-    let candidates: Vec<(i64, String, String, String, i64, String)> = stmt
+    let candidates: Vec<(i64, String, String, I64, i64, String)> = stmt
         .query_map(params![fallback], |r| {
             use a11::rusqlite::types::Value;
             let guid: Value = r.get(1)?;
@@ -590,7 +597,7 @@ pub fn seed_local_terminal_with(
             Ok((
                 r.get(0)?, a11::util::guid_hex_from_value(&guid),
                 a11::util::guid_hex_from_value(&uuid),
-                a11::util::cpu_hex_from_value(&cpu), r.get(4)?, r.get(5)?,
+                I64::from_sql(&cpu).unwrap_or_default(), r.get(4)?, r.get(5)?,
             ))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -598,13 +605,13 @@ pub fn seed_local_terminal_with(
     for (tid, old_guid, old_uuid, old_cpu, state, old_audit) in candidates {
         let old_macs = a11::db::load_terminal_macs(conn, tid)?;
         let old_disks = a11::db::load_terminal_disks(conn, tid)?;
-        let stored = a11::terminal::Anchors::new("", &old_uuid, &old_cpu, &old_macs, &old_disks);
+        let stored = a11::terminal::Anchors::new("", &old_uuid, old_cpu, &old_macs, &old_disks);
         if !a11::terminal::anchors_likely_same(&stored, &a) {
             continue;
         }
         let event = serde_json::json!({
             "type": "seed_machine_guid_changed", "at": at, "by": by,
-            "old_guid": old_guid, "new_guid": a.machine_guid,
+            "old_guid": old_guid, "new_guid": a.machine_guid.to_guid(),
         });
         // 重装：机器已变 → bit0 核实异常；os_install_time 变化 → bit1。
         let mut new_state = a11::terminal::state_with_abnormal(state, true);
@@ -627,9 +634,9 @@ pub fn seed_local_terminal_with(
              gpu=?8, os_version=?9, os_install_time=?10, \
              state=?11, last_hello=?12, audit=?13 WHERE id=?14",
             params![
-                a11::util::guid_text_to_blob(&a.machine_guid),
-                a11::util::guid_text_to_blob(&a.system_uuid),
-                a11::util::cpu_hex_to_i64(&a.cpu), d.cpu_model.trim(),
+                a.machine_guid.to_sql(),
+                a.system_uuid.to_sql(),
+                a.cpu.to_sql(), d.cpu_model.trim(),
                 check.0, d.terminal_kind, check.1, check.2, check.3,
                 check.4, // os_install_time（?10）
                 new_state, at_i64, push_audit(&old_audit, event), tid,
@@ -637,7 +644,7 @@ pub fn seed_local_terminal_with(
         )?;
         return Ok(Some(format!(
             "本机设备已更新（MachineGuid 变化，按同机沿用原记录，待核实，来源={by}）：{old_guid} → {}",
-            a.machine_guid
+            a.machine_guid.to_guid()
         )));
     }
 
@@ -652,9 +659,9 @@ pub fn seed_local_terminal_with(
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0,?13,?14,?15)",
         params![
             id,
-            a11::util::guid_text_to_blob(&a.machine_guid),
-            a11::util::guid_text_to_blob(&a.system_uuid),
-            a11::util::cpu_hex_to_i64(&a.cpu),
+            a.machine_guid.to_sql(),
+            a.system_uuid.to_sql(),
+            a.cpu.to_sql(),
             d.cpu_model.trim(),
             check.0, d.terminal_kind, check.1, check.2, check.3,
             check.4, // os_install_time（?11）
@@ -672,7 +679,7 @@ pub fn seed_local_terminal_with(
         conn, id, &a.disk_serial_set, &d.disk_capacity,
         || ids.next_id(IdKind::Disk).as_i64(),
     )?;
-    Ok(Some(format!("本机设备已补录（confirmed，来源={by}）：{}", a.machine_guid)))
+    Ok(Some(format!("本机设备已补录（confirmed，来源={by}）：{}", a.machine_guid.to_guid())))
 }
 
 #[cfg(test)]
@@ -755,12 +762,12 @@ mod tests {
     fn parse_kv_ignores_unknown_and_blank_lines() {
         let mut d = LocalTerminal::default();
         parse_kv(
-            "machine_guid=ABC-123\nmacs=AA-BB, CC-DD\nunknown=x\n\n  cpu = i7 \n",
+            "machine_guid=ABC-123\nmacs=AA-BB, CC-DD\nunknown=x\n\n  cpu = BFEBFBFF000906EA \n",
             &mut d,
         );
-        assert_eq!(d.machine_guid, "ABC-123");
+        assert_eq!(d.machine_guid, I128::ZERO); // 非标准 GUID 归为缺席
         assert_eq!(d.mac_set, "AA-BB, CC-DD");
-        assert_eq!(d.cpu, "i7");
+        assert_eq!(d.cpu, I64::from_hex("BFEBFBFF000906EA"));
         assert!(d.gpu.is_empty());
     }
 
@@ -800,7 +807,7 @@ mod tests {
     #[test]
     fn client_msg_splits_sets_and_keeps_fields() {
         let d = LocalTerminal {
-            machine_guid: "0ea3ea04-1111-2222-3333-444455556666".into(),
+            machine_guid: I128::from_hex("0ea3ea04-1111-2222-3333-444455556666"),
             mac_set: "AA-BB, , CC-DD".into(),
             disk_serial_set: "D1,D2".into(),
             brand_model: "ACME Box".into(),
@@ -823,35 +830,39 @@ mod tests {
     #[test]
     fn asset_block_payload_carries_identity_anchors() {
         // IT 确认流程按 TERMINAL_COLUMNS 逐列取值：三个锚点缺列会显示为空。
-        // machine_guid/system_uuid 传文本，cpu 传 i64 位模式（与 terminals.cpu 一致）。
+        // machine_guid/system_uuid 传文本，cpu 按 I64 线上口径传 base64 串（FlowDraft 还原 i64）。
         let d = LocalTerminal {
-            machine_guid: "c12d6597-9e65-4d93-a695-9361a0366044".into(),
-            system_uuid: "904F8C2B-2DA2-EC11-A283-D8BBC1C1BDA2".into(),
-            cpu: "BFEBFBFF000906EA".into(),
+            machine_guid: I128::from_hex("c12d6597-9e65-4d93-a695-9361a0366044"),
+            system_uuid: I128::from_hex("904F8C2B-2DA2-EC11-A283-D8BBC1C1BDA2"),
+            cpu: I64::from_hex("BFEBFBFF000906EA"),
             ..Default::default()
         };
         let delta = d.asset_block(11, a11::util::datetime_i64());
         let changes: Vec<a11::model::RawChange> = delta.into_value().unwrap();
         let row: serde_json::Value = serde_json::from_slice(&changes[0].payload).unwrap();
-        assert_eq!(row["machine_guid"], "c12d6597-9e65-4d93-a695-9361a0366044");
-        assert_eq!(row["system_uuid"], "904F8C2B-2DA2-EC11-A283-D8BBC1C1BDA2");
-        // cpu 必须是整数 i64 位模式，而非 hex 串（否则 FlowDraft 按 i64 解析得 0）。
-        assert_eq!(row["cpu"], a11::util::cpu_hex_to_i64("BFEBFBFF000906EA"));
-        assert!(row["cpu"].is_i64());
+        assert_eq!(row["machine_guid"], I128::from_hex("c12d6597-9e65-4d93-a695-9361a0366044").to_wire());
+        assert_eq!(row["system_uuid"], I128::from_hex("904F8C2B-2DA2-EC11-A283-D8BBC1C1BDA2").to_wire());
+        // cpu 必须按 I64 统一 base64 串承载（FlowDraft 的 text_to_value 会还原为 i64 落库）。
+        let cpu = I64::from_hex("BFEBFBFF000906EA");
+        assert_eq!(row["cpu"], cpu.to_wire());
+        assert_eq!(I64::from_wire(row["cpu"].as_str().unwrap()), Some(cpu));
     }
 
     #[test]
     fn export_data_json_equals_flow_payload() {
         // 离线导出与 submit_flow 采集增量同真源：除终端 id 外逐字段一致。
         let d = LocalTerminal {
-            machine_guid: "c12d6597-9e65-4d93-a695-9361a0366044".into(),
-            system_uuid: "904F8C2B-2DA2-EC11-A283-D8BBC1C1BDA2".into(),
-            cpu: "BFEBFBFF000906EA".into(),
+            machine_guid: I128::from_hex("c12d6597-9e65-4d93-a695-9361a0366044"),
+            system_uuid: I128::from_hex("904F8C2B-2DA2-EC11-A283-D8BBC1C1BDA2"),
+            cpu: I64::from_hex("BFEBFBFF000906EA"),
             cpu_model: "i5-4590".into(),
             brand_model: "Dell OptiPlex".into(),
             memory: "8GB".into(),
             gpu: "Intel HD".into(),
             os_version: "Windows 10".into(),
+            mac_set: "AA-BB-CC-DD-EE-01, 无线 AA-BB-CC-DD-EE-02".into(),
+            disk_serial_set: "SSD-1,HDD-2".into(),
+            monitors: "DELL P2419H,默认监视器".into(),
             ..Default::default()
         };
         let exported = d.export_data_json();
@@ -859,30 +870,39 @@ mod tests {
         let changes: Vec<a11::model::RawChange> = delta.into_value().unwrap();
         let in_flow: serde_json::Value = serde_json::from_slice(&changes[0].payload).unwrap();
         assert_eq!(exported, in_flow, "导出的采集数据必须与流程 payload 完全一致");
-        // 离线导出无终端 id：两个 id 字段为 0。
+        // 离线导出无终端 id：terminal_id 为 0。
         assert_eq!(exported["terminal_id"], 0);
-        assert_eq!(exported["__rid"], 0);
-        // 导出覆盖通讯的全部采集字段（锚点 + 机器采集 + 人工留空）。
+        // 三个集合按 JSON 数组表达，无线 MAC 前缀保留。
+        assert_eq!(exported["macs"], serde_json::json!(["AA-BB-CC-DD-EE-01", "无线 AA-BB-CC-DD-EE-02"]));
+        assert_eq!(exported["disks"], serde_json::json!(["SSD-1", "HDD-2"]));
+        assert_eq!(exported["monitors"], serde_json::json!(["DELL P2419H", "默认监视器"]));
+        // 采集 payload 仅 14 个机器采集字段（11 标量 + 3 集合）；__rid 与人工资产字段不在采集口出现。
         for key in [
             "machine_guid", "system_uuid", "cpu", "cpu_model", "brand_model",
             "terminal_kind", "memory", "gpu", "os_version", "os_install_time",
-            "no", "asset_no", "security_level", "usage", "location", "usage_state",
-            "purchase_date",
+            "macs", "disks", "monitors",
         ] {
             assert!(exported.get(key).is_some(), "导出缺少字段：{key}");
+        }
+        assert_eq!(exported.as_object().unwrap().len(), 14);
+        for key in [
+            "__rid", "no", "asset_no", "security_level", "usage", "location",
+            "usage_state", "purchase_date",
+        ] {
+            assert!(exported.get(key).is_none(), "采集 payload 不应含字段：{key}");
         }
     }
 
     #[test]
     fn anchors_normalize_like_server() {
         let d = LocalTerminal {
-            machine_guid: "0EA3EA04-1111-2222-3333-444455556666".into(),
-            system_uuid: "ABCDEF01-2222-3333-4444-555566667777".into(),
+            machine_guid: I128::from_hex("0EA3EA04-1111-2222-3333-444455556666"),
+            system_uuid: I128::from_hex("ABCDEF01-2222-3333-4444-555566667777"),
             ..Default::default()
         };
         let a = d.anchors();
-        assert_eq!(a.machine_guid, d.machine_guid.to_lowercase());
-        assert_eq!(a.system_uuid, d.system_uuid.to_lowercase());
+        assert_eq!(a.machine_guid, d.machine_guid);
+        assert_eq!(a.system_uuid, d.system_uuid);
     }
 
     fn test_conn() -> Connection {
@@ -906,9 +926,9 @@ mod tests {
 
     fn dev(guid: &str, uuid: &str, cpu: &str) -> LocalTerminal {
         LocalTerminal {
-            machine_guid: guid.into(),
-            system_uuid: uuid.into(),
-            cpu: cpu.into(),
+            machine_guid: I128::from_hex(guid),
+            system_uuid: I128::from_hex(uuid),
+            cpu: I64::from_hex(cpu),
             brand_model: "ACME Box".into(),
             memory: "16GB".into(),
             ..Default::default()
@@ -951,7 +971,7 @@ mod tests {
         let d = dev("11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "0000000000000001");
         seed_local_terminal_with(&c, &mut ids, "test", &d).unwrap();
         let mut d2 = d.clone();
-        d2.cpu = "00000000000000FF".into();
+        d2.cpu = I64::from_hex("00000000000000FF");
         let msg = seed_local_terminal_with(&c, &mut ids, "test", &d2)
             .unwrap()
             .unwrap();
@@ -959,7 +979,7 @@ mod tests {
         let (cpu, state, audit): (String, i64, String) = c
             .query_row("SELECT cpu, state, audit FROM terminals", [], |r| {
                 let cpu: a11::rusqlite::types::Value = r.get(0)?;
-                Ok((a11::util::cpu_hex_from_value(&cpu), r.get(1)?, r.get(2)?))
+                Ok((I64::from_sql(&cpu).unwrap().to_hex(), r.get(1)?, r.get(2)?))
             })
             .unwrap();
         assert_eq!(cpu, "0000000000000001", "锚点变化不覆盖旧值");
@@ -1064,7 +1084,7 @@ mod tests {
         assert_eq!(model, "Intel(R) Core(TM) i5-4590 CPU @ 3.30GHz");
         // 读回时按位模式还原成 16 位 hex，与锚点一致。
         let stored: i64 = c.query_row("SELECT cpu FROM terminals", [], |r| r.get(0)).unwrap();
-        assert_eq!(a11::util::cpu_i64_to_hex(stored), "BFEBFBFF000306C3");
+        assert_eq!(I64::from_i64(stored).to_hex(), "BFEBFBFF000306C3");
     }
 
     #[test]
@@ -1087,7 +1107,7 @@ mod tests {
         assert_eq!(gt, "blob");
         assert_eq!(ut, "blob");
         let rows = list_terminals(&c).unwrap();
-        assert_eq!(rows[0].machine_guid, d.machine_guid);
+        assert_eq!(rows[0].machine_guid, d.machine_guid.to_guid());
         // 再次补录（同 guid）应命中路径一，不重复建行。
         seed_local_terminal_with(&c, &mut ids, "test", &d).unwrap();
         let n: i64 = c.query_row("SELECT COUNT(*) FROM terminals", [], |r| r.get(0)).unwrap();

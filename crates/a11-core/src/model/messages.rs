@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 pub use a11_plugin::{PluginPackageView, PluginVersion, ResourceTypeView};
 
+use crate::{I128, I64};
+
 use super::entities::{Message, ServerConversation};
 use super::sync::Delta;
 
@@ -96,7 +98,7 @@ pub enum ClientMsg {
         id: String,
         password: String,
         #[serde(default)]
-        machine_guid: String,
+        machine_guid: I128,
     },
     Logout,
     /// 页面刷新后凭现有会话恢复登录态：已登录则重发 Ready，否则静默拒绝。
@@ -148,7 +150,8 @@ pub enum ClientMsg {
     /// 日常增量只传变化行，服务端以链表逐包保存、不合并（§0A）。
     /// `machine_guid` 为写权凭据（写权绑唯一设备 id），服务端校验其为拥有者设备。
     PushHrDelta {
-        machine_guid: String,
+        #[serde(default)]
+        machine_guid: I128,
         delta: Delta,
     },
     /// 拉取人事增量链（读者逐项拉取 + 客户端拼接）。`since` 为空从链头开始。
@@ -159,7 +162,8 @@ pub enum ClientMsg {
     /// IT 资源增量上传（IT管理员设备）：上传一个压缩后的增量；`start=0` 为全量包。
     /// `machine_guid` 为写权凭据，与人事共用同一写权校验函数（拥有人设备）。
     PushItDelta {
-        machine_guid: String,
+        #[serde(default)]
+        machine_guid: I128,
         delta: Delta,
     },
     /// 拉取 IT 资源增量链（读者逐项拉取）。`since` 为空从链头开始。
@@ -167,14 +171,15 @@ pub enum ClientMsg {
         since: String,
         limit: usize,
     },
-    /// 拉取身份库全量副本增量（服务器投影产物，全体可读）。
+    /// 拉取资源调度中心全量副本增量（服务器投影产物，全体可读）。
     PullIdentityDelta {},
     /// ===== 流程（Git 式 PR）：1 号资产工具匿名账号发"终端确认流程" =====
     /// collector / nvwa 共用本接口，只是 GUI 不同。1 号不是资源 owner——只发流程，
     /// 服务器只缓存转发、不解读不合并；IT 拥有者拉取后在其设备做三方合并。
     /// `machine_guid` 为设备线凭据（hello 登记）；`block` 为采集变更增量（原文）。
     SubmitFlow {
-        machine_guid: String,
+        #[serde(default)]
+        machine_guid: I128,
         delta: Delta,
     },
     /// IT 拥有者拉取发给自己的待确认流程（只缓存、不做合并）。
@@ -185,7 +190,8 @@ pub enum ClientMsg {
     /// 这是「IT 确认时可改拥有者」的入口——不填即默认归提交人。
     ResolveFlow {
         flow_id: String,
-        machine_guid: String,
+        #[serde(default)]
+        machine_guid: I128,
         delta: Delta,
         #[serde(default)]
         owner: String,
@@ -196,7 +202,8 @@ pub enum ClientMsg {
     /// 把某个资源绑到当前设备（成为它的修改终端）。只能绑自己的资源、自己的设备。
     BindResource {
         resource_id: String,
-        machine_guid: String,
+        #[serde(default)]
+        machine_guid: I128,
     },
     /// ===== 聊天撤回（第二轮流程：发起人 → 服务器持棒 → 判定 → 回起点）=====
     /// 撤回自己发的消息。服务器作为持有者按送达事实判定三种结局：
@@ -227,7 +234,7 @@ pub enum ClientMsg {
         to_terminal: String,
         /// 盘古通道传空；拥有者自己发起时传当前设备
         #[serde(default)]
-        machine_guid: String,
+        machine_guid: I128,
         #[serde(default)]
         note: String,
     },
@@ -235,7 +242,8 @@ pub enum ClientMsg {
     /// 判权：登录者 == 接收人，且设备属于该人名下**已确认**的终端。
     AcceptMigration {
         migration_id: String,
-        machine_guid: String,
+        #[serde(default)]
+        machine_guid: I128,
     },
     /// 接收人拒收：资源一点不动，单子作废（老拥有者继续持有）。
     RejectMigration {
@@ -247,14 +255,16 @@ pub enum ClientMsg {
     /// active 流程），收下后立刻第四步「快照」——把全量包交给新终端。
     SealMigration {
         migration_id: String,
-        machine_guid: String,
+        #[serde(default)]
+        machine_guid: I128,
         delta: Delta,
     },
     /// 第五步「确认」：新终端报告已收到的链尾（必须达到快照终点才算收全），
     /// 收全之后才允许提交、才开通上传能力。
     ConfirmMigration {
         migration_id: String,
-        machine_guid: String,
+        #[serde(default)]
+        machine_guid: I128,
         /// 该终端内容库已达的链尾 seq（线上十进制串）
         #[serde(default)]
         cursor: String,
@@ -262,7 +272,8 @@ pub enum ClientMsg {
     /// 第六步「提交」：服务器改 `owner_id` / `terminal_id` 并关单放行。
     CommitMigration {
         migration_id: String,
-        machine_guid: String,
+        #[serde(default)]
+        machine_guid: I128,
     },
     /// 取消移交：归属不变，回到移交前状态（移交双方或服务器可取消）。
     CancelMigration {
@@ -331,9 +342,15 @@ pub enum ClientMsg {
     /// 锚点：machine_guid / system_uuid / cpu / macs / disk_serials；设备 SN 已取消。
     /// 核对字段与显示器（monitors）只记审计与统计，不参与认定（用户 2026-11-28 定调）。
     TerminalHello {
-        machine_guid: String,
-        system_uuid: String,
-        cpu: String,
+        /// MachineGuid：I128 位模式（线上 base64 / 缺席空串，与 Id 类型严格隔离）。
+        #[serde(default)]
+        machine_guid: I128,
+        /// System UUID：I128 位模式（同 MachineGuid 口径）。
+        #[serde(default)]
+        system_uuid: I128,
+        /// CPU 指纹锚点：I64 线上统一 base64（参考 Id，与 Id 类型严格隔离）。
+        #[serde(default)]
+        cpu: I64,
         /// CPU 完整型号（展示用，不参与认定）；旧客户端可能不上报，故 default。
         #[serde(default)]
         cpu_model: String,
@@ -507,7 +524,7 @@ pub enum ServerMsg {
     /// 资源绑定结果：resource_id 已绑到 machine_guid。
     ResourceBound {
         resource_id: String,
-        machine_guid: String,
+        machine_guid: I128,
     },
     /// 与当前登录人相关的移交单列表（我提出 / 我被指定接收；盘古看全量）。
     Migrations { items: Vec<MigrationView> },
@@ -529,8 +546,8 @@ pub enum ServerMsg {
     },
     /// 本机设备使用名单（拥有人 + 被授权只读使用的人）。
     DeviceUsers {
-        /// MachineGuid（同一台机器的稳定身份）
-        machine_guid: String,
+        /// MachineGuid：I128 线上串
+        machine_guid: I128,
         terminal_id: String,
         owner_id: String,
         owner_name: String,
@@ -578,8 +595,8 @@ pub struct DispatchView {
 /// 登录后绑定的设备上下文：这台机器给谁用、我用什么权限。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DeviceInfo {
-    /// MachineGuid
-    pub machine_guid: String,
+    /// MachineGuid：I128 线上串
+    pub machine_guid: I128,
     /// 台账终端 id；未确认（暂存）时为预分配的 id，`role=pending`
     pub terminal_id: String,
     /// 设备归属（拥有人工号）；pending 时为提交人自荐值，可能为空
@@ -603,8 +620,8 @@ pub struct FlowView {
     pub id: String,
     /// 发起者工号（线上十进制串，恒为 1 号资产匿名用户）
     pub sender_id: String,
-    /// 设备 machine_guid（设备线凭据）
-    pub machine_guid: String,
+    /// 设备 machine_guid（I128 线上串）
+    pub machine_guid: I128,
     /// 采集变更增量（Delta 原文，客户端自己做三方合并）
     pub delta: Delta,
     /// 基线游标：发起时的 it 链终点（拥有者据此取 ours）

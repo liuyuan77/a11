@@ -1,12 +1,12 @@
-//! 盘古资源移交：列出**三份库**、选中接收人（身份库的接收方是服务器）、提出移交。
+//! 盘古资源移交：列出**三份库**、选中接收人（资源调度中心的接收方是服务器）、提出移交。
 //!
 //! # 三类资源的去向
 //!
 //! 用户 2026-12-07 定调：**开天初期三类资源都归盘古**，开天后由盘古传承出去——
-//! 身份库 → 「保存它的那台服务器」（`Server:id`，服务端可以多台，但身份库只一处，
+//! 资源调度中心 → 「保存它的那台服务器」（`Server:id`，服务端可以多台，但资源调度中心只一处，
 //! 该处就是网页端服务端，登录哪台就是哪台）；HR → HR 拥有者账号；IT → IT 管理员。
 //!
-//! 身份库不选人：服务器不是人、没有「确认接收」的动作，服务端按「自己申请自己批」
+//! 资源调度中心不选人：服务器不是人、没有「确认接收」的动作，服务端按「自己申请自己批」
 //! 直接受理并提交（六步时间轴留痕，数据本来就在这台机器上，无搬运）。
 //!
 //! # 为什么 HR / IT 是「提出」而不是「直接转」
@@ -20,7 +20,7 @@ use a11::rusqlite::Connection;
 
 use a11::util::to_wire;
 
-/// 一条可移交的资源（三类库都参与：身份库的接收方是服务器）。
+/// 一条可移交的资源（三类库都参与：资源调度中心的接收方是服务器）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScopeResource {
     pub id: i64,
@@ -31,7 +31,7 @@ pub struct ScopeResource {
 }
 
 impl ScopeResource {
-    /// 是否交给服务器（身份库 / 信息中心固定走这条，不选人）。
+    /// 是否交给服务器（资源调度中心 / 信息中心固定走这条，不选人）。
     pub fn to_server(&self) -> bool {
         matches!(self.code.as_str(), "res_identity" | "res_info")
     }
@@ -49,10 +49,10 @@ pub struct MigrationItem {
     pub my_role: String,
 }
 
-/// 读调度中心里的四份资源（开天初期均归盘古，移交后各归其主；身份库/信息中心归服务器）。
+/// 读调度中心里的四份资源（开天初期均归盘古，移交后各归其主；资源调度中心/信息中心归服务器）。
 pub fn list_scope_resources(identity_db: &str) -> Result<Vec<ScopeResource>> {
     let conn = Connection::open(identity_db)
-        .with_context(|| format!("打开身份库失败：{identity_db}"))?;
+        .with_context(|| format!("打开资源调度中心失败：{identity_db}"))?;
     let mut stmt = conn.prepare(
         "SELECT r.id, r.name, t.code, r.owner_id, COALESCE(u.name,'') \
          FROM main.resources r \
@@ -113,7 +113,7 @@ fn client() -> Result<reqwest::blocking::Client> {
         .context("构建 HTTP 客户端失败")
 }
 
-/// 提出移交：`resource` 交给 `to_owner`（空串 = 交给保存身份库的服务器）。
+/// 提出移交：`resource` 交给 `to_owner`（空串 = 交给保存资源调度中心的服务器）。
 pub fn propose(
     server: &str,
     password: &str,
@@ -230,7 +230,7 @@ mod tests {
 
     #[test]
     fn three_scopes_and_identity_goes_to_server() {
-        // 四类库都参与移交；身份库/信息中心的接收方是服务器（不选人），HR/IT 选人。
+        // 四类库都参与移交；资源调度中心/信息中心的接收方是服务器（不选人），HR/IT 选人。
         let identity = ScopeResource {
             id: 1,
             name: "身份副本".into(),

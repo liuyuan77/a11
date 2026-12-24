@@ -128,11 +128,7 @@ pub fn datetime_i64_from_row(
 /// ProcessorId 十六进制串（16 位，64 bit）→ i64 位模式，用于库内压缩存储。
 /// 解析失败（空串 / 非 hex / 超长）返回 0。例：`BFEBFBFF000306C3`。
 pub fn cpu_hex_to_i64(hex: &str) -> i64 {
-    let h = hex.trim();
-    if h.is_empty() || h.len() > 16 {
-        return 0;
-    }
-    u64::from_str_radix(h, 16).map(|v| v as i64).unwrap_or(0)
+    crate::I64::from_hex(hex).as_i64()
 }
 
 /// 库内 i64 位模式 → ProcessorId 十六进制串（16 位大写）；0 表示未填，返回空串。
@@ -140,16 +136,14 @@ pub fn cpu_i64_to_hex(v: i64) -> String {
     if v == 0 {
         return String::new();
     }
-    format!("{:016X}", v as u64)
+    crate::I64::from_i64(v).to_hex()
 }
 
-/// 数据库单元格（整数或旧 TEXT hex）→ ProcessorId 十六进制串。
-/// 兼容迁移前的旧库：TEXT 原样返回，整数按位模式还原。
+/// 数据库单元格（Integer i64 / Text base64 / 十进制 / 旧 TEXT hex）→ ProcessorId 十六进制串。
+/// 统一委托 [`crate::I64`]，兼容迁移前的旧库；0 表示未填，返回空串。
 pub fn cpu_hex_from_value(v: &crate::rusqlite::types::Value) -> String {
-    use crate::rusqlite::types::Value;
-    match v {
-        Value::Integer(n) => cpu_i64_to_hex(*n),
-        Value::Text(s) => s.trim().to_string(),
+    match crate::I64::from_sql(v) {
+        Some(x) if x.as_i64() != 0 => x.to_hex(),
         _ => String::new(),
     }
 }
@@ -188,35 +182,34 @@ pub fn mac_hex_from_value(v: &crate::rusqlite::types::Value) -> String {
     }
 }
 
-/// GUID/UUID 文本（36 字符，含连字符）→ 16 字节二进制，库内以 BLOB(16) 压缩存储。
-/// 只取 32 位十六进制数字；不足或为空返回空 Vec（对应 SQLite 空 BLOB）。
+/// GUID/UUID 文本或 I128 线上串 → **16 字节小端 BLOB**（`I128::to_le_bytes`）。
+/// 接受 32 位 hex / 36 字符 GUID / 16 字节小端 base64；空或非法返回空 Vec
+/// （对应 SQLite 空 BLOB，保住 `length(machine_guid)=16` 索引语义）。
 pub fn guid_text_to_blob(text: &str) -> Vec<u8> {
-    let hex: Vec<u8> = text.bytes().filter(|b| b.is_ascii_hexdigit()).collect();
-    if hex.len() != 32 {
+    let t = text.trim();
+    if t.is_empty() {
         return Vec::new();
     }
-    let nib = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8;
-    hex.chunks_exact(2)
-        .map(|p| (nib(p[0]) << 4) | nib(p[1]))
-        .collect()
+    let x = crate::I128::from_base64(t)
+        .or_else(|| crate::I128::from_hex_strict(t))
+        .unwrap_or(crate::I128::ZERO);
+    if x.is_zero() {
+        Vec::new()
+    } else {
+        x.to_le_bytes().to_vec()
+    }
 }
 
-/// 数据库单元格（BLOB(16) 或旧 TEXT）→ 标准小写连字符 GUID 文本。
-/// 空 BLOB / 空值返回空串；旧库 TEXT 原样小写透传（后续仍经 normalize_guid 兜底）。
+/// 数据库单元格（小端 BLOB(16) 或旧 TEXT）→ 标准小写连字符 GUID 文本。
+/// 空 BLOB / 全零 → 空串；旧库 TEXT 原样小写透传（后续仍经 normalize_guid 兜底）。
 pub fn guid_hex_from_value(v: &crate::rusqlite::types::Value) -> String {
     use crate::rusqlite::types::Value;
     match v {
         Value::Blob(b) if b.len() == 16 => {
-            const HEX: &[u8; 16] = b"0123456789abcdef";
-            let mut h = String::with_capacity(32);
-            for x in b {
-                h.push(HEX[(x >> 4) as usize] as char);
-                h.push(HEX[(x & 0x0f) as usize] as char);
-            }
-            format!(
-                "{}-{}-{}-{}-{}",
-                &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32]
-            )
+            let mut arr = [0u8; 16];
+            arr.copy_from_slice(b);
+            let x = crate::I128::from_le_bytes(arr);
+            if x.is_zero() { String::new() } else { x.to_guid() }
         }
         Value::Text(s) => s.trim().to_lowercase(),
         _ => String::new(),
@@ -380,10 +373,14 @@ mod tests {
         let text = "0ea3ea04-b02a-4155-a749-0e34802eca66";
         let blob = guid_text_to_blob(text);
         assert_eq!(blob.len(), 16);
+        assert_eq!(blob, crate::I128::from_hex(text).to_le_bytes().to_vec());
         assert_eq!(
-            guid_hex_from_value(&crate::rusqlite::types::Value::Blob(blob)),
+            guid_hex_from_value(&crate::rusqlite::types::Value::Blob(blob.clone())),
             text
         );
+        // I128 线上 base64 与 BLOB(16) 同一字节序
+        let wire = crate::I128::from_hex(text).to_wire();
+        assert_eq!(guid_text_to_blob(&wire), blob);
         // 大写输入也还原成小写标准形态。
         let upper = "0EA3EA04-B02A-4155-A749-0E34802ECA66";
         assert_eq!(

@@ -149,7 +149,7 @@
         <span>女娲桌面</span><small>离线可用</small>
         <svg class="tool-dl" viewBox="0 0 24 24"><use href="#ico-download"/></svg>
       </a>
-      <a class="tool-chip" href="dl/collector.exe" download="collector.exe" title="终端信息采集：egui 工具，导出设备信息登记表.xlsx / 指纹 JSON，或以 1 号匿名用户发终端确认流程">
+      <a class="tool-chip" href="dl/collector.exe" download="collector.exe" title="终端信息采集：egui 工具，导出采集数据 JSON（14 个机器采集字段），或以 1 号匿名用户发终端确认流程">
         <svg viewBox="0 0 24 24"><use href="#ico-clipboard"/></svg>
         <span>终端信息采集</span><small>设备信息采集</small>
         <svg class="tool-dl" viewBox="0 0 24 24"><use href="#ico-download"/></svg>
@@ -363,6 +363,7 @@
         </div>
         <div class="list" id="it-flow-list"></div>
         <div class="it-panel-foot">
+          <button class="btn btn-ghost btn-sm" id="it-all-devices" type="button">显示全部设备</button>
           <button class="btn btn-ghost btn-sm" id="it-sync" type="button">同步 IT 内容</button>
         </div>
       </section>
@@ -446,6 +447,7 @@
           <div class="ce-tags"><span>collector 采集</span><span>25 列本机库</span><span>点上传才入链</span></div>
         </div>
         <div id="view-it-form" class="it-form" style="display:none"></div>
+        <div id="view-it-all" class="it-all" style="display:none"></div>
       </section>
 
       <section class="content-view" id="view-doc" style="display:none">
@@ -521,6 +523,8 @@
 <!-- 脚本：核心层 → 业务模块 → 工作台 → 入口（顺序不可颠倒） -->
 <script src="js/core.js"></script>
 <script src="js/displayTime.js"></script>
+<script src="js/displayI64.js"></script>
+<script src="js/displayI128.js"></script>
 <script src="js/auth.js"></script>
 <script src="js/chat.js"></script>
 <script src="js/enroll.js"></script>

@@ -11,3 +11,5 @@ a11-core.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+rust_xlsxwriter.workspace = true
+chrono.workspace = true

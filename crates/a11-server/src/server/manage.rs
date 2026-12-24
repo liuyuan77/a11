@@ -158,8 +158,14 @@ async fn security_mw(req: axum::extract::Request, next: axum::middleware::Next) 
 // 处理器
 // ============================================================
 
-async fn index() -> Html<&'static str> {
-    Html(include_str!("manage.html"))
+async fn index() -> Html<String> {
+    // 与女娲前端共用同一份 I64 / I128 显示格式工具（单一真源，不各写一套）。
+    let helper64 = include_str!("../../../../frontend/js/displayI64.js");
+    let helper128 = include_str!("../../../../frontend/js/displayI128.js");
+    Html(include_str!("manage.html").replace(
+        "</body>",
+        &format!("<script>{helper64}</script>\n<script>{helper128}</script>\n</body>"),
+    ))
 }
 
 /// 管理口登录：只认 PANGU（工号 0）+ 密码，成功签发独立管理会话。
@@ -997,12 +1003,17 @@ fn read_identity_table(db: &Connection, spec: &IdentityTable) -> Result<(Vec<Str
                 }
             }
         }
-        // ProcessorId 以 i64 位模式压缩存储，显示时还原成 16 位 hex（旧 TEXT 行原样保留）。
+        // CPU 指纹按 I64 统一线上口径下发 base64 不透明串，网页统一格式显示（旧 TEXT 兼容）。
         for &i in spec.cpu_cols {
             if let Some(v) = cells.get_mut(i) {
                 *v = json!(match v {
-                    Value::Number(n) => n.as_i64().map(a11::util::cpu_i64_to_hex).unwrap_or_default(),
-                    Value::String(s) => s.clone(),
+                    Value::Number(n) => n
+                        .as_i64()
+                        .map(|x| a11::I64::from_i64(x).to_wire())
+                        .unwrap_or_default(),
+                    Value::String(s) => a11::I64::from_wire(s)
+                        .map(|x| x.to_wire())
+                        .unwrap_or_else(|| s.clone()),
                     _ => String::new(),
                 });
             }

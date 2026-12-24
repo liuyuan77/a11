@@ -208,22 +208,17 @@ async function hrSave() {
   return window.__TAURI__.core.invoke('hr_save');
 }
 
-/* ---------- IT 终端确认流程：编辑插件 / 上传 Delta（仅内部页面，本地命令） ----------
-   这两个是 nvwa 本地 Tauri 命令（写 IT 资源目录、拉起 it_owner-gui、ResolveFlow），
+/* ---------- IT 终端确认流程：上传 Delta（仅内部页面，本地命令） ----------
+   这是 nvwa 本地 Tauri 命令（ResolveFlow），
    不是服务端 /api/cmd 命令——必须直连 window.__TAURI__.core.invoke，
    若走通用 invoke() 会被转发到服务端当成未知 cmd 报「协议格式错误」。 */
-async function itFlowEditor(flow) {
-  if (!INTERNAL || !window.__TAURI__) throw 'IT 编辑插件仅在女娲内部页面可用';
-  return window.__TAURI__.core.invoke('it_flow_editor', { flow });
-}
-
 async function itFlowUpload(flowId, owner) {
   if (!INTERNAL || !window.__TAURI__) throw 'IT 流程上传仅在女娲内部页面可用';
   return window.__TAURI__.core.invoke('it_flow_upload', { flowId, owner });
 }
 
 /* ---------- IT 网页版编辑：草稿载入 / 保存（仅内部页面，本地命令） ----------
-   女娲内已不再拉起独立 it_owner-gui；编辑在第三列表单完成，底层复用 a11::it_flow。 */
+   编辑在第三列表单完成，底层复用 a11::it_flow（独立 GUI 已弃用移除）。 */
 async function itDraftLoad(flow) {
   if (!INTERNAL || !window.__TAURI__) throw 'IT 编辑仅在女娲内部页面可用';
   return window.__TAURI__.core.invoke('it_draft_load', { flow });
@@ -256,6 +251,17 @@ async function itGpuPreview(raw) {
 async function itOsPreview(raw) {
   if (!INTERNAL || !window.__TAURI__) throw '操作系统预判仅在女娲内部页面可用';
   return window.__TAURI__.core.invoke('it_os_preview', { raw });
+}
+
+/* ---------- IT 本地库：显示全部设备 / 导出信息设备（仅内部页面，本地命令） ---------- */
+async function itListDevices() {
+  if (!INTERNAL || !window.__TAURI__) throw 'IT 本地库仅在女娲内部页面可用';
+  return window.__TAURI__.core.invoke('it_list_devices');
+}
+
+async function itExportDevicesXlsx() {
+  if (!INTERNAL || !window.__TAURI__) throw '导出信息设备仅在女娲内部页面可用';
+  return window.__TAURI__.core.invoke('it_export_devices_xlsx');
 }
 
 /** 部门树根节点 id：Department kind(0x0004) 高位 + time 0，十进制串。 */

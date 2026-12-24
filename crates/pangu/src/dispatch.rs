@@ -76,6 +76,8 @@ pub fn list_hr_people(hr_db: &str) -> Result<Vec<HrPerson>> {
 /// 读 IT 源库的设备（台账 + 资产明细是否存在）。
 pub fn list_it_terminals(it_db: &str) -> Result<Vec<ItTerminal>> {
     let conn = Connection::open(it_db).with_context(|| format!("打开 IT 库失败：{it_db}"))?;
+    a11::db::ensure_guid_le_format(&conn, "main")
+        .with_context(|| format!("IT 库 GUID 小端迁移失败：{it_db}"))?;
     let has_assets = table_exists(&conn, "main", "it_assets");
     let sql = if has_assets {
         "SELECT t.id, COALESCE(t.brand_model,''), t.owner, \

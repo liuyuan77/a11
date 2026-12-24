@@ -32,7 +32,7 @@ use rusqlite::params;
 
 use a11::model::{block_id_to_wire, IdKind, RawChange, ServerMsg, Delta};
 use a11::terminal::STATE_ABNORMAL;
-use a11::util::{guid_text_to_blob, to_raw, to_wire};
+use a11::util::{to_raw, to_wire};
 
 use crate::state::{AppState, Session};
 
@@ -64,15 +64,15 @@ pub(crate) fn ensure_chain_for(state: &AppState, resource_id: i64) -> Result<()>
 /// - state bit0（核实异常 / 锚点漂移）未置位——异常设备一律不可写。
 pub(crate) fn recognized_device(
     db: &rusqlite::Connection,
-    machine_guid: &str,
+    machine_guid: &a11::I128,
 ) -> Result<(i64, i64, i64)> {
-    if machine_guid.trim().is_empty() {
+    if machine_guid.is_zero() {
         return Err(anyhow!("设备未认可：缺少 machine_guid"));
     }
     let hit: Option<(i64, i64, i64)> = db
         .query_row(
             "SELECT id, owner, state FROM terminals WHERE machine_guid=?1",
-            params![guid_text_to_blob(machine_guid.trim())],
+            params![machine_guid.to_sql()],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
         )
         .ok();
@@ -124,11 +124,11 @@ pub(crate) fn owner_primary_terminal(
 pub(crate) fn check_write_auth(
     state: &AppState,
     session: &Arc<Session>,
-    machine_guid: &str,
+    machine_guid: &a11::I128,
     resource_id: i64,
 ) -> Result<String> {
     let me = session.current_uid()?; // 未登录不可写
-    if machine_guid.trim().is_empty() {
+    if machine_guid.is_zero() {
         return Err(anyhow!("设备未认可：缺少 machine_guid"));
     }
 
@@ -186,7 +186,7 @@ pub(crate) fn check_write_auth(
 pub(crate) fn push_hr_block(
     state: &AppState,
     session: &Arc<Session>,
-    machine_guid: &str,
+    machine_guid: &a11::I128,
     block: &Delta,
 ) -> Result<Vec<ServerMsg>> {
     let uploader = check_write_auth(state, session, machine_guid, crate::api_resource::RES_HR)?;
@@ -220,7 +220,7 @@ pub(crate) fn push_hr_block(
             rid_wire,
             block_id_to_wire(block.id.time_bits()),
             block_id_to_wire(block.next_id.time_bits()),
-            payload, machine_guid, uploader, now
+            payload, machine_guid.to_wire(), uploader, now
         ],
     )?;
     tx.commit()?;
@@ -242,7 +242,7 @@ pub(crate) fn push_hr_block(
             "start={} next_id={} count={} device={} full={}",
             block_id_to_wire(block.id.time_bits()),
             block_id_to_wire(block.next_id.time_bits()),
-            count, machine_guid, is_full
+            count, machine_guid.to_wire(), is_full
         ),
     );
 

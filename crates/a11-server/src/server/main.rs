@@ -9,7 +9,7 @@
 //!   响应为 `{"ok":true,"responses":[ServerMsg...]}` 或 `{"ok":false,"error":"..."}`
 //! - `GET /api/events` —— 事件轮询：返回该会话积压的 `[ServerMsg...]`
 //!
-//! 身份库与花名册导入都不在服务端：库由 pangu 本地初始化工具创建
+//! 资源调度中心与花名册导入都不在服务端：库由 pangu 本地初始化工具创建
 //! （`pangu.exe --init <库路径>`），Excel 解析/批量写入也只在 pangu；
 //! 服务端只打开既有库，不新建、不迁移、不注入创世账号——避免形成后门。
 //!
@@ -182,7 +182,7 @@ async fn run() -> Result<()> {
     let ids = SystemTimeId::new(0);
     // 只打开盘古建好的库：库不存在 / 结构不符直接报错退出，不自建、不迁移。
     let conn = open_db()?;
-    // 日志结构化入库：v3.7 起 app_log 归位身份库，注册独立连接往盘古建好的
+    // 日志结构化入库：v3.7 起 app_log 归位资源调度中心，注册独立连接往盘古建好的
     // main.app_log 填内容（续写盘古建库审计）。服务端不建表；失败只警告不中断。
     let id_path = a11::db::identity_db_path();
     bootlog::attach_log_db(std::path::Path::new(&id_path));
@@ -204,7 +204,7 @@ async fn run() -> Result<()> {
     if let Err(e) = flow_engine::ensure_tables(&state) {
         bootlog::log_line(&format!("[警告] 流程/资源表结构校验失败：{e:#}"));
     }
-    // 三类资源本体（人事 / IT / 身份库）登记到 main.resources，判权与读者名单开箱可用。
+    // 三类资源本体（人事 / IT / 资源调度中心）登记到 main.resources，判权与读者名单开箱可用。
     if let Err(e) = api_resource::ensure_scope_resources(&state) {
         bootlog::log_line(&format!("[警告] 资源本体登记失败：{e:#}"));
     }

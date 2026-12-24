@@ -2,7 +2,7 @@
 """a11 服务端端到端测试（HTTP 版）。
 
 用法：
-  1. 先用盘古建库（身份库只能由盘古创建）：
+  1. 先用盘古建库（资源调度中心只能由盘古创建）：
      cargo build --bin server --bin pangu
      cargo run --bin pangu -- --init <临时目录>/a11_identity.db
      A11_DB=<临时目录>/a11_identity.db cargo run --bin server

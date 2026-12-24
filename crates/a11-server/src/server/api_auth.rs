@@ -29,7 +29,7 @@ pub(crate) fn login(
     session: &Arc<Session>,
     id: &str,
     password: &str,
-    machine_guid: &str,
+    machine_guid: &a11::I128,
     peer_ip: &str,
 ) -> Result<Vec<ServerMsg>> {
     use a11::db::{parse_login_number, NUMBER_LIMIT};

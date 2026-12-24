@@ -19,7 +19,7 @@
 //! （[`a11::model::IdKind::Flow`] = 0x0011），不复用 Resource 的 id 空间；
 //! 流程类型（模板，如"请假流程"）走 [`resource_types`]，用 ResourceKind 的 id。
 //!
-//! 表全部落在身份库 `main`：身份库是服务器拥有的库，判权与流程登记都在
+//! 表全部落在资源调度中心 `main`：资源调度中心是服务器拥有的库，判权与流程登记都在
 //! 服务器侧，且这些表是服务器自有登记表（不由人事/IT 源库投影而来）。
 
 // 本模块是通用原语：`move_flow`、资源状态常量等本轮只被聊天用上，
@@ -195,7 +195,7 @@ pub(crate) fn ensure_tables(state: &AppState) -> Result<()> {
         )?;
         if n == 0 {
             return Err(anyhow!(
-                "身份库缺少资源模型表 main.{table}；请用盘古工具重建库（结构定义权在盘古）"
+                "资源调度中心缺少资源模型表 main.{table}；请用盘古工具重建库（结构定义权在盘古）"
             ));
         }
     }

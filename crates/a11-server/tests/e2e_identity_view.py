@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""e2e：回环管理口「身份库阅读」页（只读检查实行情况）。
+"""e2e：回环管理口「资源调度中心阅读」页（只读检查实行情况）。
 
 独立临时库 + 独立端口起 server.exe，覆盖：
   1. 业务口单人录入一个带身份证的用户，身份证落独立表 id_cards；
@@ -134,7 +134,7 @@ def main():
         assert os.path.normcase(ident["audit_log"]) == os.path.normcase(audit), ident
         assert ident["pangu_seed"] and ident["fallback_terminal"], ident
         assert set(d["message_tables"]) == {"groups", "relations", "messages", "offline_queue"}, d["message_tables"]
-        # v3.7：app_log 归位身份库 main；资源库保留空文件供后续资源模型落表。
+        # v3.7：app_log 归位资源调度中心 main；资源库保留空文件供后续资源模型落表。
         assert "app_log" in d["main_tables"], d["main_tables"]
         assert set(d["resource_tables"]) <= {"sqlite_sequence"}, d["resource_tables"]
         assert all(s["ok"] for s in d["schema"]), d["schema"]

@@ -387,7 +387,7 @@ mod tests {
         // PANGU 带设备 = 在女娲里登录，不是盘古通道
         let s0 = session(&st, "11");
         s0.bind_device(crate::state::DeviceCtx {
-            guid: "11111111-2222-3333-4444-555555555555".to_string(),
+            guid: a11::I128::from_hex("11111111-2222-3333-4444-555555555555"),
             terminal_id: 1,
             owner: 0,
             role: crate::state::DeviceRole::Owner,

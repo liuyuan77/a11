@@ -2,23 +2,26 @@
 //! 原名 asset（更早 pc_ledger），2026-12-19 按用户定调统一更名为 collector。
 //!
 //! 采集核心只此一份，放在 `a11-terminal`：pangu / nvwa / collector 三方共用。
-//! 盘古只在开天时把当前设备补录进身份库并绑 owner=PANGU；本工具不写身份库、
+//! 盘古只在开天时把当前设备补录进资源调度中心并绑 owner=PANGU；本工具不写资源调度中心、
 //! 不做建库补录（仍由盘古负责），握手仍由 nvwa 负责。
-//! 界面左右两栏：左=本机采集信息（可重新采集），右=导出与「登录·发送」；身份库台账面板已取消。
-//! 资产表沿用原版「设备信息登记表.xlsx」的列结构与颜色标记：
-//! 主机一行，每个外接显示器再占一行；式样与原 `asset.rs` 对齐（列名属业务字段，不随工具更名）。
+//! 界面左右两栏：左=本机采集信息（后台异步采集、可重新采集），右=「采集并上传」/「采集并导出 JSON」
+//! 两个单选按钮 + 一个「确认」按钮；启动即弹窗并同步开始 60 秒倒计时与定期网络检查（全程常驻），
+//! 点「确认」只锁定意图、采集完成后执行（导出 JSON 时弹保存文件选择框，由人定路径与文件名）；
+//! 60 秒未确认先关闭选择控件，再按默认「采集并上传」自动执行一次
+//! （自动结算只发生一次，执行完控件恢复、窗口不关闭，可继续单选+确认）；网络不通时关闭上传单选项并提示人工导出；
+//! 不再提供 Excel 导出。
 //!
 //! 用法：
-//!   双击 / collector             打开 egui 窗口：导出资产表 / 采集数据，
-//!                                **以 1 号匿名用户发终端确认流程**（网络可达时首选）
+//!   双击 / collector             打开 egui 窗口：导出采集数据 JSON，
+//!                                或 **以 1 号匿名用户发终端确认流程**（网络可达时首选）
 //!   collector --json             打印本机采集数据 JSON（与终端确认流程 payload 同内容）
 //!   collector --hello            打印可直接 POST /api/cmd 的 `terminal_hello` 报文
 //!   collector --out <文件>       把采集数据 JSON 写到文件（UTF-8）
-//!   collector --xlsx <文件>      生成「设备信息登记表.xlsx」到指定路径
 //!   collector --push <地址> [--id <工号> --pw <密码>]
 //!                                发终端确认流程：hello→login(1号)→submit_flow→logout。
 //!                                默认 1/1（采集工具专用匿名用户，只发流程不写资源）；
-//!                                服务端缓存后由 IT 拥有者做 Git 式三方合并。
+//!                                服务端缓存后由 IT 拥有者做 Git 式三方合并；
+//!                                网络不可达用 --out 导出采集数据 JSON 人工报送。
 //!                                密码缺省读环境变量 A11_COLLECTOR_PW（避免留在命令行历史）。
 
 // release 作为 Windows GUI 程序发布，双击运行不弹 cmd 窗口（debug 保留控制台便于调试）。
@@ -26,202 +29,33 @@
 
 mod upload;
 
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
 use a11::util::{datetime_i64_from_text, datetime_iso};
 use a11_terminal::LocalTerminal;
 use anyhow::{Context, Result};
 use eframe::egui;
-use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook, Worksheet};
 
-/// (列名, 列宽) —— 在原版基础上把 cpu 列改为可读型号短名，末列补 ProcessorId（i64 还原的 hex）。
-/// 设备 SN 已取消：不进资产表，也不在采集/协议/身份库中保留。
-const COLUMNS: [(&str, u16); 21] = [
-    ("no", 6),
-    ("asset_no", 12),
-    ("device_name", 15),
-    ("owner", 12),
-    ("brand_model", 25),
-    ("cpu", 25),
-    ("memory", 15),
-    ("gpu", 30),
-    ("disk_capacity", 20),
-    ("disk_serial_set", 30),
-    ("mac_set", 30),
-    ("os_version", 20),
-    ("os_install_time", 20),
-    ("security_level", 10),
-    ("usage", 15),
-    ("location", 20),
-    ("usage_state", 15),
-    ("purchase_date", 25),
-    ("software_id", 40),
-    ("hardware_id", 40),
-    ("processor_id", 20),
-];
-
-/// 单元格标记：红色=缺失/必填，黄色=需复核，白色=正常。
-#[derive(Clone, Copy)]
-enum Mark {
-    Missing,
-    Warn,
-    Normal,
-}
-
-fn marked(s: String) -> (String, Mark) {
-    if s.is_empty() || s == "未知" || s == "无" {
-        (s, Mark::Missing)
-    } else {
-        (s, Mark::Normal)
-    }
-}
-
-fn blank() -> (String, Mark) {
-    (String::new(), Mark::Missing)
-}
-
-fn list(s: &str) -> String {
-    s.split(',')
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// 主机行 + 显示器行；每行必须正好 COLUMNS.len() 个单元格。
-fn build_rows(d: &LocalTerminal) -> Vec<Vec<(String, Mark)>> {
-    let mut host = vec![
-        blank(),                  // 序号
-        blank(),                  // 设备编号
-        (a11::terminal::terminal_kind_text(d.terminal_kind).to_string(), Mark::Normal), // 设备名称：i64 换算
-        blank(),                  // 责任人
-        (d.brand_model.clone(), Mark::Warn), // 品牌及型号（可能读到 SKU，提示复核）
-        // CPU 列显示可读型号短名（如 i5-4590）；缺型号时回退到 ProcessorId 短名，避免整列红。
-        {
-            let short = a11_terminal::short_cpu_model(&d.cpu_model);
-            let shown = if short.is_empty() {
-                a11_terminal::short_cpu_model(&d.cpu)
-            } else {
-                short
-            };
-            marked(shown)
-        },
-        marked(d.memory.clone()),
-        marked(d.gpu.clone()),
-        marked(d.disk_capacity.clone()), // 按盘容量现场拼接；主表不再存聚合值
-        marked(list(&d.disk_serial_set)),
-        marked(list(&d.mac_set)),
-        marked(d.os_version.clone()),
-        marked(datetime_iso(datetime_i64_from_text(&d.os_install_time))),
-        ("互联网".to_string(), Mark::Normal), // 密级
-        ("办公".to_string(), Mark::Normal),   // 用途
-        blank(),                  // 放置地点
-        ("在用".to_string(), Mark::Normal),   // 使用情况
-        blank(),                  // 购机日期
-        marked(d.machine_guid.clone()), // 软件ID = MachineGuid
-        marked(d.system_uuid.clone()),  // 硬件ID = System UUID
-        marked(a11::util::cpu_i64_to_hex(a11::util::cpu_hex_to_i64(&d.cpu))), // ProcessorId（末列，给程序核对用）
-    ];
-    assert_eq!(host.len(), COLUMNS.len());
-
-    let mut rows = vec![std::mem::take(&mut host)];
-    for name in d
-        .monitors
-        .split(',')
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
-        let mut row = vec![blank(), blank(), ("monitor".to_string(), Mark::Normal)];
-        row.extend(std::iter::repeat_n(blank(), 1)); // 责任人
-        row.push((name.to_string(), Mark::Normal));  // 品牌及型号
-        row.extend(std::iter::repeat_n(blank(), 8)); // CPU … 安装时间
-        row.push(blank());                 // 密级
-        row.push(("办公".to_string(), Mark::Normal));
-        row.push(blank());                 // 放置地点
-        row.push(("在用".to_string(), Mark::Normal));
-        row.push(blank());                 // 购机日期
-        row.push(blank());                 // 软件ID
-        row.push(blank());                 // 硬件ID
-        row.push(blank());                 // ProcessorId（显示器无）
-        assert_eq!(row.len(), COLUMNS.len());
-        rows.push(row);
-    }
-    rows
-}
-
-fn write_cell(
-    sheet: &mut Worksheet,
-    row: u32,
-    col: u16,
-    cell: &(String, Mark),
-    missing: &Format,
-    warn: &Format,
-    normal: &Format,
-) -> Result<()> {
-    let fmt = match cell.1 {
-        Mark::Missing => missing,
-        Mark::Warn => warn,
-        Mark::Normal => normal,
-    };
-    sheet
-        .write_with_format(row, col, &cell.0, fmt)
-        .map_err(|e| anyhow::anyhow!("写入单元格失败：{e}"))?;
-    Ok(())
-}
-
-fn save_xlsx(d: &LocalTerminal, path: &str) -> Result<()> {
-    let mut book = Workbook::new();
-    let sheet = book.add_worksheet();
-    sheet.set_name("设备信息登记表")?;
-
-    let header = Format::new()
-        .set_bold()
-        .set_align(FormatAlign::Center)
-        .set_border(FormatBorder::Thin);
-    let cell_format = |rgb: u32| {
-        Format::new()
-            .set_align(FormatAlign::Center)
-            .set_background_color(Color::RGB(rgb))
-            .set_font_color(Color::Black)
-            .set_text_wrap()
-            .set_border(FormatBorder::Thin)
-    };
-    let missing = cell_format(0xFFC7CE); // 淡红：缺失/必填
-    let warn = cell_format(0xFFEB9C);    // 淡黄：需复核
-    let normal = cell_format(0xFFFFFF);  // 白色：正常
-
-    for (col, (title, width)) in COLUMNS.iter().enumerate() {
-        sheet.write_with_format(0, col as u16, *title, &header)?;
-        sheet.set_column_width(col as u16, *width)?;
-    }
-    for (r, row) in build_rows(d).into_iter().enumerate() {
-        for (c, cell) in row.iter().enumerate() {
-            write_cell(sheet, (r + 1) as u32, c as u16, cell, &missing, &warn, &normal)?;
-        }
-    }
-    book.save(path)
-        .with_context(|| format!("保存资产表失败：{path}"))?;
-    println!("[collector] 设备信息登记表已写入：{path}");
-    Ok(())
-}
+/// 启动后等待用户选择的倒计时；到期未选默认「采集并上传」。
+const COUNTDOWN: Duration = Duration::from_secs(60);
+/// 单次只读网络检查的超时与定期检查间隔。
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const PROBE_INTERVAL: Duration = Duration::from_secs(3);
 
 fn usage() {
     println!(
-        "collector —— 终端信息采集（原 asset / pc_ledger），双击打开 egui 窗口导出资产表 / 发送终端确认流程\n\
+        "collector —— 终端信息采集（原 asset / pc_ledger），双击打开 egui 窗口异步采集、上传或导出\n\
          用法：\n\
-           双击 / collector         打开 egui 窗口（导出资产表 / 登录发送）\n\
+           双击 / collector         打开 egui 窗口（60 秒倒计时；两单选 + 确认按钮，导出时弹保存框）\n\
            collector --json         打印采集数据 JSON（与终端确认流程 payload 同内容）\n\
            collector --hello        打印 terminal_hello 报文（POST /api/cmd 的请求体）\n\
            collector --out <文件>   把采集数据 JSON 写到文件\n\
-           collector --xlsx <文件>  生成「设备信息登记表.xlsx」到指定路径\n\
            collector --push <地址> [--id <工号> --pw <密码>]\n\
                                     发终端确认流程（默认 1/1 匿名用户，服务端缓存，\n\
-                                    待 IT 拥有者合并）；网络不可达用 --xlsx\n\
+                                    待 IT 拥有者合并）；网络不可达用 --out 导出采集数据 JSON\n\
            collector --help         显示本帮助"
     );
-}
-
-/// 双击导出时的默认文件名：设备信息登记表-本地时间戳.xlsx（本地时间，便于按日期找）。
-fn default_xlsx_name(now: chrono::DateTime<chrono::Local>) -> String {
-    format!("设备信息登记表-{}.xlsx", now.format("%Y%m%d-%H%M%S"))
 }
 
 /// 采集数据 JSON 默认文件名：采集数据-本地时间戳.json（与终端确认流程 payload 同内容）。
@@ -271,113 +105,295 @@ fn load_cjk_fonts(ctx: &egui::Context) {
     eprintln!("[警告] 未找到系统中文字体，界面中文可能显示为方框");
 }
 
+/// 单选按钮的报送方式；点「确认」后才成为待执行意图。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Choice {
+    Upload,
+    ExportJson,
+}
+
+fn choice_name(c: Choice) -> &'static str {
+    match c {
+        Choice::Upload => "采集并上传",
+        Choice::ExportJson => "采集并导出 JSON",
+    }
+}
+
+/// 倒计时结算（全程只发生一次）：未确认则按当前单选（默认「采集并上传」）锁定并执行一次；
+/// 网络不通时不擅自上传、也不自动导出，提示人工选导出并点确认。
+/// `countdown_done` 防止后续帧重锁导致反复发送；自动执行结束后单选与确认控件恢复，窗口不关闭。
+fn settle_countdown(
+    countdown_done: &mut bool,
+    selected: &mut Option<Choice>,
+    pending: &mut Option<Choice>,
+    online: bool,
+    elapsed: Duration,
+) -> Option<&'static str> {
+    if *countdown_done || elapsed < COUNTDOWN {
+        return None;
+    }
+    *countdown_done = true;
+    if pending.is_some() {
+        return None; // 用户已在倒计时期内点过确认，不覆盖
+    }
+    let choice = selected.unwrap_or(Choice::Upload);
+    if choice == Choice::Upload && !online {
+        return Some("[倒计时] 60 秒到，但网络不通且上传已关闭；请选「采集并导出 JSON」后点「确认」人工报送");
+    }
+    *selected = Some(choice);
+    *pending = Some(choice);
+    Some(match choice {
+        Choice::Upload => "[倒计时] 60 秒到，先关闭单选与确认按钮，再按默认「采集并上传」执行（采集完成后发出）",
+        Choice::ExportJson => "[倒计时] 60 秒到，先关闭单选与确认按钮，再按已选「采集并导出 JSON」执行（采集完成后导出）",
+    })
+}
+
+/// 定期网络检查的状态机（纯逻辑，可单测）。
+/// 初始为在线（乐观）：首次检查失败立即关闭上传按钮；
+/// 离线后需连续两次检查成功才重新打开，避免网络抖动导致按钮反复闪烁。
+#[derive(Clone, Debug)]
+struct ProbeState {
+    online: bool,
+    ok_streak: u8,
+    last_error: Option<String>,
+}
+
+impl Default for ProbeState {
+    fn default() -> Self {
+        Self { online: true, ok_streak: 2, last_error: None }
+    }
+}
+
+impl ProbeState {
+    fn apply(&mut self, ok: bool, err: Option<String>) {
+        if ok {
+            self.ok_streak = self.ok_streak.saturating_add(1).min(2);
+            if self.online || self.ok_streak >= 2 {
+                self.online = true;
+                self.last_error = None;
+            }
+        } else {
+            self.ok_streak = 0;
+            self.online = false;
+            self.last_error = err;
+        }
+    }
+}
+
 /// 界面按钮产生的动作（避开 egui 闭包内可变借用冲突）。
 #[derive(Clone, Copy)]
 enum Action {
     Refresh,
-    ExportXlsx,
-    ExportJson,
-    Upload,
+    Choose(Choice),
+    Confirm,
     /// 发送成功后由人工点"退出"关闭窗口（非自动退出）。
     Quit,
 }
 
-#[derive(Default)]
 struct CollectorApp {
-    /// 启动即采集的本机指纹，供导出资产表 / 采集数据 JSON 使用（发送时重新采集）。
+    /// 后台异步采集的本机指纹；上传与导出 JSON 共用这一份。
     local: LocalTerminal,
+    collecting: bool,
+    collected_ok: bool,
+    /// 后台采集线程的落点：Some = 已完成（Ok/Err 都在）。
+    collect_result: Arc<Mutex<Option<Result<LocalTerminal>>>>,
+    /// 倒计时起点（启动瞬间设定）。
+    countdown_start: Instant,
+    /// 单选按钮当前选中项（尚未确认）。
+    selected: Option<Choice>,
+    /// 已确认（或倒计时自动结算）的待执行意图；采集完成后执行。
+    pending: Option<Choice>,
+    /// 倒计时已自动结算（只结算一次，避免 take() 消费后反复触发上传）。
+    countdown_done: bool,
+    /// 定期网络检查状态、最近检查时间与当前服务器地址（供检查线程读取）。
+    probe: Arc<Mutex<ProbeState>>,
+    last_probe_at: Arc<Mutex<String>>,
+    last_online: bool,
+    server_addr: Arc<Mutex<String>>,
     logs: Vec<String>,
-    last_xlsx: Option<String>,
     last_json: Option<String>,
     /// 直传服务端（女娲补充通道）表单状态。
     up_server: String,
     up_login_id: String,
     up_password: String,
     /// 后台上传线程的落点：Some = 已完成（Ok/Err 都在）。
-    upload_result: std::sync::Arc<std::sync::Mutex<Option<Result<String>>>>,
+    upload_result: Arc<Mutex<Option<Result<String>>>>,
     uploading: bool,
     /// 发送成功的提示（停留在本界面，等人工点"退出"）。
     upload_done_message: Option<String>,
 }
 
 impl CollectorApp {
-    fn new() -> Self {
-        Self {
-            local: a11_terminal::collect(),
+    fn new(ctx: egui::Context) -> Self {
+        let collect_result = Arc::new(Mutex::new(None));
+        let probe = Arc::new(Mutex::new(ProbeState::default()));
+        let last_probe_at = Arc::new(Mutex::new("尚未检查".to_string()));
+        let server_addr = Arc::new(Mutex::new(a11::DEFAULT_SERVER_URL.to_string()));
+        let mut app = Self {
+            local: LocalTerminal::default(),
+            collecting: true,
+            collected_ok: false,
+            collect_result: collect_result.clone(),
+            countdown_start: Instant::now(),
+            selected: None,
+            pending: None,
+            countdown_done: false,
+            probe: probe.clone(),
+            last_probe_at: last_probe_at.clone(),
+            last_online: true,
+            server_addr: server_addr.clone(),
+            logs: Vec::new(),
+            last_json: None,
             up_server: a11::DEFAULT_SERVER_URL.to_string(),
             // 1 号 = 资产工具专用匿名用户，GUI 主窗口预填 1/1（用户 2026-12-06 定调）
             up_login_id: "1".to_string(),
             up_password: "1".to_string(),
-            ..Default::default()
-        }
+            upload_result: Arc::new(Mutex::new(None)),
+            uploading: false,
+            upload_done_message: None,
+        };
+        app.log("[启动] 后台采集中，60 秒内未点确认将默认「采集并上传」一次；定期网络检查全程常驻，网络不通时仅提示，不自动导出");
+        app.start_collect(ctx.clone());
+
+        // 定期只读网络检查（全程常驻，不因选择、确认或执行结束而停止）：
+        // GET 根路径判连通，不写服务端、不发 terminal_hello。
+        let repaint = ctx;
+        std::thread::spawn(move || loop {
+            let server = server_addr.lock().unwrap().clone();
+            let r = upload::probe_server(&server, PROBE_TIMEOUT);
+            let ok = r.is_ok();
+            let err = r.err().map(|e| format!("{e:#}"));
+            probe.lock().unwrap().apply(ok, err);
+            *last_probe_at.lock().unwrap() = chrono::Local::now().format("%H:%M:%S").to_string();
+            repaint.request_repaint();
+            std::thread::sleep(PROBE_INTERVAL);
+        });
+        app
     }
 
     fn log(&mut self, line: impl Into<String>) {
         self.logs.push(line.into());
     }
 
+    fn start_collect(&mut self, ctx: egui::Context) {
+        self.collecting = true;
+        self.collected_ok = false;
+        self.selected = None; // 重新采集清空单选与未执行意图
+        self.pending = None;
+        self.countdown_done = false;
+        self.countdown_start = Instant::now(); // 重采重新给 60 秒选择窗口
+        let result = self.collect_result.clone();
+        *result.lock().unwrap() = None;
+        std::thread::spawn(move || {
+            let r = a11_terminal::collect();
+            *result.lock().unwrap() = Some(Ok(r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// 弹系统保存文件选择框，默认落在 exe 同目录、文件名 `采集数据-时间戳.json`；取消则不写文件。
+    fn do_export_json(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("JSON", &["json"])
+            .set_title("保存采集数据 JSON")
+            .set_directory(exe_dir())
+            .set_file_name(default_data_json_name(chrono::Local::now()))
+            .save_file()
+        else {
+            self.log("[导出] 已取消保存采集数据 JSON");
+            return;
+        };
+        match export_data_json(&self.local, &path.to_string_lossy()) {
+            Ok(()) => {
+                let s = path.to_string_lossy().into_owned();
+                self.log(format!("[导出] 采集数据：{s}（与终端确认流程内容一致）"));
+                self.last_json = Some(s);
+            }
+            Err(e) => self.log(format!("[导出] 采集数据失败：{e:#}")),
+        }
+    }
+
+    fn do_start_upload(&mut self, ctx: &egui::Context, probe: &ProbeState) {
+        if !probe.online {
+            self.log("[发送] 网络不通，上传按钮已关闭；请点「采集并导出 JSON」人工报送");
+            return;
+        }
+        if self.uploading {
+            return; // 已有上传在跑，防重复点击
+        }
+        let params = upload::UploadParams {
+            server: self.up_server.trim().to_string(),
+            login_id: self.up_login_id.trim().to_string(),
+            password: self.up_password.clone(),
+        };
+        if params.server.is_empty() {
+            self.log("[发送] 服务器地址不能为空（网络不通可点「采集并导出 JSON」人工报送）");
+            return;
+        }
+        self.upload_done_message = None;
+        self.uploading = true;
+        self.log(format!(
+            "[发送] {}（hello → 登录 {} → submit_flow → 退出登录）…",
+            params.server, params.login_id
+        ));
+        let d = self.local.clone();
+        let result = self.upload_result.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let r = upload::push_collected(&d, &params);
+            *result.lock().unwrap() = Some(r);
+            ctx.request_repaint();
+        });
+    }
+
+    /// 点「确认」只锁定意图，采集完成后才执行；网络不通时不擅自导出。
+    /// 执行后 `pending` 清空，单选与确认控件恢复可用，窗口不关闭。
+    fn run_intent(&mut self, ctx: &egui::Context, probe: &ProbeState) {
+        if self.collecting || !self.collected_ok || self.uploading {
+            return;
+        }
+        let Some(choice) = self.pending.take() else { return };
+        match choice {
+            Choice::ExportJson => self.do_export_json(),
+            Choice::Upload => self.do_start_upload(ctx, probe),
+        }
+    }
+
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
         match action {
             Action::Refresh => {
-                self.local = a11_terminal::collect();
-                self.log(format!(
-                    "[采集] 已重新采集：machine_guid={}",
-                    if self.local.machine_guid.is_empty() {
-                        "未采集到"
-                    } else {
-                        &self.local.machine_guid
-                    }
-                ));
-            }
-            Action::ExportXlsx => {
-                let path = exe_dir().join(default_xlsx_name(chrono::Local::now()));
-                match save_xlsx(&self.local, &path.to_string_lossy()) {
-                    Ok(()) => {
-                        let s = path.to_string_lossy().into_owned();
-                        self.log(format!("[导出] 设备信息登记表：{s}"));
-                        self.last_xlsx = Some(s);
-                        let _ = std::process::Command::new("explorer").arg(&path).spawn();
-                    }
-                    Err(e) => self.log(format!("[导出] 资产表失败：{e:#}")),
-                }
-            }
-            Action::ExportJson => {
-                let path = exe_dir().join(default_data_json_name(chrono::Local::now()));
-                match export_data_json(&self.local, &path.to_string_lossy()) {
-                    Ok(()) => {
-                        let s = path.to_string_lossy().into_owned();
-                        self.log(format!("[导出] 采集数据：{s}（与终端确认流程内容一致）"));
-                        self.last_json = Some(s);
-                    }
-                    Err(e) => self.log(format!("[导出] 采集数据失败：{e:#}")),
-                }
-            }
-            Action::Upload => {
-                if self.uploading {
-                    return; // 已有上传在跑，防重复点击
-                }
-                let params = upload::UploadParams {
-                    server: self.up_server.trim().to_string(),
-                    login_id: self.up_login_id.trim().to_string(),
-                    password: self.up_password.clone(),
-                };
-                if params.server.is_empty() {
-                    self.log("[发送] 服务器地址不能为空（网络不可达可用 Excel 导出）");
+                if self.collecting {
                     return;
                 }
-                self.upload_done_message = None;
-                self.uploading = true;
-                self.log(format!(
-                    "[发送] {}（hello → 登录 {} → submit_flow → 退出登录）…",
-                    params.server, params.login_id
-                ));
-                let result = self.upload_result.clone();
-                let ctx = ctx.clone();
-                std::thread::spawn(move || {
-                    let r = upload::push_local_assets(&params);
-                    *result.lock().unwrap() = Some(r);
-                    ctx.request_repaint();
-                });
+                self.log("[采集] 后台重新采集中…");
+                self.start_collect(ctx.clone());
+            }
+            Action::Choose(c) => {
+                if self.pending.is_some() {
+                    return;
+                }
+                if c == Choice::Upload && !self.probe.lock().unwrap().online {
+                    self.log("[选择] 网络不通，上传选项已关闭；请选择「采集并导出 JSON」人工报送");
+                    return;
+                }
+                self.selected = Some(c);
+                self.log(format!("[选择] 已选中「{}」，点「确认」后执行", choice_name(c)));
+            }
+            Action::Confirm => {
+                if self.pending.is_some() {
+                    return;
+                }
+                let Some(c) = self.selected else {
+                    self.log("[确认] 请先单选「采集并上传」或「采集并导出 JSON」");
+                    return;
+                };
+                let probe = self.probe.lock().unwrap().clone();
+                if c == Choice::Upload && !probe.online {
+                    self.log("[确认] 网络不通，上传选项已关闭；请改选「采集并导出 JSON」人工报送");
+                    return;
+                }
+                self.pending = Some(c);
+                self.log(format!("[确认] 已确认「{}」，采集完成后执行", choice_name(c)));
             }
             Action::Quit => {
                 // 人工点退出按钮才关闭（发送成功不自动退，符合用户定调）。
@@ -389,16 +405,44 @@ impl CollectorApp {
 
 impl eframe::App for CollectorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 倒计时在 UI 绘制前结算：到点先把单选与确认按钮置为关闭态，下一帧再执行默认动作。
+        let probe_before = self.probe.lock().unwrap().clone();
+        let just_settled = settle_countdown(
+            &mut self.countdown_done,
+            &mut self.selected,
+            &mut self.pending,
+            probe_before.online,
+            self.countdown_start.elapsed(),
+        );
+        if let Some(line) = just_settled {
+            self.log(line);
+        }
+        // 网络状态发生切换时记一条，便于直观确认定期网络检查全程常驻（不写服务端审计）。
+        if probe_before.online != self.last_online {
+            self.last_online = probe_before.online;
+            self.log(if probe_before.online {
+                "[网络] 已恢复：连续两次检查成功，上传选项与确认按钮已重新开启"
+            } else {
+                "[网络] 不通：已关闭上传选项（上传待确认也不可执行），导出选项仍可用"
+            });
+        }
+        let last_probe_text = self.last_probe_at.lock().unwrap().clone();
         // 先克隆出展示数据，避免与下面各面板闭包里的 &mut self 借用冲突。
         let local = self.local.clone();
         let logs = self.logs.clone();
-        let last_xlsx = self.last_xlsx.clone();
         let last_json = self.last_json.clone();
         let mut up_server = self.up_server.clone();
         let mut up_login_id = self.up_login_id.clone();
         let mut up_password = self.up_password.clone();
         let upload_done_display = self.upload_done_message.clone();
         let self_uploading = self.uploading;
+        let self_collecting = self.collecting;
+        let self_collected_ok = self.collected_ok;
+        let ui_selected = self.selected;
+        let ui_pending = self.pending;
+        let ui_countdown_done = self.countdown_done;
+        let probe = self.probe.lock().unwrap().clone();
+        let remaining_secs = COUNTDOWN.saturating_sub(self.countdown_start.elapsed()).as_secs();
         let mut actions: Vec<Action> = Vec::new();
 
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
@@ -406,7 +450,7 @@ impl eframe::App for CollectorApp {
             ui.horizontal(|ui| {
                 ui.heading("collector · 终端信息采集");
                 ui.separator();
-                ui.label("本机采集信息 · 导出资产表 · 以 1 号匿名用户发终端确认流程");
+                ui.label("后台异步采集 · 60 秒倒计时 · 定期检查网络状态 · 1 号匿名用户只发流程");
             });
             ui.add_space(6.0);
         });
@@ -424,22 +468,30 @@ impl eframe::App for CollectorApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.add_space(8.0);
-                // 左右两栏：左=本机采集信息（可重新采集），右=导出 + 登录发送。
+                // 左右两栏：左=本机采集信息（后台异步、可重新采集），右=报送选择与网络状态。
                 ui.columns(2, |cols| {
                     // ---- 左栏：本机采集信息 ----
                     cols[0].group(|ui| {
                         ui.horizontal(|ui| {
                             ui.heading("本机采集信息");
-                            if ui.button("重新采集").clicked() {
+                            if ui.add_enabled(!self_collecting, egui::Button::new("重新采集")).clicked() {
                                 actions.push(Action::Refresh);
                             }
                         });
                         ui.label("与服务端共用采集规则；品牌型号需人工确认，不参与指纹认定。");
                         ui.separator();
+                        if self_collecting {
+                            ui.colored_label(egui::Color32::LIGHT_BLUE, "采集中…（窗口不阻塞，可先在右栏选择报送方式）");
+                            return;
+                        }
+                        if !self_collected_ok {
+                            ui.colored_label(egui::Color32::LIGHT_RED, "采集失败：MachineGuid 无效或未采到，请排查 WMI 或点「重新采集」");
+                            return;
+                        }
                         egui::Grid::new("local_dev_grid").striped(true).show(ui, |ui| {
-                            ui.label("machine_guid"); ui.label(&local.machine_guid); ui.end_row();
-                            ui.label("system_uuid"); ui.label(&local.system_uuid); ui.end_row();
-                            ui.label("cpu"); ui.label(&local.cpu); ui.end_row();
+                            ui.label("machine_guid"); ui.label(local.machine_guid.to_guid()); ui.end_row();
+                            ui.label("system_uuid"); ui.label(local.system_uuid.to_guid()); ui.end_row();
+                            ui.label("cpu"); ui.label(local.cpu.to_hex()); ui.end_row();
                             ui.label("cpu_model"); ui.label(&local.cpu_model); ui.end_row();
                             ui.label("mac_set"); ui.label(&local.mac_set); ui.end_row();
                             ui.label("disk_serial_set"); ui.label(&local.disk_serial_set); ui.end_row();
@@ -454,33 +506,15 @@ impl eframe::App for CollectorApp {
                         });
                     });
 
-                    // ---- 右栏：导出 + 登录发送 ----
+                    // ---- 右栏：两个单选按钮 + 一个确认按钮 ----
                     cols[1].group(|ui| {
-                        ui.heading("导出");
-                        ui.horizontal(|ui| {
-                            if ui.button("生成设备信息登记表.xlsx").clicked() {
-                                actions.push(Action::ExportXlsx);
-                            }
-                            if ui.button("导出采集数据 JSON").clicked() {
-                                actions.push(Action::ExportJson);
-                            }
-                        });
-                        if let Some(p) = &last_xlsx {
-                            ui.colored_label(egui::Color32::LIGHT_BLUE, format!("📄 资产表：{p}"));
-                        }
-                        if let Some(p) = &last_json {
-                            ui.colored_label(egui::Color32::LIGHT_BLUE, format!("📄 采集数据：{p}"));
-                        }
-                        ui.label("表落在 exe 同目录；命令行还可用 --xlsx / --json / --out / --hello / --push。");
-                    });
-
-                    cols[1].add_space(10.0);
-                    cols[1].group(|ui| {
-                        ui.heading("登录 · 发送（与女娲同一服务端接口）");
-                        ui.label("1 号是资产工具专用匿名用户（预填 1/1，不是资源拥有者，只发流程）。\
-                                 点确定后后台：判断服务器可达 → 登录 → 发终端确认流程 → 退出登录；\
-                                 服务器只缓存，IT 拥有者上线后拉取并在其设备做 Git 式三方合并。\
-                                 机器采集字段自动填，人工字段由 IT 合并时确认。");
+                        ui.heading("报送方式（单选 + 确认，与女娲同一服务端接口）");
+                        ui.label("启动即后台采集并开始 60 秒倒计时；先单选报送方式，再点「确认」才执行\
+                                 （采集完成后落地）。未确认则 60 秒到按默认「采集并上传」自动执行一次，\
+                                 之后单选与确认按钮恢复可用，可继续操作。定期只读检查网络状态全程常驻，\
+                                 网络不通时关闭上传选项，请改选「采集并导出 JSON」人工报送。\
+                                 选「采集并导出 JSON」并确认后弹保存文件选择框，由人定保存位置与文件名；\
+                                 1 号是资产工具专用匿名用户（预填 1/1，只发流程）。");
                         ui.horizontal(|ui| {
                             ui.label("服务器：");
                             ui.add_sized([180.0, 20.0], egui::TextEdit::singleline(&mut up_server));
@@ -492,18 +526,60 @@ impl eframe::App for CollectorApp {
                             ui.add_sized([110.0, 20.0],
                                 egui::TextEdit::singleline(&mut up_password).password(true));
                         });
+                        if probe.online {
+                            ui.colored_label(egui::Color32::LIGHT_GREEN,
+                                format!("网络状态：正常（定期检查全程常驻，最近检查 {last_probe_text}）"));
+                        } else if probe.ok_streak == 1 {
+                            ui.colored_label(egui::Color32::LIGHT_BLUE,
+                                format!("网络恢复中：正在补探确认，连续两次成功后开启上传（最近检查 {last_probe_text}）"));
+                        } else {
+                            ui.colored_label(egui::Color32::LIGHT_RED,
+                                format!("网络不通：上传选项已关闭，请选「采集并导出 JSON」（最近检查 {last_probe_text}）"));
+                        }
+                        if !ui_countdown_done {
+                            ui.label(format!("倒计时：剩余 {remaining_secs} 秒；未点确认则默认「采集并上传」"));
+                        } else {
+                            ui.weak("倒计时已结束（默认动作只自动执行一次；仍可单选 + 确认）");
+                        }
+                        if let Some(choice) = ui_pending {
+                            ui.colored_label(egui::Color32::LIGHT_BLUE,
+                                format!("已确认「{}」，等待采集完成后执行…", choice_name(choice)));
+                        }
+                        let collect_failed = !self_collecting && !self_collected_ok;
+                        // 只有「已确认待执行 / 上传中 / 倒计时结算帧」临时关闭选择控件；
+                        // 执行结束后恢复，绝不因 countdown_done 永久锁死。
+                        let controls_locked = ui_pending.is_some() || self_uploading || just_settled.is_some();
                         ui.horizontal(|ui| {
-                            let btn = if self_uploading {
-                                "发送中…"
+                            let upload_enabled = !controls_locked && probe.online && !collect_failed;
+                            let upload_text = if probe.online {
+                                "采集并上传"
                             } else {
-                                "确定：登录并发送终端确认流程"
+                                "采集并上传（网络不通）"
                             };
-                            if ui.add_enabled(!self_uploading, egui::Button::new(btn)).clicked() {
-                                actions.push(Action::Upload);
+                            if ui.add_enabled(upload_enabled,
+                                egui::RadioButton::new(ui_selected == Some(Choice::Upload), upload_text)).clicked() {
+                                actions.push(Action::Choose(Choice::Upload));
+                            }
+                            let export_enabled = !controls_locked && !collect_failed;
+                            if ui.add_enabled(export_enabled,
+                                egui::RadioButton::new(ui_selected == Some(Choice::ExportJson), "采集并导出 JSON")).clicked() {
+                                actions.push(Action::Choose(Choice::ExportJson));
                             }
                         });
-                        if !self_uploading {
-                            ui.weak("（网络不可达请改用导出 Excel 人工报送）");
+                        ui.add_space(4.0);
+                        let confirm_enabled = !controls_locked && !collect_failed
+                            && ui_selected.is_some()
+                            && (ui_selected != Some(Choice::Upload) || probe.online);
+                        let confirm_label = match ui_selected {
+                            Some(c) => format!("确认：{}", choice_name(c)),
+                            None => "确认".to_string(),
+                        };
+                        if ui.add_enabled(confirm_enabled,
+                            egui::Button::new(confirm_label).min_size(egui::vec2(200.0, 28.0))).clicked() {
+                            actions.push(Action::Confirm);
+                        }
+                        if let Some(p) = &last_json {
+                            ui.colored_label(egui::Color32::LIGHT_BLUE, format!("采集数据：{p}"));
                         }
                         if let Some(r) = &upload_done_display {
                             ui.colored_label(egui::Color32::LIGHT_GREEN, r.clone());
@@ -519,8 +595,29 @@ impl eframe::App for CollectorApp {
         self.up_server = up_server;
         self.up_login_id = up_login_id;
         self.up_password = up_password;
-        // 先收割后台线程的上传结果，再处理本轮动作（避免日志顺序错乱）。
+        *self.server_addr.lock().unwrap() = self.up_server.clone();
+
+        // 先收割后台采集 / 上传结果，再处理本轮动作（避免日志顺序错乱）。
         // 注意先 take 出来再进 if：MutexGuard 临时值在 if-let 里会延长存活期，与 &mut self 冲突。
+        let collect_done = self.collect_result.lock().unwrap().take();
+        if let Some(r) = collect_done {
+            self.collecting = false;
+            match r {
+                Ok(d) if !d.machine_guid.is_zero() => {
+                    self.log(format!("[采集] 已完成：machine_guid={}", d.machine_guid.to_guid()));
+                    self.local = d;
+                    self.collected_ok = true;
+                }
+                Ok(_) => {
+                    self.collected_ok = false;
+                    self.log("[采集] 失败：MachineGuid 未采集到，无法认定设备；请排查 WMI 或点「重新采集」");
+                }
+                Err(e) => {
+                    self.collected_ok = false;
+                    self.log(format!("[采集] 失败：{e:#}；请点「重新采集」"));
+                }
+            }
+        }
         let upload_done = self.upload_result.lock().unwrap().take();
         if let Some(r) = upload_done {
             self.uploading = false;
@@ -529,11 +626,17 @@ impl eframe::App for CollectorApp {
                     self.log(format!("[发送] {msg}"));
                     self.upload_done_message = Some(msg);
                 }
-                Err(e) => self.log(format!("[发送] 失败：{e:#}（网络不可达可先用「生成设备信息登记表.xlsx」人工报送）")),
+                Err(e) => self.log(format!("[发送] 失败：{e:#}（网络不通可点「采集并导出 JSON」人工报送）")),
             }
         }
+
         for action in actions {
             self.apply(ctx, action);
+        }
+        // 结算帧只关闭按钮，下一帧再执行意图（确保界面先呈现禁用态，再运行内容）。
+        if just_settled.is_none() {
+            let probe_now = self.probe.lock().unwrap().clone();
+            self.run_intent(ctx, &probe_now);
         }
     }
 }
@@ -550,7 +653,7 @@ fn run_gui() -> eframe::Result {
     };
     eframe::run_native("collector", options, Box::new(|cc| {
         load_cjk_fonts(&cc.egui_ctx);
-        Ok(Box::new(CollectorApp::new()))
+        Ok(Box::new(CollectorApp::new(cc.egui_ctx.clone())))
     }))
 }
 
@@ -579,7 +682,7 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_default();
     match mode.as_str() {
-        // 双击 / 无参数：打开 egui 窗口，导出资产表 / 登录发送（发布版 GUI 子系统不弹 cmd）。
+        // 双击 / 无参数：打开 egui 窗口，导出采集数据 JSON / 登录发送（发布版 GUI 子系统不弹 cmd）。
         "" => {
             if !acquire_single_instance() {
                 return Ok(()); // 已有一个 collector 窗口，静默退出
@@ -601,10 +704,6 @@ fn main() -> Result<()> {
             export_data_json(&a11_terminal::collect(), &path)?;
             println!("[collector] 采集数据 JSON 已写入：{path}");
         }
-        "--xlsx" => {
-            let path = args.next().context("--xlsx 缺少文件路径")?;
-            save_xlsx(&a11_terminal::collect(), &path)?;
-        }
         "--push" => {
             let server = args
                 .next()
@@ -624,7 +723,7 @@ fn main() -> Result<()> {
                 Ok(msg) => println!("[collector] {msg}"),
                 Err(e) => {
                     eprintln!("[collector] 直传失败：{e:#}");
-                    eprintln!("[collector] 网络不可达时请改用：collector --xlsx 设备信息登记表.xlsx（人工报送）");
+                    eprintln!("[collector] 网络不可达时请改用：collector --out 采集数据.json（人工报送）");
                     std::process::exit(1);
                 }
             }
@@ -641,19 +740,69 @@ mod tests {
     use chrono::TimeZone;
 
     #[test]
-    fn asset_columns_exclude_terminal_sn() {
-        // 设备 SN 已彻底取消，不是固定资产项，也不应出现在资产表中。
-        assert!(!COLUMNS.iter().any(|(name, _)| *name == "terminal_sn"));
-        assert_eq!(COLUMNS.len(), 21);
+    fn countdown_settles_only_once_and_never_rearms_upload() {
+        assert_eq!(COUNTDOWN.as_secs(), 60);
+        let before = COUNTDOWN - Duration::from_secs(1);
+        let mut done = false;
+        let mut selected = None;
+        let mut pending = None;
+        assert!(settle_countdown(&mut done, &mut selected, &mut pending, true, before).is_none(), "未到 60 秒不得结算");
+        assert_eq!(pending, None);
+        assert!(settle_countdown(&mut done, &mut selected, &mut pending, true, COUNTDOWN).is_some());
+        assert_eq!(selected, Some(Choice::Upload));
+        assert_eq!(pending, Some(Choice::Upload));
+        // 模拟采集完成后 run_intent 消费意图；pending 清空后控件可恢复，但不得重新自动锁定
+        assert_eq!(pending.take(), Some(Choice::Upload));
+        for _ in 0..10 {
+            assert!(settle_countdown(&mut done, &mut selected, &mut pending, true, COUNTDOWN).is_none());
+        }
+        assert_eq!(pending, None);
+
+        // 网络不通：只提示一次，即便后续网络恢复也不自动补发
+        let mut done = false;
+        let mut selected = None;
+        let mut pending = None;
+        assert!(settle_countdown(&mut done, &mut selected, &mut pending, false, COUNTDOWN).is_some());
+        assert_eq!(pending, None);
+        assert!(settle_countdown(&mut done, &mut selected, &mut pending, true, COUNTDOWN).is_none());
+        assert_eq!(pending, None);
+
+        // 用户在倒计时期内已单选导出但未点确认：到期尊重已选，不覆盖为上传
+        let mut done = false;
+        let mut selected = Some(Choice::ExportJson);
+        let mut pending = None;
+        assert!(settle_countdown(&mut done, &mut selected, &mut pending, true, COUNTDOWN).is_some());
+        assert_eq!(pending, Some(Choice::ExportJson));
+
+        // 用户在倒计时期内已点确认：不覆盖已确认内容
+        let mut done = false;
+        let mut selected = Some(Choice::ExportJson);
+        let mut pending = Some(Choice::ExportJson);
+        assert!(settle_countdown(&mut done, &mut selected, &mut pending, true, COUNTDOWN).is_none());
+        assert_eq!(pending, Some(Choice::ExportJson));
     }
 
     #[test]
-    fn default_name_has_date_and_xlsx_ext() {
-        // 固定一个本地时间，验证文件名形态与扩展名。
-        let dt = chrono::Local.with_ymd_and_hms(2026, 11, 29, 18, 56, 19).unwrap();
-        let name = default_xlsx_name(dt);
-        assert!(name.starts_with("设备信息登记表-20261129-185619"), "{name}");
-        assert!(name.ends_with(".xlsx"), "{name}");
+    fn probe_state_fails_fast_and_requires_two_successes_to_reopen() {
+        let mut s = ProbeState::default();
+        assert!(s.online, "初始乐观在线，首次检查不通即关闭上传");
+        s.apply(false, Some("连接失败".into()));
+        assert!(!s.online);
+        assert_eq!(s.ok_streak, 0);
+
+        s.apply(true, None);
+        assert!(!s.online, "离线后补探一次成功仍不开启上传");
+        assert_eq!(s.ok_streak, 1);
+        s.apply(true, None);
+        assert!(s.online, "连续两次成功恢复上传按钮");
+        assert!(s.last_error.is_none());
+
+        s.apply(false, Some("超时".into()));
+        assert!(!s.online);
+        s.apply(true, None);
+        s.apply(false, Some("抖动".into()));
+        assert_eq!(s.ok_streak, 0, "补探期间失败须清零重来");
+        assert!(!s.online);
     }
 
     #[test]
@@ -666,11 +815,11 @@ mod tests {
 
     #[test]
     fn exported_fields_match_flow_payload_shape() {
-        // 导出内容走 a11-terminal 同真源：cpu 为 i64 位模式，人工字段留空。
+        // 导出内容走 a11-terminal 同真源：cpu 为 i64 位模式，不含人工资产字段与 __rid。
         let d: LocalTerminal = serde_json::from_value(serde_json::json!({
             "machine_guid": "11111111-2222-3333-4444-555555555555",
             "system_uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-            "cpu": "BFEBFBFF000306A9",
+            "cpu": a11::I64::from_hex("BFEBFBFF000306A9").to_wire(),
             "cpu_model": "i5-4590",
             "mac_set": "AA:BB:CC:DD:EE:FF",
             "disk_serial_set": "WD-abc",
@@ -685,9 +834,13 @@ mod tests {
         }))
         .unwrap();
         let v = d.export_data_json();
-        assert!(v["cpu"].is_i64());
-        assert_eq!(v["asset_no"], "");
+        assert_eq!(v["cpu"], a11::I64::from_hex("BFEBFBFF000306A9").to_wire());
+        assert!(v.get("asset_no").is_none(), "采集口不填人工资产字段");
+        assert!(v.get("__rid").is_none(), "采集 payload 不重复内嵌 __rid");
         assert_eq!(v["terminal_id"], 0);
-        assert!(v.get("monitors").is_none(), "导出只含 IT 协议固定列，不含本地原始采集补充字段");
+        assert_eq!(v["macs"], serde_json::json!(["AA:BB:CC:DD:EE:FF"]));
+        assert_eq!(v["disks"], serde_json::json!(["WD-abc"]));
+        assert_eq!(v["monitors"], serde_json::json!(["DELL P2419H"]));
+        assert_eq!(v.as_object().unwrap().len(), 14);
     }
 }

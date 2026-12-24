@@ -23,12 +23,12 @@ Push-Location $project
 try {
     # 两阶段构建：先编运行时三件套（server/collector/nvwa），再填进盘古资源目录，
     # 最后编 pangu——这样开天释放出的 exe 与本次发布同源，安装包自洽。
-    cargo build --release --bin server --bin collector --bin nvwa --bin it_owner --bin it_owner-gui
+    cargo build --release --bin server --bin collector --bin nvwa --bin it_owner
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build (runtime) failed with exit code $LASTEXITCODE"
     }
     New-Item -ItemType Directory -Path $assetsSrc -Force | Out-Null
-    foreach ($name in @('server.exe', 'collector.exe', 'nvwa.exe', 'it_owner.exe', 'it_owner-gui.exe')) {
+    foreach ($name in @('server.exe', 'collector.exe', 'nvwa.exe', 'it_owner.exe')) {
         Copy-Item -LiteralPath (Join-Path $project "target\release\$name") `
                   -Destination (Join-Path $assetsSrc $name) -Force
     }
@@ -44,12 +44,12 @@ finally {
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 
-# 发布包目录 = <install>\pangu：pangu.exe 与配套运行时 exe（server/collector/nvwa/it_owner×2）
+# 发布包目录 = <install>\pangu：pangu.exe 与配套运行时 exe（server/collector/nvwa/it_owner）
 # 散装同放于此（12-21 定调，不 include_bytes 内嵌）。点 pangu.exe 开天时，release_runtime
 # 从本子目录把程序释放到上级安装目录（服务/终端）与 IT 资源区——发版只更新发布包源。
 $panguDir = Join-Path $install 'pangu'
 New-Item -ItemType Directory -Path $panguDir -Force | Out-Null
-foreach ($name in @('pangu.exe', 'server.exe', 'collector.exe', 'nvwa.exe', 'it_owner.exe', 'it_owner-gui.exe')) {
+foreach ($name in @('pangu.exe', 'server.exe', 'collector.exe', 'nvwa.exe', 'it_owner.exe')) {
     $target = Join-Path $panguDir $name
     if (Test-Path -LiteralPath $target) {
         Copy-Item -LiteralPath $target -Destination (Join-Path $panguDir "$name.old-$stamp") -Force

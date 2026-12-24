@@ -1,4 +1,4 @@
-//! 数据库层：身份库/消息库/资源库结构、建库（仅盘古）、开库校验（服务端）、工号登录查找。
+//! 数据库层：资源调度中心/消息库/资源库结构、建库（仅盘古）、开库校验（服务端）、工号登录查找。
 //!
 //! - 所有主键都是领域 `Id`（kind + time 位编码），数据库以 INTEGER 存储。
 //! - **建库能力只在盘古工具**（[`create_db_at`]：建表 + 注入 PANGU；终端表只存真实设备）；
@@ -27,7 +27,7 @@ pub use crate::schema::*;
 use crate::util::{hash_password, to_wire};
 
 /// 资源调度中心默认路径；可用环境变量 A11_DB 覆盖（便于独立测试实例）。
-/// 架构定调（2026-12-14）：原"身份库/权限中心"改名资源调度中心，拥有者=服务器。
+/// 架构定调（2026-12-14）：资源调度中心（原权限中心），拥有者=服务器。
 /// 它是**派生副本**：users/departments/terminals(瘦身) 从人事库与 IT 库投影生成，
 /// 同时承载资源/流程/资源—用户授权表（原资源管理源已并入，不再单列第四源）。
 /// 常量名 DB_PATH 保留兼容（全代码库唯一引用入口），文件名改为 a11_center.db。
@@ -72,9 +72,9 @@ pub const ASSET_ANON_ID: i64 = 1;
 /// 资产工具匿名用户初始密码（固定弱口令，专用于匿名上传，非个人账号）。
 pub const ASSET_ANON_PASSWORD: &str = "1";
 
-/// 身份库实际路径：环境变量 `A11_DB` 优先，否则当前目录默认文件。
+/// 资源调度中心实际路径：环境变量 `A11_DB` 优先，否则当前目录默认文件。
 ///
-/// 管理口「身份库阅读」与 [`open_db`] 共用同一解析入口，确保页面展示的路径
+/// 管理口「资源调度中心阅读」与 [`open_db`] 共用同一解析入口，确保页面展示的路径
 /// 就是服务端真正打开的那个文件（避免两处各写一遍逻辑导致展示与实际不一致）。
 pub fn identity_db_path() -> String {
     std::env::var("A11_DB").unwrap_or_else(|_| DB_PATH.to_string())
@@ -347,10 +347,10 @@ where
     Ok(())
 }
 
-/// 服务端开库前的结构校验：身份库必须恰好是盘古建出的当前形态。
+/// 服务端开库前的结构校验：资源调度中心必须恰好是盘古建出的当前形态。
 /// 不做任何 ALTER/DROP；发现旧结构直接报错，让用户用盘古重建。
 fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
-    // app_log 也在身份库（v3.7 从资源库归位），与其余身份表一同校验。
+    // app_log 也在资源调度中心（v3.7 从资源库归位），与其余身份表一同校验。
     // monitors / it_terminals 已随 IT 资产副本废除，两版清单一致（只剩认定锚点）。
     let main_tables: &[&str] = &[
         "users", "terminals", "departments", "department_members", APP_LOG_TABLE,
@@ -363,7 +363,7 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
     ];
     for table in main_tables {
         if count_table(conn, "main", table)? == 0 {
-            bail!("身份库缺少必需表 {table}；请先用盘古工具建库");
+            bail!("资源调度中心缺少必需表 {table}；请先用盘古工具建库");
         }
     }
     // 人事源库 hr.* 不在此校验（铁律：服务端不挂 HR 源库，人事数据只从 chain 投影到 main）。
@@ -380,12 +380,12 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
         .collect::<std::result::Result<Vec<_>, _>>()?;
     for col in ["id", "password", "name", "phone", "email"] {
         if !cols.iter().any(|c| c == col) {
-            bail!("身份库 users 缺少列 {col}；请先用盘古工具重建库");
+            bail!("资源调度中心 users 缺少列 {col}；请先用盘古工具重建库");
         }
     }
     for col in ["username", "role", "created_at", "must_change_pwd", "id_card_i64", "password_hash", "dept"] {
         if cols.iter().any(|c| c == col) {
-            bail!("身份库 users 含已废弃列 {col}；开发初期不做迁移，请用盘古工具重建库");
+            bail!("资源调度中心 users 含已废弃列 {col}；开发初期不做迁移，请用盘古工具重建库");
         }
     }
     // 身份副本 terminals 恒为 10 列；IT 资产副本已废除，只剩认定锚点附表。
@@ -410,7 +410,7 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         for col in need {
             if !cols.iter().any(|c| c == col) {
-                bail!("身份库 {table} 缺少列 {col}；请先用盘古工具重建库");
+                bail!("资源调度中心 {table} 缺少列 {col}；请先用盘古工具重建库");
             }
         }
     }
@@ -421,7 +421,7 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
             .query_map([], |r| r.get::<_, String>(1))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         if cols.iter().any(|c| c == "terminal_sn") {
-            bail!("身份库含已废弃列 terminals.terminal_sn；请用盘古工具重建库");
+            bail!("资源调度中心含已废弃列 terminals.terminal_sn；请用盘古工具重建库");
         }
     }
     // 归属与枚举列必须是 i64：旧库把 terminals.owner 存成 TEXT，显示口径不同，拒绝打开。
@@ -441,7 +441,7 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
         for col in int_cols {
             match cols.iter().find(|(name, _)| name == col) {
                 Some((_, ty)) if ty == "INTEGER" => {}
-                _ => bail!("身份库 {table}.{col} 应为 INTEGER(i64)；请先用盘古工具重建库"),
+                _ => bail!("资源调度中心 {table}.{col} 应为 INTEGER(i64)；请先用盘古工具重建库"),
             }
         }
     }
@@ -449,13 +449,13 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
     // 旧 main.flows / flow_steps 已随批次3 下线，流程单只在独立流程库 flow.flows。
     for table in ["messages", "msg_cursors", "groups", "relations", "flows", "flow_steps"] {
         if count_table(conn, "main", table)? > 0 {
-            bail!("身份库不应含已废除的会话/组/旧流程表 {table}；请用盘古工具重建库");
+            bail!("资源调度中心不应含已废除的会话/组/旧流程表 {table}；请用盘古工具重建库");
         }
     }
     Ok(())
 }
 
-/// 盘古工具专用：在指定路径创建身份库 + 同目录资源库。
+/// 盘古工具专用：在指定路径创建资源调度中心 + 同目录资源库。
 /// - 已存在库：打开复用（不删数据），仅补建缺失的表/索引；
 /// - 只注入 PANGU 创世账号（仅此路径有写身份数据能力）。`Terminal:0` 是协议
 ///   内置哨兵，不落库：缺 MachineGuid 时由服务端直接返回常量、拒绝离线，
@@ -498,7 +498,7 @@ pub fn create_db_at_with_it_root(
     create_db_at_with_res_roots(db_path, res_root, ids)
 }
 
-/// 盘古工具专用（阶段二瘦身版）：建瘦身份库（terminals 10 列、monitors 外迁资源库）。
+/// 盘古工具专用（阶段二瘦身版）：建瘦资源调度中心（terminals 10 列、monitors 外迁资源库）。
 ///
 /// 结构见 [`IDENTITY_SCHEMA_SLIM`] / [`RESOURCE_SCHEMA_SLIM`]。**须盘古重建库、
 /// 不做在线迁移**（定稿 4.3）——现行库仍走 [`create_db_at`]，两版并存、互不影响；
@@ -540,7 +540,7 @@ pub fn create_db_at_slim_with_res_roots(
 }
 
 /// 建库公共主体（full / slim 两版共用，杜绝两份流程漂移）。
-/// `schema` = 身份库主 SQL；`index` = main 库索引；`res_extra` = 资源库附加建表（可空）；
+/// `schema` = 资源调度中心主 SQL；`index` = main 库索引；`res_extra` = 资源库附加建表（可空）；
 /// `slim` 决定结构校验口径（monitors 位置 / terminals 列集）。
 fn init_db_at(
     db_path: &str,
@@ -562,23 +562,23 @@ fn init_db_at(
     }
     let db_existed = std::path::Path::new(db_path).exists();
     if db_existed {
-        println!("[盘古] 打开已有身份库（不删除数据）：{db_path}");
+        println!("[盘古] 打开已有资源调度中心（不删除数据）：{db_path}");
     } else {
-        println!("[盘古] 新建身份库：{db_path}");
+        println!("[盘古] 新建资源调度中心：{db_path}");
     }
-    let conn = Connection::open(db_path).context("打开/创建身份库失败")?;
+    let conn = Connection::open(db_path).context("打开/创建资源调度中心失败")?;
     // 根节点高位必须是 Department kind（0x0004），不是裸 0（裸 0 的 kind 是 User/PANGU）。
     conn.execute_batch(schema).context("创建身份表失败")?;
     // 资源模型表（owner / 流程登记 / 服务器实例）：结构归盘古，服务端只校验。
     conn.execute_batch(RESOURCE_MODEL_SCHEMA)
         .context("创建资源模型表失败")?;
 
-    // 身份库不得残留已废除的聊天正文/游标/独立组表/旧流程表：有则拒绝，避免静默丢数据。
+    // 资源调度中心不得残留已废除的聊天正文/游标/独立组表/旧流程表：有则拒绝，避免静默丢数据。
     // 群=部门、好友=员工，principal 用 departments/department_members/users 表达；
     // 流程单只在独立流程库 flow.flows（批次3 移除 main.flows / flow_steps）。
     for table in ["messages", "msg_cursors", "groups", "relations", "flows", "flow_steps"] {
         if count_table(&conn, "main", table)? > 0 {
-            bail!("身份库内发现已废除的会话/组/旧流程表 main.{table}，请用盘古重建库");
+            bail!("资源调度中心内发现已废除的会话/组/旧流程表 main.{table}，请用盘古重建库");
         }
     }
 
@@ -667,8 +667,13 @@ fn init_db_at(
         .context("创建流程库表失败")?;
 
     conn.execute_batch(index).context("创建索引失败")?;
+    // 旧库按 GUID 文本序存的 BLOB(16) 一次性原子反序成 I128 小端；新库直接标记完成。
+    ensure_guid_le_format(&conn, "main").context("中心库 GUID 小端迁移失败")?;
+    if !res_extra.is_empty() {
+        ensure_guid_le_format(&conn, "res").context("IT 源库 GUID 小端迁移失败")?;
+    }
 
-    // 创世种子 PANGU：id=11（写身份库副本，即服务器拥有的派生库）。
+    // 创世种子 PANGU：id=11（写资源调度中心副本，即服务器拥有的派生库）。
     let has_pangu: i64 = conn.query_row(
         "SELECT COUNT(*) FROM main.users WHERE id=?1",
         params![PANGU_ID],
@@ -721,13 +726,13 @@ fn init_db_at(
     project_sources_from_hr(&conn)?;
 
     verify_identity(&conn, slim)?;
-    // 建库/更新库留审计：写进身份库 main.app_log（v3.7 归位），服务端日志随后接着写。
+    // 建库/更新库留审计：写进资源调度中心 main.app_log（v3.7 归位），服务端日志随后接着写。
     // 这是盘古作为唯一建库入口的第一条记录；结构由本函数建，服务端永不建表。
     write_pangu_audit(&conn, if db_existed { "pangu_db_update" } else { "pangu_db_create" })?;
     Ok(conn)
 }
 
-/// 从人事源库（hr）投影出身份库派生副本（main）——**仅建库期使用**。
+/// 从人事源库（hr）投影出资源调度中心派生副本（main）——**仅建库期使用**。
 ///
 /// 盘古开天时花名册先写进本地 hr 源库，此时链库尚无全量包，故建库期仍从 hr 表投影
 /// 生成中心副本骨架（种子账号 + 本机设备）。服务器运行期走 [`project_sources`]，
@@ -1209,16 +1214,90 @@ fn write_pangu_audit(conn: &Connection, event: &str) -> Result<()> {
     Ok(())
 }
 
-/// 服务端按指定路径打开既有身份库：只校验，不新建、不迁移、不注入种子、不建表。
-/// 会话库必须已存在且结构完整（由盘古建）；app_log 已在身份库，服务端只往 main.app_log 填内容。
+/// GUID BLOB 字节序一次性原子迁移（大端 GUID 文本序 → `I128` 小端字节）。
+///
+/// 历史 `terminals` / `terminal_requests` 的 `machine_guid` / `system_uuid`
+/// BLOB(16) 按 GUID 文本顺序（大端）存放；改为 `I128::to_le_bytes` 后需在
+/// 首次可写打开时反序一次，保证设备身份与既有台账完全连续、无需重建库。
+/// `PRAGMA <schema>.user_version >= 1` 表示已是小端口径，幂等跳过；
+/// 新库在建表后立即置 1，不触发迁移。整个反序在单事务内完成，中断不半途落盘。
+pub fn ensure_guid_le_format(conn: &Connection, schema: &str) -> Result<()> {
+    let ver_sql = format!("PRAGMA {schema}.user_version");
+    let ver: i64 = conn.query_row(&ver_sql, [], |r| r.get(0))?;
+    if ver >= 1 {
+        return Ok(());
+    }
+    // 先只读探测是否真的有 GUID 列：没有就不写库、不改 user_version
+    // （守住「服务端打开旧库不得改动其文件」的守护测试）。
+    let master = format!("SELECT name FROM {schema}.sqlite_master WHERE type='table'");
+    let tables: Vec<String> = {
+        let mut stmt = conn.prepare(&master)?;
+        stmt.query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let mut targets: Vec<(String, &'static str)> = Vec::new();
+    for table in &tables {
+        let q = format!("PRAGMA {schema}.table_info(\"{}\")", table.replace('"', "\"\""));
+        let cols: Vec<String> = {
+            let mut stmt = conn.prepare(&q)?;
+            stmt.query_map([], |r| r.get::<_, String>(1))?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for col in ["machine_guid", "system_uuid"] {
+            if cols.iter().any(|c| c == col) {
+                targets.push((table.clone(), col));
+            }
+        }
+    }
+    if targets.is_empty() {
+        return Ok(());
+    }
+    // 用显式 BEGIN/COMMIT 包住整个反序：保持 `&Connection` 签名，便于多处只读引用调用，
+    // 且任一步失败即 ROLLBACK，不会出现半迁移的库。
+    conn.execute_batch("BEGIN IMMEDIATE;")?;
+    let result = (|| -> Result<()> {
+        for (table, col) in targets {
+            let tbl = table.replace('"', "\"\"");
+            let select = format!(
+                "SELECT rowid, \"{col}\" FROM {schema}.\"{tbl}\" WHERE length(\"{col}\")=16"
+            );
+            let rows: Vec<(i64, Vec<u8>)> = {
+                let mut stmt = conn.prepare(&select)?;
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            for (rowid, mut b) in rows {
+                b.reverse();
+                conn.execute(
+                    &format!("UPDATE {schema}.\"{tbl}\" SET \"{col}\"=?1 WHERE rowid=?2"),
+                    params![b, rowid],
+                )?;
+            }
+        }
+        conn.execute_batch(&format!("PRAGMA {schema}.user_version=1;"))?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => conn.execute_batch("COMMIT;")?,
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// 服务端按指定路径打开既有资源调度中心：只校验，不新建、不注入种子、不建表。
+/// 会话库必须已存在且结构完整（由盘古建）；app_log 已在资源调度中心，服务端只往 main.app_log 填内容。
 pub fn open_db_at(db_path: &str) -> Result<Connection> {
     if !std::path::Path::new(db_path).exists() {
         bail!(
-            "身份库不存在：{db_path}\n请先用盘古工具建库：pangu.exe --init \"{db_path}\""
+            "资源调度中心不存在：{db_path}\n请先用盘古工具建库：pangu.exe --init \"{db_path}\""
         );
     }
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .context("打开身份库失败（请用盘古工具建库）")?;
+        .context("打开资源调度中心失败（请用盘古工具建库）")?;
+    ensure_guid_le_format(&conn, "main").context("GUID 小端字节序迁移失败")?;
 
     // 会话库 a11_message.db 已废除：open_db 不再要求/ATTACH 它（2026-12-18 定调）。
 
@@ -1276,12 +1355,12 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
         bail!("流程库缺少必需表 flow.flows；请用最新盘古工具重新建库");
     }
 
-    // 身份库校验在 ATTACH 之后：人事表在 hr、资产源表在 res，校验需要两库已挂载。
+    // 资源调度中心校验在 ATTACH 之后：人事表在 hr、资产源表在 res，校验需要两库已挂载。
     verify_identity(&conn, is_slim_db(&conn))?;
     Ok(conn)
 }
 
-/// 探测身份库结构版本：terminals 为 10 列 = slim 版（生产在用）；24 列 = full 版。
+/// 探测资源调度中心结构版本：terminals 为 10 列 = slim 版（生产在用）；24 列 = full 版。
 /// monitors 表已随 IT 资产副本废除，不能再作为版本判据。
 fn is_slim_db(conn: &Connection) -> bool {
     let cols: Vec<String> = conn
@@ -1295,8 +1374,8 @@ fn is_slim_db(conn: &Connection) -> bool {
     cols.len() <= 10
 }
 
-/// 服务端入口：按环境变量 `A11_DB`（缺省 `a11_center.db`）打开既有身份库。
-/// 与旧 `init_db()` 的区别：库不存在时报错退出，绝不自建身份库。
+/// 服务端入口：按环境变量 `A11_DB`（缺省 `a11_center.db`）打开既有资源调度中心。
+/// 与旧 `init_db()` 的区别：库不存在时报错退出，绝不自建资源调度中心。
 pub fn open_db() -> Result<Connection> {
     let db_path = identity_db_path();
     open_db_at(&db_path)
@@ -1767,7 +1846,7 @@ mod tests {
         );
         // Anchors 上报规范化（带无线前缀）与读库 i64 串完全一致。
         let fp = crate::terminal::Anchors::new(
-            "", "", "",
+            "", "", crate::I64::default(),
             "无线66-77-88-99-AA-BB,AA-BB-CC-DD-EE-FF,wifi 11-22-33-44-55-66",
             "",
         );
@@ -1911,6 +1990,34 @@ mod tests {
     }
 
     #[test]
+    fn guid_be_blob_migrates_to_i128_le_once() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE terminals (id INTEGER PRIMARY KEY, machine_guid BLOB, system_uuid BLOB);",
+        )
+        .unwrap();
+        let guid = "0ea3ea04-b02a-4155-a749-0e34802eca66";
+        let uuid = "904F8C2B-2DA2-EC11-A283-D8BBC1C1BDA2".to_lowercase();
+        // 旧库按 GUID 文本顺序（大端）存 16 字节
+        let be_guid = crate::I128::from_hex(guid).to_le_bytes().iter().rev().copied().collect::<Vec<_>>();
+        let be_uuid = crate::I128::from_hex(&uuid).to_le_bytes().iter().rev().copied().collect::<Vec<_>>();
+        c.execute("INSERT INTO terminals VALUES (1, ?1, ?2)", params![be_guid, be_uuid]).unwrap();
+        let before: rusqlite::types::Value = c.query_row("SELECT machine_guid FROM terminals", [], |r| r.get(0)).unwrap();
+        assert_ne!(crate::util::guid_hex_from_value(&before), guid); // 迁移前按小端解会读错
+
+        ensure_guid_le_format(&c, "main").unwrap();
+        let g: rusqlite::types::Value = c.query_row("SELECT machine_guid FROM terminals", [], |r| r.get(0)).unwrap();
+        let u: rusqlite::types::Value = c.query_row("SELECT system_uuid FROM terminals", [], |r| r.get(0)).unwrap();
+        assert_eq!(crate::util::guid_hex_from_value(&g), guid);
+        assert_eq!(crate::util::guid_hex_from_value(&u), uuid);
+        assert_eq!(crate::I128::from_sql(&g), Some(crate::I128::from_hex(guid)));
+        // 幂等：再跑一次不反序回去
+        ensure_guid_le_format(&c, "main").unwrap();
+        let g2: rusqlite::types::Value = c.query_row("SELECT machine_guid FROM terminals", [], |r| r.get(0)).unwrap();
+        assert_eq!(crate::util::guid_hex_from_value(&g2), guid);
+    }
+
+    #[test]
     fn pangu_reopens_db_and_removes_legacy_fallback_terminal() {
         let dir = std::env::temp_dir().join(format!(
             "a11_fallback_cleanup_test_{}_{}",
@@ -1961,7 +2068,7 @@ mod tests {
         let id_path = dir.join("a11_center.db");
         let path_s = id_path.to_string_lossy().to_string();
 
-        // 只有盘古能建库：身份库 5 表（无会话表）+ 会话库 4 表，PANGU 已注入、终端表无兜底行。
+        // 只有盘古能建库：资源调度中心 5 表（无会话表）+ 会话库 4 表，PANGU 已注入、终端表无兜底行。
         let mut ids = SystemTimeId::new(1);
         {
             let conn = create_db_at(&path_s, &mut ids).unwrap();
@@ -2406,7 +2513,7 @@ mod tests {
             err.to_string().contains("盘古"),
             "报错应提示用盘古建库：{err}"
         );
-        assert!(!path.exists(), "服务端不得创建身份库文件");
+        assert!(!path.exists(), "服务端不得创建资源调度中心文件");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

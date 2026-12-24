@@ -58,6 +58,10 @@ const Workbench = {
     if (itRefresh) itRefresh.onclick = () => {
       if (typeof ItPanel !== 'undefined') ItPanel.refreshList();
     };
+    const itAll = $('it-all-devices');
+    if (itAll) itAll.onclick = () => {
+      if (typeof ItPanel !== 'undefined') ItPanel.showAll();
+    };
     const itSync = $('it-sync');
     if (itSync) itSync.onclick = () => {
       if (typeof syncItContent === 'function') syncItContent();

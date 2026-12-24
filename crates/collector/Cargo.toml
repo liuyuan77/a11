@@ -4,7 +4,7 @@
 name = "collector"
 version.workspace = true
 edition.workspace = true
-description = "collector：终端信息采集工具，导出设备信息登记表.xlsx / 指纹 JSON / terminal_hello 报文"
+description = "collector：终端信息采集工具，导出采集数据 JSON / terminal_hello 报文，发送终端确认流程"
 
 [[bin]]
 name = "collector"
@@ -15,12 +15,13 @@ a11-core.workspace = true
 a11-terminal.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
-rust_xlsxwriter.workspace = true
 chrono.workspace = true
 # 直传服务端（女娲补充通道）：hello → login → push_it_block
 reqwest.workspace = true
-# egui 窗口：导出资产表 / 指纹，或以 1 号匿名用户发终端确认流程
+# egui 窗口：导出采集数据 JSON，或以 1 号匿名用户发终端确认流程
 eframe = "0.31"
+# 「采集并导出 JSON」保存文件选择框（与女娲/盘古同版本）
+rfd.workspace = true
 
 # 单实例：Windows 命名互斥体（仅 GUI 模式检查，CLI 调用不受限）
 [target.'cfg(windows)'.dependencies]

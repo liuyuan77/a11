@@ -45,8 +45,8 @@ impl DeviceRole {
 /// 一次登录绑定的设备上下文。
 #[derive(Clone, Debug)]
 pub(crate) struct DeviceCtx {
-    /// 机器 MachineGuid（设备线稳定身份）
-    pub guid: String,
+    /// 机器 MachineGuid（设备线稳定身份，I128 位模式）
+    pub guid: a11::I128,
     /// 台账终端 id；未确认时为暂存表预分配的 id
     pub terminal_id: i64,
     /// 设备归属（拥有人 raw id）；未确认时为提交人自荐值，可能为 0

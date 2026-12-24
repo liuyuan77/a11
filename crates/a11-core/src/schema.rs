@@ -1,4 +1,4 @@
-//! 数据库结构唯一真源：身份库 / 人事源库 / IT 源库 / 会话库 / 资源模型的建表 SQL。
+//! 数据库结构唯一真源：资源调度中心 / 人事源库 / IT 源库 / 会话库 / 资源模型的建表 SQL。
 //!
 //! 所有表结构定义集中在此，任何结构变更只改本文件；建库与开库逻辑见 [`crate::db`]。
 //! 历史上 full / slim 双版 schema 与重复索引定义并存于 db.rs，是"结构未定稿"的根因；
@@ -13,7 +13,7 @@
 
 use crate::model::DEPARTMENT_ROOT_ID;
 
-/// 身份库表结构（仅盘古建库时执行）。所有 id 列均为 INTEGER（领域 Id 的原始 i64）。
+/// 资源调度中心表结构（仅盘古建库时执行）。所有 id 列均为 INTEGER（领域 Id 的原始 i64）。
 pub const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
          CREATE TABLE IF NOT EXISTS users (
              id INTEGER PRIMARY KEY,
@@ -40,12 +40,12 @@ pub const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              system_uuid BLOB NOT NULL DEFAULT x'',   -- 128 位 UUID 压 BLOB(16)
              cpu INTEGER NOT NULL DEFAULT 0,          -- cpu_id = ProcessorId 的 i64 位模式
              -- 资产参数（机器采集 + 部分人工改确认，标记位见 edit_mask；不做指纹）
-             cpu_model TEXT NOT NULL DEFAULT '',      -- 近似短名，人工改后定稿（edit_mask bit2），不留完整串
+             cpu_model TEXT NOT NULL DEFAULT '',      -- CPU 完整型号（Win32_Processor.Name 全名保留），人工可改确认（edit_mask bit2）
              brand_model TEXT NOT NULL DEFAULT '',    -- 品牌及型号（edit_mask bit5）
              terminal_kind INTEGER NOT NULL DEFAULT 0, -- SMBIOS ChassisTypes 数字，展示换算笔记本/台式机
              memory TEXT NOT NULL DEFAULT '',         -- 容量 x 条数 类型
-             gpu TEXT NOT NULL DEFAULT '',            -- 简写，无独显留空
-             os_version TEXT NOT NULL DEFAULT '',     -- 非 win10/11 人工填（edit_mask bit3）
+             gpu TEXT NOT NULL DEFAULT '',            -- 显卡完整名称（Win32_VideoController.Name 全名保留），无独显留空
+             os_version TEXT NOT NULL DEFAULT '',     -- OS 完整版本（Caption + Version 全量保留），人工可改确认（edit_mask bit3）
              os_install_time INTEGER NOT NULL DEFAULT 0, -- 内部 i64 毫秒；主流软件抽、非主流人工（bit4）
              no INTEGER NOT NULL DEFAULT 0,           -- 序号：表格流水号，人工确认（edit_mask bit0）
              asset_no TEXT NOT NULL DEFAULT '',       -- 固定资产编号，字符（edit_mask bit1）
@@ -92,10 +92,10 @@ pub const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
          CREATE INDEX IF NOT EXISTS idx_terminal_macs_tid ON terminal_macs(terminal_id);
          CREATE INDEX IF NOT EXISTS idx_terminal_disks_tid ON terminal_disks(terminal_id);";
 
-/// 人事库表结构（独立 db：`a11_hr.db`，盘古先建；身份库的人/部门从中提取）。
+/// 人事库表结构（独立 db：`a11_hr.db`，盘古先建；资源调度中心的人/部门从中提取）。
 ///
-/// - `users` / `departments` / `department_members`：源库自有的人员与组织表（与身份库
-///   副本同构、同名），花名册直接写源库，再由盘古投影到身份库——
+/// - `users` / `departments` / `department_members`：源库自有的人员与组织表（与资源调度中心
+///   副本同构、同名），花名册直接写源库，再由盘古投影到资源调度中心——
 ///   这样 `roster::write_users` / `hr_xlsx::import_hr` 的既有 SQL 无需改写；
 /// - `hr_staff`：员工档案主表，一人一行，以 `user_id` 为锚（→ users.id），不另发领域 id；
 /// - `hr_leave`：往年离职归档，列与 `hr_staff` 完全一致（user_id 主键）；
@@ -257,11 +257,11 @@ pub const INDEX_SCHEMA_SLIM: &str = INDEX_SCHEMA;
 /// （IT 源库 full 结构），本常量仅为兼容保留，不再作为建库参数。
 pub const RESOURCE_SCHEMA_SLIM: &str = "";
 
-/// 资源模型表（建在身份库 `main`，full / slim 两版共用）。
+/// 资源模型表（建在资源调度中心 `main`，full / slim 两版共用）。
 ///
 /// 2026-12-06 统一：这几张表是**结构**，建表权归盘古（`init_db_at` 统一执行），
 /// 服务端只校验存在性、只写数据。此前由 `flow_engine::ensure_tables` 在运行时
-/// 建表，等于服务端在身份库里造结构，与「身份库结构只在盘古定义」冲突。
+/// 建表，等于服务端在资源调度中心里造结构，与「资源调度中心结构只在盘古定义」冲突。
 ///
 /// - `server_info`：服务器实例自身的键值（`server_id` 固化于此，重启不变）；
 /// - `resource_types`：资源/流程类型（模板）。是**数据**，新增类型插一行即可，不占 IdKind；
@@ -375,7 +375,7 @@ pub const RESOURCE_MODEL_SCHEMA: &str = "
          CREATE INDEX IF NOT EXISTS idx_device_users_user
              ON device_users(user_id, state);";
 
-/// 瘦身版身份库主 schema（阶段二，须盘古重建库，不做在线迁移）。
+/// 瘦身版资源调度中心主 schema（阶段二，须盘古重建库，不做在线迁移）。
 ///
 /// 相对现行 `IDENTITY_SCHEMA` 的差异：
 /// - `terminals` 24 列 → 10 列：保留 4 认定锚点（id/machine_guid/system_uuid/cpu）
@@ -445,7 +445,7 @@ pub const IDENTITY_SCHEMA_SLIM: &str = "PRAGMA journal_mode=WAL;
          CREATE INDEX IF NOT EXISTS idx_terminal_macs_tid ON terminal_macs(terminal_id);
          CREATE INDEX IF NOT EXISTS idx_terminal_disks_tid ON terminal_disks(terminal_id);";
 
-/// IT 源库表结构（`a11_it.db`，盘古先建）：**身份库压缩前的全部字段**。
+/// IT 源库表结构（`a11_it.db`，盘古先建）：**资源调度中心压缩前的全部字段**。
 /// IT 资产附表（认定锚点）：macs / disks。
 ///
 /// 2026-12-14 收口：IT 资源副本在服务器上只有增量链 `chain.deltas`（resource_id=IT 锚点，0 包含全部资产信息），
@@ -478,7 +478,7 @@ pub fn it_ledger_schema() -> String {
 
 /// 把根节点常量展开到建库 SQL（避免 schema 里出现裸 0）。
 pub fn identity_schema() -> String {
-    // 身份库 = 派生副本（users/departments/terminals 瘦身）；人事表已外迁人事源库。
+    // 资源调度中心 = 派生副本（users/departments/terminals 瘦身）；人事表已外迁人事源库。
     IDENTITY_SCHEMA.replace("__DEPT_ROOT__", &DEPARTMENT_ROOT_ID.to_string())
 }
 
@@ -530,7 +530,7 @@ pub fn it_source_schema() -> String {
 // ============================================================
 // 架构定调（2026-12-14）：三源 + 一中心 + 一链 + 一会话。
 // - 三源：人事 a11_hr.db / IT a11_it.db / 信息中心 a11_info.db，拥有者本地保存；
-// - 一中心：资源调度中心 a11_center.db（原身份库/权限中心），拥有者=服务器，
+// - 一中心：资源调度中心 a11_center.db（原权限中心），拥有者=服务器，
 //   投影三源副本 + 资源模型（流程/授权）+ 资源—用户读取授权表；
 // - 一链：a11_chain.db，三条增量链从 0 id 至今全量保存，既是同步通道也是备份数据；
 // - 一会话：a11_message.db 独立。

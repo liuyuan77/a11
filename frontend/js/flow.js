@@ -120,14 +120,16 @@ async function syncItContent() {
 }
 
 /* ============================================================
-   IT 网页版编辑器（女娲内不再拉独立 it_owner-gui）
+   IT 网页版编辑器（独立 GUI 已弃用移除）
    第二列：待确认设备列表；第三列：25 列可编辑表单。
    底层命令 itDraftLoad / itDraftSave / itFlowUpload 均为本地 Tauri 命令。
    ============================================================ */
 const ItPanel = {
   current: null,   // 当前载入的 { flow, draft }
+  allMode: false,  // 第三列是否处于「IT 本地库 · 全部设备」视图
 
   onShow() {
+    if (this.allMode) { this.refreshAll(); return; }
     this.refreshList();
   },
 
@@ -148,7 +150,7 @@ const ItPanel = {
     }
     if (!flows.length) {
       box.innerHTML = '<div class="it-empty">暂无待确认设备<br><small>collector 发送终端确认流程后会显示在这里</small></div>';
-      this.showEmpty();
+      if (!this.allMode) this.showEmpty();
       return;
     }
     const users = ((typeof S !== 'undefined' && S.users) || [])
@@ -159,7 +161,7 @@ const ItPanel = {
       const active = this.current && this.current.flow.id === f.id ? ' active' : '';
       return `<div class="it-flow-item${active}" data-fid="${esc(f.id)}">
         <div class="it-fi-title">${esc(flowSummary(f))}</div>
-        <div class="it-fi-meta">${esc(who)} · ${esc((f.machine_guid || '').slice(0, 18))}…</div>
+        <div class="it-fi-meta">${esc(who)} · ${esc((DisplayI128.guid(f.machine_guid) || '—').slice(0, 18))}…</div>
         <button class="btn btn-primary btn-sm" type="button" data-edit="${esc(f.id)}">编辑</button>
       </div>`;
     }).join('');
@@ -184,6 +186,8 @@ const ItPanel = {
     if (!form) return;
     try {
       const draft = await itDraftLoad(flow);
+      this.allMode = false;
+      $('view-it-all').style.display = 'none';
       this.current = { flow, draft };
       if (empty) empty.style.display = 'none';
       form.style.display = 'flex';
@@ -197,8 +201,11 @@ const ItPanel = {
   showEmpty() {
     const empty = $('view-it-empty');
     const form = $('view-it-form');
+    const all = $('view-it-all');
     if (empty) empty.style.display = '';
     if (form) form.style.display = 'none';
+    if (all) all.style.display = 'none';
+    this.allMode = false;
     this.current = null;
   },
 
@@ -312,9 +319,12 @@ const ItPanel = {
           <select data-key="terminal_kind">${extra}${opts}</select></label>`;
       }
       const ro = READONLY_KEYS.includes(f.key) ? ' readonly' : '';
-      // 后端已把时间列换成可读串，前端只显示、不二次换算；脏值在后端已兜底为空。
+      // 后端已把时间列换成可读串、CPU 按 I64 / GUID 按 I128 下发 base64；前端只显示、不换算不回写。
+      const shown = f.key === 'cpu' ? DisplayI64.hex(f.value)
+        : (f.key === 'machine_guid' || f.key === 'system_uuid') ? DisplayI128.guid(f.value)
+        : (f.value || '');
       return `<label class="it-field${ro ? ' ro' : ''}"><span>${label}</span>
-        <input data-key="${esc(f.key)}" value="${esc(f.value || '')}"${ro} spellcheck="false"></label>`;
+        <input data-key="${esc(f.key)}" value="${esc(shown)}"${ro} spellcheck="false"></label>`;
     }).join('');
     const sender = users.find(u => u.id === flow.sender_id);
     const defOwner = sender ? sender.id : '';
@@ -443,6 +453,101 @@ const ItPanel = {
     } finally {
       if (btn) btn.disabled = false;
     }
+  },
+
+  /* ============================================================
+     IT 本地库 → 显示全部设备 → 导出信息设备（参考采集工具 21 列登记表）
+     ============================================================ */
+  async showAll() {
+    this.allMode = true;
+    const empty = $('view-it-empty');
+    const form = $('view-it-form');
+    const all = $('view-it-all');
+    if (empty) empty.style.display = 'none';
+    if (form) form.style.display = 'none';
+    if (all) all.style.display = 'flex';
+    await this.refreshAll();
+  },
+
+  async refreshAll() {
+    const box = $('view-it-all');
+    if (!box) return;
+    try {
+      const res = await itListDevices();
+      this.renderAll(res || { devices: [], count: 0, db: '' });
+    } catch (e) {
+      box.innerHTML = '<div class="it-empty">读取 IT 本地库失败<br><small>' +
+        esc(typeof e === 'string' ? e : (e.message || e)) + '</small></div>';
+    }
+  },
+
+  renderAll(res) {
+    const box = $('view-it-all');
+    if (!box) return;
+    const devices = res.devices || [];
+    const users = ((typeof S !== 'undefined' && S.users) || []);
+    const ownerName = id => {
+      const u = users.find(x => x.id === id);
+      return u ? `${u.name}（${id}）` : (id || '—');
+    };
+    const columns = [
+      ['no', '序号'], ['asset_no', '资产编号'], ['terminal_kind', '设备类型'],
+      ['owner', '责任人'], ['brand_model', '品牌及型号'], ['cpu_model', 'CPU 型号'],
+      ['memory', '内存'], ['gpu', '显卡'], ['mac_set', 'MAC 地址'],
+      ['os_version', '操作系统'], ['location', '放置地点'], ['disk_capacity', '硬盘容量'],
+    ];
+    const head = `<div class="it-all-head">
+      <div>
+        <div class="it-all-title">IT 本地库 · 全部设备（${devices.length} 台）</div>
+        <div class="it-all-sub">${esc(res.db || 'a11_it.db')} ｜ 点击一行查看完整 24 列与认定锚点</div>
+      </div>
+      <div class="it-all-actions">
+        <button class="btn btn-primary btn-sm" id="it-all-export" type="button">导出信息设备</button>
+        <button class="btn btn-ghost btn-sm" id="it-all-back" type="button">返回待确认</button>
+      </div>
+    </div>`;
+    const table = devices.length ? `<div class="it-all-body"><table class="it-all-table">
+      <thead><tr>${columns.map(([, label]) => `<th>${esc(label)}</th>`).join('')}</tr></thead>
+      <tbody>${devices.map((d, i) => `<tr data-idx="${i}">${columns.map(([key]) => {
+        const val = key === 'owner' ? ownerName(d.owner) : (d[key] || '');
+        return `<td title="${esc(val)}">${esc(val || '—')}</td>`;
+      }).join('')}</tr>`).join('')}</tbody>
+    </table></div>` : '<div class="it-empty">本机 IT 源库暂无设备<br><small>在「待确认设备」确认并保存后会出现在这里</small></div>';
+    box.innerHTML = head + table + '<div class="it-all-detail" id="it-all-detail"></div>';
+
+    $('it-all-export').onclick = async () => {
+      try {
+        const p = await itExportDevicesXlsx();
+        if (p) toast('已导出信息设备：' + p, 'ok');
+        else toast('已取消导出', 'ok');
+      } catch (e) {
+        toast('导出失败：' + (typeof e === 'string' ? e : (e.message || e)), 'err');
+      }
+    };
+    $('it-all-back').onclick = () => {
+      this.showEmpty();
+      this.refreshList();
+    };
+    box.querySelectorAll('tr[data-idx]').forEach(tr => {
+      tr.onclick = () => {
+        const d = devices[Number(tr.dataset.idx)];
+        const labels = {
+          id: '终端 ID', machine_guid: 'MachineGuid', system_uuid: 'System UUID', cpu: 'CPU 指纹',
+          cpu_model: 'CPU 型号', brand_model: '品牌及型号', terminal_kind: '设备类型', memory: '内存',
+          gpu: '显卡', os_version: '操作系统', os_install_time: '安装时间', no: '序号',
+          asset_no: '资产编号', owner: '责任人 ID', owner_suffix: '责任人后缀', security_level: '密级',
+          usage: '用途', location: '放置地点', usage_state: '使用情况', purchase_date: '购机日期',
+          state: '状态位', edit_mask: '人工确认位', last_hello: '最近握手', audit: '审计 JSON',
+          mac_set: 'MAC 地址集', disk_serial_set: '硬盘序列号集', disk_capacity: '硬盘容量集',
+        };
+        const detail = $('it-all-detail');
+        detail.innerHTML = '<div class="it-all-detail-title">设备详情（' + esc(d.asset_no || d.id) + '）</div>' +
+          '<div class="it-all-detail-grid">' + Object.keys(labels).map(k =>
+            `<div class="it-all-detail-item"><span>${esc(labels[k])}</span><code>${esc((k === 'cpu' ? DisplayI64.hex(d[k]) : (k === 'machine_guid' || k === 'system_uuid' ? DisplayI128.guid(d[k]) : d[k])) || '—')}</code></div>`
+          ).join('') + '</div>';
+        detail.style.display = 'block';
+      };
+    });
   }
 };
 
@@ -490,7 +595,7 @@ function showFlowPanel(flows) {
     const sender = users.find(u => u.id === flow.sender_id);
     meta.textContent =
       '提交人：' + (sender ? sender.name : flow.sender_id) +
-      '　设备：' + (flow.machine_guid || '').slice(0, 18) + '…';
+      '　设备：' + (DisplayI128.guid(flow.machine_guid) || '—').slice(0, 18) + '…';
     meta.style.cssText = 'font-size:12px;opacity:.65;margin-bottom:8px;';
 
     const ops = document.createElement('div');

@@ -7,7 +7,7 @@
 //! 保留号：0 = 无资源哨兵，1 = 资产匿名用户，11 = 创世账号 PANGU。
 //! 四个固定资源锚点（信息 1 / 调度 2 / HR 3 / IT 4）owner 均挂 PANGU。
 //!
-//! 建库产出：资源调度中心 `a11_center.db`（原身份库，人/部门/设备的派生副本），
+//! 建库产出：资源调度中心 `a11_center.db`（人/部门/设备的派生副本），
 //! 三源（人事 `a11_hr.db` / IT `a11_it.db` / 信息 `a11_info.db`），
 //! 以及增量链 `a11_chain.db`、会话库 `a11_message.db`、独立流程库 `a11_flow.db`。
 //!
@@ -131,6 +131,7 @@ fn seed_local_terminals(
 ) {
     let it_path = it_path_override.unwrap_or_else(|| a11::db::resource_db_path(db_path));
     if let Ok(it_conn) = a11::rusqlite::Connection::open(&it_path) {
+        let _ = a11::db::ensure_guid_le_format(&it_conn, "main");
         match a11_terminal::seed_local_terminal(&it_conn, ids, source) {
             Ok(Some(msg)) => log(format!("[设备/IT源库] {msg}")),
             Ok(None) => log("[设备/IT源库] 未补录（已存在或无 MachineGuid）".to_string()),
@@ -191,7 +192,7 @@ fn bootstrap_center_via_chain(
 
     // 链库留痕按服务端正常上传同口径：device_id=本机 MachineGuid，uploader=盘古工号 wire。
     // 与后续盘古普通登录上传的两条正式包保持一致，历史里不留占位串。
-    let device_id = a11_terminal::collect().machine_guid;
+    let device_id = a11_terminal::collect().machine_guid.to_wire();
     let uploader = a11::util::to_wire(a11::db::PANGU_ID);
     for (name, block) in [("人事", &hr_block), ("IT", &it_block)] {
         a11::db::seed_chain_full_and_project(conn, block, now, &device_id, &uploader)
@@ -217,14 +218,14 @@ fn bootstrap_center_via_chain(
 ///   （`resource_route` 不再回退名下首个终端）。
 fn bind_anchor_resources_to_terminal(conn: &a11::rusqlite::Connection, log: impl Fn(String)) {
     let guid = a11_terminal::collect().machine_guid;
-    if guid.trim().is_empty() {
+    if guid.is_zero() {
         log("[资源绑定] HR/IT 锚点未绑定（本机无 MachineGuid）".to_string());
         return;
     }
     let tid: Option<i64> = conn
         .query_row(
             "SELECT id FROM main.terminals WHERE machine_guid=?1",
-            a11::rusqlite::params![a11::util::guid_text_to_blob(&guid)],
+            a11::rusqlite::params![guid.to_sql()],
             |r| r.get(0),
         )
         .ok();
@@ -341,7 +342,7 @@ fn release_runtime(service_dir: &std::path::Path, terminal_dir: &std::path::Path
 }
 
 /// 全部运行时 exe 名单（发布包里与 pangu.exe 散装同放）。
-const RUNTIME_EXES: [&str; 5] = ["server.exe", "collector.exe", "nvwa.exe", "it_owner.exe", "it_owner-gui.exe"];
+const RUNTIME_EXES: [&str; 4] = ["server.exe", "collector.exe", "nvwa.exe", "it_owner.exe"];
 
 /// 源与目标是否同一个已存在文件。CLI 单目录语义下发布包=安装目录，
 /// 此时 `fs::copy` 会报 os error 32 并中断整个释放流程；先识别再跳过。
@@ -427,7 +428,7 @@ fn release_runtime_from(
         );
     }
 
-    // 两套各自完整：每个目录都放全套 5 个 exe。
+    // 两套各自完整：每个目录都放全套 4 个 exe。
     for (label, dir) in [("服务", service_dir), ("终端", terminal_dir)] {
         for name in RUNTIME_EXES {
             let from = src.join(name);
@@ -452,7 +453,7 @@ fn release_runtime_from(
         .to_path_buf();
     fs::create_dir_all(&it_res_dir)
         .with_context(|| format!("创建 IT 资源目录失败：{}", it_res_dir.display()))?;
-    for name in ["it_owner.exe", "it_owner-gui.exe"] {
+    for name in ["it_owner.exe"] {
         let from = src.join(name);
         let target = it_res_dir.join(name);
         if same_existing_file(&from, &target) {
@@ -630,7 +631,7 @@ fn upload_full_and_launch_nvwa(
     if !wait_for_server_ready(log) {
         return Ok(()); // 库已建好、服务可能由计划任务稍后拉起；不阻断装机
     }
-    let machine_guid = a11_terminal::collect().machine_guid.trim().to_string();
+    let machine_guid = a11_terminal::collect().machine_guid.to_wire();
     if machine_guid.is_empty() {
         log("[全量包] 未取到本机 MachineGuid，跳过首次全量包上传".to_string());
     } else {
@@ -864,7 +865,7 @@ fn cli_init_slim(args: &[String]) -> anyhow::Result<()> {
     let db_path = args
         .first()
         .filter(|p| !p.starts_with("--"))
-        .ok_or_else(|| anyhow::anyhow!("用法：pangu.exe --init-slim <身份库路径>"))?;
+        .ok_or_else(|| anyhow::anyhow!("用法：pangu.exe --init-slim <资源调度中心路径>"))?;
     if args.len() > 1 {
         anyhow::bail!("未知参数：{}（--init-slim 只建空库结构，不带花名册）", args[1]);
     }
@@ -909,7 +910,7 @@ fn cli_transfer(args: &[String]) -> anyhow::Result<()> {
                 i += 1;
             }
             other => anyhow::bail!(
-                "未知参数：{other}（用法：pangu.exe --transfer <身份库路径> --hr <工号> --it <工号>）"
+                "未知参数：{other}（用法：pangu.exe --transfer <资源调度中心路径> --hr <工号> --it <工号>）"
             ),
         }
     }
@@ -921,10 +922,10 @@ fn cli_transfer(args: &[String]) -> anyhow::Result<()> {
     let mut ids = SystemTimeId::new(0);
     // 只打开既有库校验：create_db_at 按 full schema 补表，会破坏瘦身库。
     let conn = a11::db::open_db_at(&db_path)
-        .with_context(|| format!("打开身份库失败：{db_path}"))?;
+        .with_context(|| format!("打开资源调度中心失败：{db_path}"))?;
     let rep = a11::transfer::transfer_all(&conn, &mut ids, hr, it)?;
     println!(
-        "[pangu] 移交完成（传承万物）：身份库→Server:{}，HR→{}，IT→{}",
+        "[pangu] 移交完成（传承万物）：资源调度中心→Server:{}，HR→{}，IT→{}",
         rep.server_id, rep.hr_owner, rep.it_owner
     );
     println!("[pangu] 审计已写 main.app_log（source=transfer）；请重启服务端使新写权校验生效。");
@@ -1728,10 +1729,10 @@ impl PanguApp {
         let m = &mut self.migrate;
         match migration::list_scope_resources(&m.identity_db) {
             Ok(v) => {
-                m.logs.push(format!("[读取] 待移交资源 {} 条（含身份库）", v.len()));
+                m.logs.push(format!("[读取] 待移交资源 {} 条（含资源调度中心）", v.len()));
                 m.resources = v;
             }
-            Err(e) => m.logs.push(format!("[读取] 身份库失败：{e:#}")),
+            Err(e) => m.logs.push(format!("[读取] 资源调度中心失败：{e:#}")),
         }
         match dispatch::list_hr_people(&m.hr_db) {
             Ok(v) => {
@@ -1794,7 +1795,7 @@ impl PanguApp {
         .save();
         let note = m.note.clone();
         m.logs.push(if to_server {
-            format!("[移交] 身份库 → 本机服务器（服务器自持，提出即提交）")
+            format!("[移交] 资源调度中心 → 本机服务器（服务器自持，提出即提交）")
         } else {
             format!("[移交] 资源 {res} → 接收人 {target}（等对方确认）")
         });
@@ -1804,7 +1805,7 @@ impl PanguApp {
         std::thread::spawn(move || {
             let msg = match migration::propose(&server, &password, res, &target, &note) {
                 Ok(id) if to_server => {
-                    format!("[完成] 身份库已交服务器，单号 {id}（归属即服务端，无需他人确认）")
+                    format!("[完成] 资源调度中心已交服务器，单号 {id}（归属即服务端，无需他人确认）")
                 }
                 Ok(id) => format!("[完成] 已提出移交，单号 {id}；等接收人在女娲确认接收"),
                 Err(e) => format!("[失败] 提出移交失败：{e:#}"),
@@ -1834,7 +1835,7 @@ impl PanguApp {
         ui.add_space(6.0);
         ui.label(
             egui::RichText::new(
-                "三份库开天初期都归盘古。身份库 → 本机服务器（服务器自持，提出即提交，\
+                "三份库开天初期都归盘古。资源调度中心 → 本机服务器（服务器自持，提出即提交，\
                  不选人）；人事 / IT → 选具体接收人，对方在女娲确认接收后才冻结并搬数据。",
             )
             .weak(),
@@ -1890,7 +1891,7 @@ impl PanguApp {
                     if to_server { 0 } else { m.people.len() }
                 ));
                 if to_server {
-                    cols[1].label("身份库交给保存它的这台服务器，无需选人。");
+                    cols[1].label("资源调度中心交给保存它的这台服务器，无需选人。");
                 }
                 egui::ScrollArea::vertical()
                     .id_salt("mig_people")
@@ -2192,7 +2193,7 @@ impl eframe::App for PanguApp {
                         format!("📄 号码对照表：{p}"),
                     );
                 }
-                ui.label(format!("📦 安装目录：{install_dir}（含身份库 + server/nvwa/collector.exe + server.json）"));
+                ui.label(format!("📦 安装目录：{install_dir}（含资源调度中心 + server/nvwa/collector.exe + server.json）"));
                 ui.label(
                     "已完成：起服务器 → 注入通讯录 → 盘古首次全量包 → 启动女娲桌面。整目录可拷到服务端部署。",
                 );
@@ -2318,7 +2319,7 @@ mod tests {
         }
         // IT 插件 → 终端目录的独立资源区（与资源区同规则）。
         let it_dir = a11::db::resource_db_path_of_dir(&term).parent().unwrap().to_path_buf();
-        for name in ["it_owner.exe", "it_owner-gui.exe"] {
+        for name in ["it_owner.exe"] {
             assert_eq!(fs::read(it_dir.join(name)).unwrap(), format!("binary-{name}").into_bytes());
         }
         let _ = fs::remove_dir_all(&root);
@@ -2341,7 +2342,6 @@ mod tests {
         assert!(dir.join("server.json").is_file(), "自复制跳过不能中断后续释放");
         let it_dir = a11::db::resource_db_path_of_dir(&dir).parent().unwrap().to_path_buf();
         assert!(it_dir.join("it_owner.exe").is_file(), "IT 插件必须照常释放");
-        assert!(it_dir.join("it_owner-gui.exe").is_file(), "IT GUI 插件必须照常释放");
         for rid in [a11::model::RESOURCE_ID_HR, a11::model::RESOURCE_ID_IT] {
             assert!(
                 dir.join(rid.as_i64().to_string()).join("icon.svg").is_file(),
@@ -2458,13 +2458,12 @@ mod tests {
         let svc = root.join("service");
         let term = root.join("terminal");
         fs::create_dir_all(&src).unwrap();
-        // 只放一个，其余四个缺失
+        // 只放一个，其余三个缺失
         fs::write(src.join("server.exe"), "only-server").unwrap();
         let err = release_runtime_from(&src, &svc, &term).unwrap_err().to_string();
         assert!(err.contains("collector.exe"), "{err}");
         assert!(err.contains("nvwa.exe"), "{err}");
         assert!(err.contains("it_owner.exe"), "{err}");
-        assert!(err.contains("it_owner-gui.exe"), "{err}");
         assert!(!err.contains("server.exe"), "已存在的不应报缺失：{err}");
         let _ = fs::remove_dir_all(&root);
     }

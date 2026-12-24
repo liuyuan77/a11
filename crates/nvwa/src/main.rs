@@ -337,7 +337,7 @@ fn spawn_device_check(app: AppHandle, s: Settings) {
         let fp = local_terminal();
         eprintln!(
             "[nvwa] 本机设备指纹：{}",
-            if fp.machine_guid.is_empty() {
+            if fp.machine_guid.is_zero() {
                 "无 MachineGuid，握手将回落 Terminal:0"
             } else {
                 "MachineGuid 已就绪"
@@ -382,7 +382,7 @@ fn spawn_device_check(app: AppHandle, s: Settings) {
             }
             // 网页版里也要知道本机设备 id：IT 在网页版确认设备、用户勾选资源绑定
             // 都要用它（页面导航会丢全局变量，所以每轮补一次）。
-            inject_machine_guid(&app, &fp.machine_guid);
+            inject_machine_guid(&app, &fp.machine_guid.to_wire());
             // 未确认：后台提交（pending / builtin 都提交，兜底设备服务端会拒）。
             if tick == 1 || tick % 6 == 0 {
                 submit_device_via_page(&app, fp, &verdict.terminal_id);
@@ -905,7 +905,7 @@ fn hr_save(app: AppHandle, machine_guid: Option<String>) -> Result<usize, String
     let (block, count) = hr_actions::compress_pending()?;
     let did = machine_guid
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| local_terminal().machine_guid.clone());
+        .unwrap_or_else(|| local_terminal().machine_guid.to_wire());
     let body = serde_json::json!({
         "cmd": "push_hr_delta",
         "machine_guid": did,
@@ -924,14 +924,6 @@ fn hr_save(app: AppHandle, machine_guid: Option<String>) -> Result<usize, String
 }
 
 // ---- collector 流程：IT 编辑插件本地保存 → 点上传才发服务器 ----
-
-/// 打开 IT 编辑插件，把 collector 流程单交给它修改/保存到本地 24 列库。
-/// 女娲内已改为网页版编辑（it_draft_load + it_draft_save），此命令保留兼容，
-/// 供仍主动调用独立窗口的场景使用；前端「编辑并保存」不再走这里。
-#[tauri::command]
-fn it_flow_editor(flow: serde_json::Value) -> Result<String, String> {
-    it_flow::open_editor(&flow)
-}
 
 /// 网页版编辑：把流程单解析成 24 列字段，交给第三列表单渲染（只读无副作用）。
 #[tauri::command]
@@ -1008,6 +1000,18 @@ fn it_flow_upload(app: AppHandle, flow_id: String, owner: String) -> Result<Stri
     }
     it_flow::clear_pending()?;
     Ok("Delta 已上传服务器，流程关单".to_string())
+}
+
+/// IT 本地库（a11_it.db）显示全部设备：只读列出全部 24 列展示值 + MAC/硬盘锚点。
+#[tauri::command]
+fn it_list_devices() -> Result<serde_json::Value, String> {
+    it_flow::list_devices()
+}
+
+/// IT 本地库「导出信息设备」：按采集工具 21 列登记表格式写 xlsx（弹保存对话框）。
+#[tauri::command]
+fn it_export_devices_xlsx() -> Result<Option<String>, String> {
+    it_flow::export_devices_xlsx()
 }
 
 /// 退出登录：内部页面走桥、外链壳注入 JS。
@@ -1095,7 +1099,6 @@ fn main() {
             hr_stage_action,
             hr_pending_count,
             hr_save,
-            it_flow_editor,
             it_draft_load,
             it_draft_save,
             it_brand_preview,
@@ -1103,6 +1106,8 @@ fn main() {
             it_gpu_preview,
             it_os_preview,
             it_flow_upload,
+            it_list_devices,
+            it_export_devices_xlsx,
             open_markdown,
             md_render,
             md_open,

@@ -19,12 +19,18 @@ pub mod terminal;
 pub mod resource_types;
 pub mod enroll;
 pub mod util;
+// 无领域语义的 64/128 位整数锚点（CPU ProcessorId / MachineGuid / System UUID），
+// 线上编码与 Id 同口径、类型严格隔离；数据库 BLOB(16) 走 I128 小端字节互换
+pub mod i64_wire;
+pub use i64_wire::I64;
+pub mod i128_wire;
+pub use i128_wire::I128;
 pub mod md;
 pub mod area_code;
 pub mod hr_views;
 pub mod hr_import;
 pub mod hr_sync;
-// IT 终端确认流程：FlowDraft 解析 / 24 列字段 / 保存与暂存（女娲网页版与 it_owner-gui 共用）
+// IT 终端确认流程：FlowDraft 解析 / 24 列字段 / 保存与暂存（女娲网页版编辑器使用）
 pub mod it_flow;
 // CPU 型号简化判例：动态适配 Intel 各代 / AMD 格式，规则保守兜底 + IT 反馈闭环
 pub mod cpu_hint;
