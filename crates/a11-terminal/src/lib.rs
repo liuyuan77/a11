@@ -4,9 +4,9 @@
 //! - **pangu**：开天时把当前运行的一台补录进 `terminals`（confirmed）并绑 owner=PANGU；
 //!   设备信息的独立提取/查看已移交 collector；
 //! - **nvwa**：桌面壳采集本机指纹，供 `terminal_hello` 暗线上报；
-//! - **collector**：终端信息采集工具（egui GUI），导出设备信息登记表.xlsx /
-//!   采集数据 JSON（与终端确认流程 payload 同内容）/ 握手报文，或以 1 号匿名用户发终端确认流程；
-//!   样本查看与台账面板已取消。
+//! - **collector**：终端信息采集工具（egui GUI），导出 14 键采集数据 JSON
+//!   （与终端确认流程 payload 同内容）/ 握手报文，或以 1 号匿名用户发终端确认流程；
+//!   样本查看与 Excel 台账导出已取消（21 列台账导出归 IT 资源插件 it_owner）。
 //!
 //! 认定规则（主锚点 / 核对字段 / 显示器辅助项）与规范化都在 `a11::terminal`，
 //! 本库只负责「本机取值」和「写库 / 组报文」，不再把采集逻辑埋在某个工具里。
@@ -15,9 +15,6 @@
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-
-/// 设备信息登记表.xlsx 共享写出（collector 与女娲 IT 本地库导出共用）。
-pub mod ledger_xlsx;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;

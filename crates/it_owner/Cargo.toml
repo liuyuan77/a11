@@ -21,12 +21,19 @@ path = "src/lib.rs"
 name = "it_owner"
 path = "src/main.rs"
 
+[features]
+# 语义对齐链路（fastembed / ONNX）：仅 it_owner.exe 本体启用；
+# 女娲以 default-features = false 依赖本库，只取 21 列台账写出与插件协议。
+default = ["semantic"]
+semantic = ["dep:a11-semantic", "dep:calamine"]
+
 [dependencies]
 a11-core.workspace = true
 a11-plugin.workspace = true
-a11-semantic.workspace = true
+a11-semantic = { workspace = true, optional = true }
 anyhow.workspace = true
-calamine.workspace = true
+calamine = { workspace = true, optional = true }
+chrono.workspace = true
 rust_xlsxwriter.workspace = true
 serde.workspace = true
 serde_json.workspace = true
