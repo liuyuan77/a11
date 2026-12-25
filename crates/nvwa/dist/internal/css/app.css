@@ -274,60 +274,69 @@
   flex-shrink: 0;
 }
 .btn-load-more:hover { background: var(--bg); }
-.messages { flex: 1; overflow-y: auto; padding: 22px; background: var(--bg); min-height: 0; }
-.msg { display: flex; margin-bottom: 16px; gap: 10px; }
-.msg .avatar { width: 32px; height: 32px; border-radius: 8px; font-size: 13px; }
-.msg-body { max-width: 68%; }
-.msg-name { font-size: 11px; color: var(--muted); margin-bottom: 5px; }
+/* ---------- 聊天区：DeepSeek 式文档流排版（无气泡框） ----------
+   消息像一篇回复文章而非对话气泡：白底、单列居中、左对齐全宽正文、
+   上方一行「头像 + 发送者 + 时间」，下方轻量操作区。 */
+.messages { flex: 1; overflow-y: auto; padding: 28px 32px 40px; background: var(--panel); min-height: 0; }
+.msg {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  column-gap: 12px;
+  max-width: 860px;
+  margin: 0 auto 26px;
+  padding-bottom: 24px;
+  border-bottom: 1px solid var(--line);
+}
+.msg:last-child { border-bottom: 0; }
+.msg .avatar {
+  width: 28px; height: 28px; border-radius: 50%; font-size: 12px;
+  background: var(--brand-soft); color: var(--brand);
+  grid-column: 1; grid-row: 1;
+}
+.msg-body { min-width: 0; }
+.msg-meta { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; line-height: 1.4; }
+.msg-name { font-size: 12px; font-weight: 600; color: var(--ink); }
+.msg.mine .msg-name::after { content: " · 我"; font-weight: 400; color: var(--muted); }
+.msg-time { font-size: 11px; color: var(--muted); }
 .bubble {
-  background: var(--bubble);
-  padding: 9px 13px;
-  border-radius: 4px 12px 12px 12px;
-  line-height: 1.55;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  color: var(--ink);
+  font-size: 14.5px;
+  line-height: 1.8;
   word-break: break-word;
   white-space: pre-wrap;
 }
-.msg.mine { flex-direction: row-reverse; }
-.msg.mine .msg-body { text-align: right; }
-.msg.mine .bubble {
-  background: var(--mine);
-  color: #fff;
-  border-radius: 12px 4px 12px 12px;
-  text-align: left;
-}
-.msg-time { font-size: 10px; color: #b2b9c6; margin-top: 4px; }
+.msg.mine .bubble { background: none; color: var(--ink); text-align: left; }
 
-/* 已撤回：增量不可变，撤回只追加作废事实——气泡保留但内容置灰 */
-.bubble.recalled {
-  background: transparent;
-  border: 1px dashed #c9cfda;
-  color: #9aa3b2;
+/* 已撤回：增量不可变，撤回只追加作废事实——不加框，正文置灰斜体 */
+.bubble.recalled, .msg.mine .bubble.recalled {
+  background: none;
+  border: 0;
+  color: var(--muted);
   font-style: italic;
-  font-size: 12px;
+  font-size: 13px;
 }
-.msg.mine .bubble.recalled {
-  background: transparent;
-  border: 1px dashed #c9cfda;
-  color: #9aa3b2;
-}
+.msg-actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .recall {
-  margin-left: 6px;
   border: 0;
   background: none;
-  color: #7b8494;
-  font-size: 10px;
+  color: var(--muted);
+  font-size: 11px;
   cursor: pointer;
   padding: 0;
 }
-.recall:hover { color: var(--accent, #3b7ddd); text-decoration: underline; }
-/* 部门公告：消息旁的未读倒计数与签收/结束按钮 */
-.notice-bar { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 10px; }
-.ack-count { color: #c2741b; background: #fff4e6; border: 1px solid #f4d8b4; border-radius: 4px; padding: 1px 6px; }
+.recall:hover { color: var(--brand); text-decoration: underline; }
+/* 部门公告：正文下方的未读倒计数与签收/结束按钮 */
+.notice-bar { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 11px; }
+.ack-count { color: #c2741b; background: #fff4e6; border: 1px solid #f4d8b4; border-radius: 4px; padding: 2px 8px; }
 .ack-count.done { color: #2e8555; background: #eaf8f0; border-color: #bfe6cf; }
 .ack-btn, .close-notice {
-  border: 0; background: none; color: var(--accent, #3b7ddd); font-size: 10px; cursor: pointer; padding: 0;
+  border: 0; background: none; color: var(--brand); font-size: 11px; cursor: pointer; padding: 0;
 }
-.close-notice { color: #8b93a2; }
+.close-notice { color: var(--muted); }
 .ack-btn:hover, .close-notice:hover { text-decoration: underline; }
 .empty { height: 100%; display: grid; place-items: center; color: var(--muted); text-align: center; }
 .empty .big { font-size: 40px; color: #d5dae5; margin-bottom: 10px; }
@@ -538,36 +547,30 @@
 .md-preview th { background: rgba(127,127,127,.08); }
 .md-preview hr { border: 0; border-top: 1px solid var(--line); }
 
-/* ---------- 消息气泡内的 Markdown（与输入框预览同一套渲染） ----------
-   气泡默认是 pre-wrap 纯文本；Markdown 气泡（.md-msg）改用 normal，
+/* ---------- 消息正文的 Markdown（DeepSeek 式文章排版，无气泡） ----------
+   正文默认是 pre-wrap 纯文本；Markdown 正文（.md-msg）改用 normal，
    让 <p>/<h>/<pre> 等块级元素正常排版。渲染成功后才注入 html，
    失败则保留 esc 占位纯文本，故 .md-msg 同时兼容两种内容。 */
 .bubble.md-msg { white-space: normal; }
-.md-msg p,.md-msg ul,.md-msg ol,.md-msg blockquote,.md-msg table,.md-msg pre { margin: .4em 0; }
+.md-msg p,.md-msg ul,.md-msg ol,.md-msg blockquote,.md-msg table,.md-msg pre { margin: .75em 0; }
 .md-msg p:first-child,.md-msg ul:first-child,.md-msg ol:first-child,.md-msg pre:first-child { margin-top: 0; }
 .md-msg p:last-child,.md-msg ul:last-child,.md-msg ol:last-child,.md-msg pre:last-child { margin-bottom: 0; }
-.md-msg h1,.md-msg h2,.md-msg h3 { line-height: 1.3; margin: .5em 0 .35em; }
+.md-msg ul,.md-msg ol { padding-left: 1.5em; }
+.md-msg h1,.md-msg h2,.md-msg h3 { line-height: 1.4; margin: 1.1em 0 .45em; font-weight: 650; }
 .md-msg h1 { font-size: 1.4em; }
 .md-msg h2 { font-size: 1.25em; }
 .md-msg h3 { font-size: 1.12em; }
-.md-msg a { color: var(--accent, #7e57c2); }
-.md-msg img { max-width: 100%; border-radius: 4px; }
-.md-msg blockquote { margin-left: 0; padding: .2em .8em; color: inherit; opacity: .85; border-left: 3px solid var(--accent, #7e57c2); }
-.md-msg code { font-family: var(--mono, monospace); background: rgba(127,127,127,.16); padding: .1em .35em; border-radius: 4px; font-size: .92em; }
-.md-msg pre { background: rgba(127,127,127,.1); padding: 8px 10px; border-radius: 6px; overflow: auto; }
+.md-msg a { color: var(--brand); }
+.md-msg img { max-width: 100%; border-radius: 6px; }
+.md-msg blockquote { margin-left: 0; padding: .3em .9em; border-left: 3px solid var(--brand); background: rgba(59,108,240,.04); }
+.md-msg code { font-family: var(--mono, monospace); background: rgba(127,127,127,.12); padding: .12em .4em; border-radius: 4px; font-size: .9em; }
+.md-msg pre { background: #f7f8fb; border: 1px solid var(--line); padding: 12px 14px; border-radius: 8px; overflow: auto; }
 .md-msg pre code { background: none; padding: 0; }
-.md-msg table { border-collapse: collapse; width: 100%; font-size: .92em; }
-.md-msg th,.md-msg td { border: 1px solid var(--line); padding: 4px 7px; text-align: left; }
-.md-msg th { background: rgba(127,127,127,.08); }
-.md-msg hr { border: 0; border-top: 1px solid var(--line); }
-.md-msg input[type=checkbox] { accent-color: var(--accent, #7e57c2); }
-/* 自己发的气泡是深蓝底白字：加深底色元素的对比度，链接转白 */
-.msg.mine .md-msg a { color: #fff; text-decoration: underline; }
-.msg.mine .md-msg code { background: rgba(255,255,255,.2); }
-.msg.mine .md-msg pre { background: rgba(0,0,0,.18); }
-.msg.mine .md-msg blockquote { border-left-color: #fff; }
-.msg.mine .md-msg th { background: rgba(255,255,255,.12); }
-.msg.mine .md-msg th,.msg.mine .md-msg td { border-color: rgba(255,255,255,.35); }
+.md-msg table { border-collapse: collapse; width: 100%; font-size: .93em; }
+.md-msg th,.md-msg td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; }
+.md-msg th { background: #f7f8fb; }
+.md-msg hr { border: 0; border-top: 1px solid var(--line); margin: 1.2em 0; }
+.md-msg input[type=checkbox] { accent-color: var(--brand); }
 .md-doc-status { flex: none; padding: 4px 12px; font-size: 11px; color: var(--muted); border-top: 1px solid var(--line); }
 .md-raw-preview { white-space: pre-wrap; word-break: break-word; font-family: var(--mono, monospace); font-size: 12px; }
 

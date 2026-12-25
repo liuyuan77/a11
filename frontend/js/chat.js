@@ -131,12 +131,15 @@ function renderMsgs() {
         ? `<button class="close-notice" data-mid="${esc(m.id)}" title="结束公告并查看未签名单">结束</button>` : '';
       noticeHtml = `<div class="notice-bar">${count}${ackBtn}${closeBtn}</div>`;
     }
+    const actions = btn ? `<div class="msg-actions">${btn}</div>` : '';
     return `<div class="msg ${mine ? 'mine' : ''}">
       <div class="avatar">${esc(initial(sender))}</div>
-      <div class="msg-body"><div class="msg-name">${esc(sender)}</div>
-      ${bubble}
-      ${noticeHtml}
-      <div class="msg-time">${esc((m.created_at || '').slice(11))}${btn}</div></div>
+      <div class="msg-body">
+        <div class="msg-meta"><span class="msg-name">${esc(sender)}</span><span class="msg-time">${esc((m.created_at || '').slice(11))}</span></div>
+        ${bubble}
+        ${noticeHtml}
+        ${actions}
+      </div>
     </div>`;
   }).join('');
   box.querySelectorAll('.recall').forEach(el => {
