@@ -50,6 +50,8 @@ function checkEnrollForm(name, phone, email, idcard) {
 
 /* ---------- 视图切换 ---------- */
 function showEnrollView() {
+  const stageEl = $('stage');
+  if (stageEl) stageEl.classList.remove('workbench');
   $('auth').style.display = 'none';
   $('app').style.display = 'none';
   $('enroll-view').style.display = 'block';

@@ -171,6 +171,9 @@ function enterWorkbench() {
   // 必须显式设成 block：CSS 里 #app 默认 display:none，
   // 若只清空内联样式会回落到 CSS 的 none，主界面将一片空白。
   $('app').style.display = 'block';
+  // 登录成功、工作台显示后：舞台渐变与上下装饰条动画褪去，工作台铺满整窗。
+  const stageEl = $('stage');
+  if (stageEl) stageEl.classList.add('workbench');
   renderMe();
   renderConvs();
   renderUsers();
@@ -244,7 +247,11 @@ function hideBoot() {
   const fallback = setTimeout(() => {
     hideBoot();
     const auth = $('auth');
-    if (auth && !S.me) auth.style.display = 'flex';
+    if (auth && !S.me) {
+      const stageEl = $('stage');
+      if (stageEl) stageEl.classList.remove('workbench');
+      auth.style.display = 'flex';
+    }
   }, 8000);
   try {
     await invoke('resume');
@@ -276,7 +283,12 @@ function hideBoot() {
     }
     // 服务器可达但未登录 / 会话过期 / 断网且无本地副本：显示登录页。
     const auth = $('auth');
-    if (auth) { auth.style.display = 'flex'; S.me = null; }
+    if (auth) {
+      const stageEl = $('stage');
+      if (stageEl) stageEl.classList.remove('workbench');
+      auth.style.display = 'flex';
+      S.me = null;
+    }
   } finally {
     clearTimeout(fallback);
     hideBoot();
