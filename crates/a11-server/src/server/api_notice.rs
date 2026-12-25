@@ -4,7 +4,8 @@
 //! - `owner_id` = 拥有者（实际流程发起人，默认 PANGU 11），`to_id` = 组织部门 id；
 //! - `payload.content` = `NoticePayload`（正文 + 递减的 `pending: Vec<user_id>` + 已签名单）；
 //! - `pending` 在开单瞬间按 `department_members` 原样展开本层直接成员（不穿透子部门、
-//!   不做去重加工），服务器对 `pending ∪ {拥有者}` 统一下发同一份内容，不区分只读/可签收；
+//!   不做去重加工），服务器对组成员（`pending`）统一下发同一份内容，不区分只读/可签收；
+//!   拥有者是否在组内不影响下发——在组内即作为普通成员收到并签收，不在组内则不额外下发；
 //! - 每 ack 一个从 `pending` 删一个，消息旁未读倒计数随之递减；
 //! - `pending` 空 → 清正文、删单、给拥有者回签收结果；拥有者可提前终结（回执附未签名单）。
 //! - 不派生子流程、不建树、不新增表列：全部落在独立流程库 `flow.flows` 一张表。
@@ -78,7 +79,7 @@ fn dept_members(state: &AppState, dept_raw: i64) -> Result<Vec<i64>> {
         .collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
-/// 拥有者发起部门公告：开单 + 服务器统一下发给成员与拥有者。
+/// 拥有者发起部门公告：开单 + 服务器对组成员统一下发同一份消息。
 pub(crate) fn send_notice(
     state: &AppState,
     session: &Arc<Session>,
@@ -147,12 +148,9 @@ pub(crate) fn send_notice(
     notice.message = msg.clone();
     flow_engine::save_flow_content(state, fid, dept_raw, FLOW_ACTIVE, &serde_json::to_string(&notice)?)?;
 
-    // 统一下发：成员 ∪ 拥有者，同一份内容，不区分只读/可签收。
-    let mut audience = pending;
-    if !audience.contains(&me_raw) {
-        audience.push(me_raw);
-    }
-    for uid in audience {
+    // 统一下发：只按组成员集合（pending）发同一份消息，不并入拥有者；
+    // 拥有者是否在组内不重要——在组内即作为普通成员收到，不在组内则不下发。
+    for uid in pending {
         send_to(state, &to_wire(uid), ServerMsg::Message { message: msg.clone() });
     }
     state.audit(
@@ -166,13 +164,10 @@ pub(crate) fn send_notice(
     }])
 }
 
-/// 广播一次签收进度（成员 ∪ 拥有者，在线者）。
-fn broadcast_progress(state: &AppState, notice: &NoticePayload, owner_id: i64, fid: i64, done: bool) {
+/// 广播一次签收进度（仅组内成员：待签 + 已签，在线者）。
+fn broadcast_progress(state: &AppState, notice: &NoticePayload, fid: i64, done: bool) {
     let mut audience = notice.pending.clone();
     audience.extend(notice.signed.iter().copied());
-    if !audience.contains(&owner_id) {
-        audience.push(owner_id);
-    }
     let evt = ServerMsg::NoticeAck {
         message_id: to_wire(fid),
         ack_total: notice.total,
@@ -219,7 +214,7 @@ pub(crate) fn ack_notice(
             &serde_json::to_string(&notice)?,
         )?;
     }
-    broadcast_progress(state, &notice, owner_id, fid, done);
+    broadcast_progress(state, &notice, fid, done);
     if done {
         send_to(
             state,
@@ -263,7 +258,7 @@ pub(crate) fn close_notice(
     // 终结即无待签收项：广播进度时清空 pending，避免 ack_done=true 却仍报未读数。
     let mut progress = notice.clone();
     progress.pending.clear();
-    broadcast_progress(state, &progress, owner_id, fid, true);
+    broadcast_progress(state, &progress, fid, true);
     send_to(
         state,
         &to_wire(owner_id),
@@ -279,12 +274,12 @@ pub(crate) fn close_notice(
     Ok(vec![])
 }
 
-/// 登录后补发在途公告：凡 `pending` 含我或我是拥有者，都能看到当前内容与进度。
+/// 登录后补发在途公告：只按组成员（`pending` 含我）补发，不特判拥有者。
 pub(crate) fn pull_notices(state: &AppState, session: &Arc<Session>) -> Result<Vec<ServerMsg>> {
     let me_raw = to_raw(&session.current_uid()?)?;
-    for (fid, owner_id, _, content) in flow_engine::active_flow_contents(state, TYPE_DEPT_NOTICE)? {
+    for (fid, _, _, content) in flow_engine::active_flow_contents(state, TYPE_DEPT_NOTICE)? {
         let notice = NoticePayload::decode(&content)?;
-        if owner_id != me_raw && !notice.pending.contains(&me_raw) {
+        if !notice.pending.contains(&me_raw) {
             continue;
         }
         send_to(
@@ -388,7 +383,9 @@ mod tests {
         let sent = send_notice(&st, &owner, &to_wire(dept), "本周值班表").unwrap();
         assert!(sent.iter().any(|e| matches!(e, ServerMsg::MessageAck { .. })));
         let started = owner.drain();
-        let mid = mid_of(&started);
+        assert!(!started.iter().any(|e| matches!(e, ServerMsg::Message { .. })),
+            "拥有者不在组内，不额外下发公告内容");
+        let mut mid = String::new();
         for s in [&s100, &s200, &s300] {
             let got = s.drain();
             let msg = got.iter().find_map(|e| match e {
@@ -398,9 +395,8 @@ mod tests {
             assert_eq!(msg.content, "本周值班表");
             assert_eq!(msg.notice.as_ref().unwrap().ack_total, 3);
             assert_eq!(msg.notice.as_ref().unwrap().ack_pending, 3);
+            mid = msg.id;
         }
-        // 拥有者不在部门成员表，也收到同一份服务器下发内容
-        assert!(started.iter().any(|e| matches!(e, ServerMsg::Message { message } if message.id == mid)));
 
         ack_notice(&st, &s100, &mid).unwrap();
         let p = s200.drain().into_iter().find_map(|e| match e {
@@ -430,7 +426,8 @@ mod tests {
         let s100 = session(&st, "100");
         let _ = owner.drain();
         send_notice(&st, &owner, &to_wire(dept), "临时通知").unwrap();
-        let mid = mid_of(&owner.drain());
+        let _ = owner.drain();
+        let mid = mid_of(&s100.drain());
         ack_notice(&st, &s100, &mid).unwrap();
         let _ = s100.drain();
 

@@ -326,7 +326,8 @@ pub enum ClientMsg {
     AckDispatch { flow_id: String },
     /// ===== 部门公告（一张流程单 + 同层级扇形签收）=====
     /// 拥有者（实际流程发起人）向部门发公告：`dept_id` 为组织部门 id，
-    /// 服务器展开本层 `department_members` 为 pending，统一下发给成员与拥有者。
+    /// 服务器展开本层 `department_members` 为 pending，对组成员统一下发同一份消息；
+    /// 拥有者是否在组内不重要，不额外并入下发名单。
     SendNotice { dept_id: String, content: String },
     /// 名单内成员签收：从 pending 删一个，倒数减一。
     AckNotice { message_id: String },
