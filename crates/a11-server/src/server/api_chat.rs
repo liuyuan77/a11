@@ -181,7 +181,7 @@ pub(crate) fn create_conversation(
             },
         );
     }
-    // 发起者必须在同步响应里也拿到这一棒：前端 invoke() 只分发 /api/cmd 的
+    // 发起者必须在同步响应里也拿到这份流程单：前端 invoke() 只分发 /api/cmd 的
     // responses，广播事件走另一条 /api/events 轮询线，时序上可能慢一拍甚至漏掉，
     // 导致 conversation_created 迟迟不到 → S.active 空 → 发送按钮一直灰。
     // 这里直接回传，dispatchResponses 当场 handleEvent → openConv；app.js 的
@@ -257,7 +257,7 @@ pub(crate) fn send_message(
     };
 
     // 上行即闭环：聊天正文存进 `chat` 流程单 payload（服务器不留独立正文表）。
-    // 服务器先在 flow 库缓存这一棒，闭环时回程交**发件人的默认终端**签收，
+    // 服务器先在 flow 库缓存这张单，闭环时回程交**发件人的默认终端**签收，
     // 与对方读没读无关（终端签收后再由客户端本地库承载长期留存）。
     let flow_id = flow_engine::store_chat_message(state, &msg)?;
     let server = flow_engine::server_id(state)?;
@@ -331,7 +331,7 @@ pub(crate) fn recall_message(
         return Err(anyhow!("消息已撤回"));
     }
 
-    // 撤回是同一事项的**第二次流程循环**：第一棒仍交服务器判窗口，回程终点
+    // 撤回是同一事项的**第二次流程循环**：首个处理方仍为服务器判窗口，回程终点
     // 同样设在发件人的默认终端（与上行一致，网页不签收）。无默认终端则阻断。
     let terminal = {
         let db = state.db.lock().unwrap();
@@ -343,7 +343,7 @@ pub(crate) fn recall_message(
     let server = flow_engine::server_id(state)?;
     let conv_res =
         flow_engine::ensure_conv_resource(state, conv_raw, &conv_name_of(state, conv_raw)?)?;
-    // 第二轮：发起人发起，第一棒交给服务器。
+    // 第二轮：拥有人开单，首个处理方为服务器。
     let flow_id = flow_engine::open_flow(
         state,
         &FlowSpec {
@@ -359,7 +359,7 @@ pub(crate) fn recall_message(
         },
     )?;
 
-    // 服务器持棒判定：只按时间窗口（服务器不留送达事实，§七）。
+    // 服务器作为当前处理方判定：只按时间窗口（服务器不留送达事实，§七）。
     let elapsed_ms = a11::util::datetime_i64() - (msg_raw & TIME_MASK_48);
     let detail;
     let (verdict, outcome, flow_state) = if elapsed_ms > flow_engine::RECALL_WINDOW_SECS * 1000 {

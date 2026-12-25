@@ -1,4 +1,4 @@
-//! 部门公告：一张流程单 + 同层级扇形签收（2026-12-25 用户定调）。
+//! 部门公告：一张流程单 + 同层级并行签收。
 //!
 //! # 语义
 //! - `owner_id` = 拥有者（实际流程发起人，默认 PANGU 11），`to_id` = 组织部门 id；
@@ -368,7 +368,7 @@ mod tests {
             .unwrap()
     }
 
-    /// 扇形开单 → 统一下发 → ack 递减 → 归零删单并给拥有者回结果。
+    /// 同层级并行开单 → 统一下发 → ack 递减 → 归零删单并给拥有者回结果。
     #[test]
     fn notice_fanout_ack_decrements_and_closes_on_zero() {
         let (st, dir) = test_state("fanout");

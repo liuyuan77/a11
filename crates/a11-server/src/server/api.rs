@@ -86,7 +86,7 @@ pub(crate) fn handle_msg(
         ClientMsg::PullDeltas { cursors, limit } => {
             api_chat::pull_blocks(state, session, &cursors, limit)
         }
-        // 撤回 = 第二轮流程（发起人 → 服务器持棒 → 判定 → 回起点）
+        // 撤回 = 第二轮流程（拥有人开单 → 服务器处理与判定 → 回起点）
         ClientMsg::RecallMessage {
             conv_id,
             message_id,
@@ -212,7 +212,7 @@ pub(crate) fn handle_msg(
         ClientMsg::AckDispatch { flow_id } => {
             api_dispatch::ack_dispatch(state, session, &flow_id)
         }
-        // 部门公告：一张流程单 + 同层级扇形签收
+        // 部门公告：一张流程单 + 同层级并行签收
         ClientMsg::SendNotice { dept_id, content } => {
             api_notice::send_notice(state, session, &dept_id, &content)
         }

@@ -344,7 +344,7 @@ mod tests {
             let (holder, _, _) = flow_engine::flow_meta(&st, to_raw(&flow_id).unwrap())
                 .unwrap()
                 .unwrap();
-            assert_eq!(holder, 100, "流程持棒人 = 目标人");
+            assert_eq!(holder, 100, "流程当前处理方 = 目标人");
         }
 
         // 目标拉得到；非目标拉不到；发起人自己也拉不到

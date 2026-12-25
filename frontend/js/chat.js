@@ -155,7 +155,7 @@ function renderMsgs() {
   box.scrollTop = box.scrollHeight;
 }
 
-/** 撤回：第二轮流程（发起人 → 服务器持棒 → 判定 → 回起点）。
+/** 撤回：第二轮流程（拥有人开单 → 服务器处理与判定 → 回起点）。
  *  结局由服务端给出（recalled / partial / rejected），界面统一在
  *  message_recalled 事件里处理，这里只负责发命令。 */
 async function recall(mid) {

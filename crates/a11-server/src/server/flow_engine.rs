@@ -75,7 +75,7 @@ pub(crate) const RECALL_WINDOW_SECS: i64 = 300;
 // 新流程库 `flow.flows` 只有 5 列（owner_id/id/type_id/to_id/payload），旧的
 // resource_id / correlation_id / state / seq / outcome / created_at / closed_at
 // 以及整条 flow_steps 时间轴全部编码进 `payload` 的 JSON。这样：
-// - 数据库形态严格符合 §九·补「一张表 5 列、传棒不留痕」；
+// - 数据库形态严格符合「一张表 5 列、流转不留副本」；
 // - 对上层（api_chat/api_migration/api_dispatch/api_flow）保持既有 FlowRow
 //   结构与调用签名，业务语义零丢失；
 // - 时间轴仍可从 payload 还原，供 ListFlows / 调试核对。
@@ -129,7 +129,7 @@ struct StepRec {
 }
 
 impl FlowPayload {
-    /// 建单初始载荷：state=ACTIVE、seq=1、含第一棒。
+    /// 建单初始载荷：state=ACTIVE、seq=1、含首个处理环节。
     fn new(spec: &FlowSpec, now: i64) -> Self {
         Self {
             v: 1,
@@ -415,22 +415,22 @@ pub(crate) struct FlowSpec {
     pub type_name: String,
     /// 发起者 principal（人 / 服务器）
     pub initiator: i64,
-    /// 第一棒接手者 principal
+    /// 首个处理方 principal
     pub holder: i64,
     /// 关联的完整资源（无则 0）
     pub resource_id: i64,
     /// 聚合键：同一条业务的多段流程共用一个（群消息 = message id）
     pub correlation_id: i64,
     pub payload: String,
-    /// 第一棒动作（send / recall / submit …）
+    /// 首个处理环节动作（send / recall / submit …）
     pub action: String,
     pub note: String,
 }
 
 /// 开一条流程实例：写独立流程库 `flow.flows` 一行（5 列）。
 ///
-/// 旧 `resource_id` / `correlation_id` / `state` / `seq` / 第一棒时间轴全部编码进
-/// `payload`（批次2 兼容层，见 [`FlowPayload`]）。返回流程 id（`IdKind::Flow`）。
+/// 旧 `resource_id` / `correlation_id` / `state` / `seq` / 首个处理环节时间轴全部编码进
+/// `payload`（兼容层，见 [`FlowPayload`]）。返回流程 id（`IdKind::Flow`）。
 pub(crate) fn open_flow(state: &AppState, spec: &FlowSpec) -> Result<i64> {
     // 冻结检查（资源移交第 1 步）：该资源正在移交时不再答复新流程。
     // **必须先于本函数的取锁**——检查自己会拿库锁，嵌在锁内会死锁。
@@ -450,10 +450,10 @@ pub(crate) fn open_flow(state: &AppState, spec: &FlowSpec) -> Result<i64> {
     Ok(flow_id)
 }
 
-/// 持有者把棒交给下一个 principal（move：交出即失去写权）。
+/// 当前处理方把单子送交下一位 principal（交出即失去这张单的处理权）。
 ///
-/// 新库 `to_id` 兼任「当前有权处理者」与「下一棒目标」：判权 `to_id == from`，
-/// 交接即把 `to_id` 改写成 `to`（§2.3）。时间轴追加进 payload 兼容层。
+/// `to_id` 记单子当前等待处理的对象：判权 `to_id == from`，
+/// 转送即把 `to_id` 改写成 `to`。时间轴追加进 payload 兼容层。
 pub(crate) fn move_flow(
     state: &AppState,
     flow_id: i64,
@@ -487,10 +487,10 @@ pub(crate) fn move_flow(
 
 /// 作废一条流转中的流程（`state → FLOW_ABANDONED`）。
 ///
-/// 驳回 `move_flow` 的单点写权，是**唯一允许非持棒者动手**的处置，原因是分层
-/// 与资源一致：`holder_id` 是「当前执行者」，**发起人是流程的源头拥有者**
-/// （≈ `resources.owner_id`），对自己的东西保留终结权。用户定调的
-/// 「发起人可以抛弃（作废）」即指这条。
+/// 驳回 `move_flow` 的单点写权，是**唯一允许非当前处理方动手**的处置，原因是分层
+/// 与资源一致：`to_id` 是「单子当前等待处理的对象」，**拥有人是流程的源头拥有者**
+/// （≈ `resources.owner_id`），对自己的东西保留终结权。
+/// 「拥有人可以抛弃（作废）」即指这条。
 ///
 /// 典型用途：同一设备重复提交终端确认时，旧单被新单取代（`note = "superseded"`），
 /// 否则 `flows` 只增不减、`pull_flows` 永远撞 200 条上限。
@@ -512,7 +512,7 @@ pub(crate) fn abandon_flow(state: &AppState, flow_id: i64, by: i64, note: &str) 
     }
     let holder = p.steps.last().map(|s| s.to_holder).unwrap_or(0);
     if by != holder && by != owner_id {
-        return Err(anyhow!("只有持棒者或发起人可以作废该流程"));
+        return Err(anyhow!("只有当前处理方或拥有人可以作废该流程"));
     }
     p.state = FLOW_ABANDONED;
     p.outcome = note.to_string();
@@ -775,7 +775,7 @@ pub(crate) fn flow_set_content_in(
     save_payload(conn, id, &p)
 }
 
-/// 事务内关单并把棒交给指定接棒人（close_flow 的事务版，供 resolve_flow 用）。
+/// 事务内关单并把单子送交指定处理方（close_flow 的事务版，供 resolve_flow 用）。
 pub(crate) fn flow_close_with_to_in(
     conn: &rusqlite::Connection,
     id: i64,
@@ -846,7 +846,7 @@ pub(crate) fn flow_active_by_type(state: &AppState, type_code: &str) -> Result<V
         .collect())
 }
 
-/// 按类型 + 接棒人 + 状态 + id 游标拉流程单（升序），供 pull_flows。
+/// 按类型 + 当前处理方 + 状态 + id 游标拉流程单（升序），供 pull_flows。
 pub(crate) fn flow_pull(
     state: &AppState,
     type_code: &str,
@@ -912,7 +912,7 @@ pub(crate) struct FlowInfo {
     pub closed_at: i64,
 }
 
-/// 按类型编码 + 接棒人（holder）列流程单，按下单时间倒序，最多 100 条。
+/// 按类型编码 + 当前处理方（to_id）列流程单，按下单时间倒序，最多 100 条。
 pub(crate) fn flow_list_for_holder(
     state: &AppState,
     type_code: &str,
@@ -1146,7 +1146,7 @@ pub(crate) fn mark_chat_message_recalled(state: &AppState, msg_raw: i64) -> Resu
     Ok(())
 }
 
-/// 扇形公告运行态读写：共用同一张 `flow.flows`，只操作 payload.content。
+/// 部门公告运行态读写：共用同一张 `flow.flows`，只操作 payload.content。
 /// 返回 (owner_id, to_id, state, content)。
 pub(crate) fn load_flow_content(
     state: &AppState,
@@ -1169,7 +1169,7 @@ pub(crate) fn load_flow_content(
     Ok(Some((owner_id, to_id, p.state, p.content)))
 }
 
-/// 更新扇形公告的 payload.content / state / to_id（回起点时改 `to_id`）。
+/// 更新部门公告的 payload.content / state / to_id（回起点时改 `to_id`）。
 pub(crate) fn save_flow_content(
     state: &AppState,
     id: i64,
@@ -1479,7 +1479,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 持棒者也能作废（"到你了你放弃"和"发起人抛弃"都合法），第三者不行。
+    /// 当前处理方也能作废（"等他处理时他放弃"和"拥有人抛弃"都合法），第三者不行。
     #[test]
     fn abandon_only_by_holder_or_initiator() {
         let (st, dir) = slim_state("abandon_guard");

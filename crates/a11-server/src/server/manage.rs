@@ -644,7 +644,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             guid_cols: &[],
         },
         // ── 过程（权利怎么转移）──────────────────────────────────────────────
-        // 移交单：六步协议的状态机。id 与 flows.id 同值，棒由 flows.holder_id 承载
+        // 移交单：六步协议的状态机。id 与流程单 id 同值，当前处理方由 flows.to_id 承载
         // （老终端 → 服务器 → 新终端），本表只记阶段与负载。
         "resource_migrations" => IdentityTable {
             label: "资源移交单：六步协议状态机（提出→受理冻结→排空→封存→快照→收全确认→提交改归属）",
@@ -671,8 +671,8 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
         // 流程单：独立流程库 flow.flows 一张表 5 列（owner/id/type/to/payload）。
         // 旧 holder/resource/correlation/state/seq/时间轴都编码在 payload 的兼容 JSON 里。
         "flows" => IdentityTable {
-            label: "流程单（独立流程库）：owner_id=拥有人，to_id=下一棒接棒人；旧列与回程时间轴编码在 payload",
-            headers: &["流程 id", "类型", "拥有者 owner_id", "接棒人 to_id", "payload 字节"],
+            label: "流程单（独立流程库）：owner_id=拥有人，to_id=单子当前等待处理的对象；回程与状态编码在 payload",
+            headers: &["流程 id", "类型", "拥有人 owner_id", "当前处理方 to_id", "payload 字节"],
             sql: "SELECT f.id, COALESCE(t.code, ''), f.owner_id, f.to_id, length(f.payload) \
                   FROM flow.flows f LEFT JOIN main.resource_types t ON t.id = f.type_id \
                   ORDER BY f.id DESC",

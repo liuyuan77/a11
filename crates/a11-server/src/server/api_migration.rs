@@ -312,7 +312,7 @@ fn reply(state: &AppState, mig: &MigrationRow, detail: &str) -> Vec<ServerMsg> {
     }]
 }
 
-/// 追加一步时间轴到流程单 payload（新库无 flow_steps，传棒时间轴编码在 payload）。
+/// 追加一步时间轴到流程单 payload（单表结构，时间轴编码在 payload）。
 fn push_step(
     tx: &rusqlite::Transaction<'_>,
     flow_id: i64,

@@ -201,7 +201,7 @@
 
       <div class="card">
         <h2><span class="dot"></span>表内容</h2>
-        <div class="note" style="margin-bottom:10px">资源调度中心只负责一件事：<b>把权利链条维护完整</b>——下方表按链条顺序分组：<b>主体</b>（谁）→ <b>授权</b>（机器给谁用、待确认设备）→ <b>客体</b>（资源本体，<code>resources.owner_id</code> 是归属唯一真源）→ <b>过程</b>（六步移交、流程持棒）→ <b>审计</b>。显示器已不在终端身份确认名单，中心不收录；服务器上的 IT 资源副本就是增量链 <code>it_chain</code>（在 <code>a11_chain.db</code>），流程每次返回的 0 包含全部资产字段，不再落地关系型资产表；走资源同步下发给客户端。</div>
+        <div class="note" style="margin-bottom:10px">资源调度中心只负责一件事：<b>把权利链条维护完整</b>——下方表按链条顺序分组：<b>主体</b>（谁）→ <b>授权</b>（机器给谁用、待确认设备）→ <b>客体</b>（资源本体，<code>resources.owner_id</code> 是归属唯一真源）→ <b>过程</b>（六步移交、流程单流转）→ <b>审计</b>。显示器已不在终端身份确认名单，中心不收录；服务器上的 IT 资源副本就是增量链 <code>it_chain</code>（在 <code>a11_chain.db</code>），流程每次返回的 0 包含全部资产字段，不再落地关系型资产表；走资源同步下发给客户端。</div>
         <div class="chip-list" id="id-tables"></div>
         <div class="btn-row" style="margin-bottom:10px">
           <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px">

@@ -299,8 +299,8 @@ pub const RESOURCE_SCHEMA_SLIM: &str = "";
 /// - `server_info`：服务器实例自身的键值（`server_id` 固化于此，重启不变）；
 /// - `resource_types`：资源/流程类型（模板）。是**数据**，新增类型插一行即可，不占 IdKind；
 /// - `resources`：资源本体，`owner_id` 是归属**唯一真源**（增量只是搬运工，无权限概念）；
-/// - `flows`：流程实例（独立 kind `0x0011`），`holder_id` 是当前唯一写权持有者；
-/// - `flow_steps`：流程时间轴（每一步谁交给谁、什么动作）。
+/// - 流程单独立在 `a11_flow.db`（见 [`FLOW_SCHEMA`]），中心库只保留 `resource_migrations`
+///   六步移交状态机；流程单当前等待谁处理由 `flows.to_id` 表达。
 pub const RESOURCE_MODEL_SCHEMA: &str = "
          CREATE TABLE IF NOT EXISTS server_info (
              k TEXT PRIMARY KEY,
@@ -329,8 +329,8 @@ pub const RESOURCE_MODEL_SCHEMA: &str = "
          CREATE INDEX IF NOT EXISTS idx_resources_kind ON resources(kind_id);
          CREATE UNIQUE INDEX IF NOT EXISTS idx_resources_ref
              ON resources(kind_id, ref_id) WHERE ref_id<>0;
-         -- 资源移交单（六步协议的状态机）。id 与 flows.id 同值，一对一；
-         -- 流转由 flows.holder_id 承载（老终端 → 服务器 → 新终端），本表只记阶段与负载。
+         -- 资源移交单（六步协议的状态机）。id 与流程单 id 同值，一对一；
+         -- 单子当前等待谁处理由流程库 flows.to_id 表达（老终端 → 服务器 → 新终端），本表只记阶段与负载。
          CREATE TABLE IF NOT EXISTS resource_migrations (
              id INTEGER PRIMARY KEY,             -- = flows.id（kind = Flow 0x0011）
              resource_id INTEGER NOT NULL,       -- 被移交的资源
@@ -663,21 +663,20 @@ pub fn chain_schema() -> String {
     qualify_create(CHAIN_SCHEMA, "chain")
 }
 
-/// 流程库建库 SQL（12-17 定调：流程独立成库，且只一张表）。
+/// 流程库建库 SQL：流程独立成库，且只一张表。
 ///
-/// 取代调度库 `main` 里的 12 列 `flows` / `flow_steps`；字段顺序按定调：
-/// `owner_id`（拥有人，置顶） / `id`（建单生成、自带创建时间 = 序号） /
-/// `type_id`（插件 id） / `to_id`（下一棒接棒人，可为组） / `payload`（关键内容）。
+/// 字段顺序：`owner_id`（拥有人，置顶） / `id`（建单生成、自带创建时间 = 序号） /
+/// `type_id`（插件 id） / `to_id`（单子当前等待处理的对象，可为部门） / `payload`（关键内容）。
 /// 五字段与领域载体 [`crate::model::Flow`] 的线上形状一一对应；`id` 是完整
 /// Id（kind = Flow 0x0011），其余 id 亦为完整 Id，payload 为 UTF-8 文本。
-/// 传棒不留痕，无 state / seq / outcome / 时间轴表——闭环=to_id 回到 owner，
-/// 终局=拥有人删单，回程/撤销都写进 payload。
+/// 流程单流转不留副本，无 state / seq / outcome / 时间轴表——闭环 = to_id 回到 owner，
+/// 终局 = 拥有人删单，回程 / 撤销都写进 payload。
 pub const FLOW_SCHEMA: &str = "
          CREATE TABLE IF NOT EXISTS flows (
-             owner_id INTEGER NOT NULL,         -- 拥有人（原 initiator_id 改名，置顶）
+             owner_id INTEGER NOT NULL,         -- 拥有人（开单人，置顶）
              id INTEGER PRIMARY KEY,            -- 建单生成（kind=Flow 0x0011），自带创建时间=序号
              type_id INTEGER NOT NULL,          -- 插件 id（同资源类型作用）
-             to_id INTEGER NOT NULL,            -- 下一棒接棒人（不再唯一，可为组）
+             to_id INTEGER NOT NULL,            -- 单子当前等待处理的对象（可为部门）
              payload TEXT NOT NULL DEFAULT ''   -- 关键内容（UTF-8 文本）
          );
          CREATE INDEX IF NOT EXISTS idx_flows_to ON flows(to_id);
