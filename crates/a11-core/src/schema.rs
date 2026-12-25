@@ -6,7 +6,11 @@
 //!
 //! - full 版（[`IDENTITY_SCHEMA`]）：terminals 24 列，兼容旧建库入口；
 //! - slim 版（[`IDENTITY_SCHEMA_SLIM`]）：terminals 10 列，生产在用；
-//! - 设备部门归属不再冗余存列：责任人 `owner` → `department_members(user_id, dept_id)` 反查（2026-12-20 删除 terminals.department）。
+//! - 设备部门归属不再冗余存列：责任人 `owner` → 组织关系反查（2026-12-20 删除 terminals.department）。
+//! - 组织关系定稿（2026-12-25）：0 部门仅为 `DEPARTMENT_ROOT_ID` 根符号、不进库；
+//!   主部门进实体列（`users.primary_dept`、`departments.parent_id`），其余兼任/兼父进
+//!   无类型 `relations(from_id,to_id)`；`department_members` 降级为主+次合并只读视图，
+//!   `v_relations` 由 id 高位解出 rel_kind（1=兼父部门，2=人员兼任）。
 //! - 定稿结构以 slim 为准（见生产库实测）。显示器 monitors 与 IT 资产副本
 //!   （it_terminals / it_assets）已废除——服务器 IT 资源副本只有增量链 chain.deltas（resource_id=IT 锚点）；
 //!   认定锚点 macs / disks 留 main（见 [`IT_SOURCE_SCHEMA`]）。
@@ -20,19 +24,35 @@ pub const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
              password TEXT NOT NULL,
              name TEXT NOT NULL DEFAULT '',
              phone TEXT NOT NULL DEFAULT '',
-             email TEXT DEFAULT ''
+             email TEXT DEFAULT '',
+             primary_dept INTEGER NOT NULL DEFAULT __DEPT_ROOT__ -- 主部门；顶层为 0 部门根符号
          );
-         -- 部门独立表：parent_id 自含层级（根节点 = Department kind 高位 + time 0），成员走 department_members。
+         -- 部门独立表：parent_id = 主父部门（顶层为 Department kind 高位 + time 0，根符号不进库）；
+         -- kind：0=组织部门，1=会话（群=部门，通讯录树过滤会话行）。
          CREATE TABLE IF NOT EXISTS departments (
              id INTEGER PRIMARY KEY,
              name TEXT NOT NULL DEFAULT '',
-             parent_id INTEGER NOT NULL DEFAULT __DEPT_ROOT__
+             parent_id INTEGER NOT NULL DEFAULT __DEPT_ROOT__,
+             kind INTEGER NOT NULL DEFAULT 0
          );
-         CREATE TABLE IF NOT EXISTS department_members (
-             user_id INTEGER NOT NULL,
-             dept_id INTEGER NOT NULL,
-             PRIMARY KEY (user_id, dept_id)
+         -- 非主关系：只存兼任部门 / 兼父部门，不区分类型（from_id 高位自带 IdKind）。
+         -- 铁律：主关系只写 users.primary_dept / departments.parent_id，绝不同时进 relations。
+         CREATE TABLE IF NOT EXISTS relations (
+             from_id INTEGER NOT NULL, -- 用户 id（兼任）或子部门 id（兼父）
+             to_id INTEGER NOT NULL    -- 部门 id 或 0 部门根符号
          );
+         CREATE INDEX IF NOT EXISTS idx_relations_to ON relations(to_id);
+         CREATE INDEX IF NOT EXISTS idx_relations_from ON relations(from_id);
+         CREATE VIEW IF NOT EXISTS v_relations AS
+             SELECT from_id, to_id,
+                    CASE WHEN ((from_id >> 48) & 0x3FFF) = 4 THEN 1 ELSE 2 END AS rel_kind
+             FROM relations;
+         -- 主+次合并只读视图：兼容既有按部门查成员 / 按人查部门的 SQL；禁止写入视图。
+         CREATE VIEW IF NOT EXISTS department_members AS
+             SELECT u.id AS user_id, u.primary_dept AS dept_id FROM users u
+             UNION ALL
+             SELECT r.from_id AS user_id, r.to_id AS dept_id FROM v_relations r
+              WHERE r.rel_kind = 2;
          CREATE TABLE IF NOT EXISTS terminals (
              -- 认定锚点（id 为第一锚点，其余验证 id 匹配性；机器产生、无人工干预）
              id INTEGER PRIMARY KEY,                  -- 领域 Id（kind=Terminal + 建档时间低 48 位）
@@ -94,8 +114,9 @@ pub const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
 
 /// 人事库表结构（独立 db：`a11_hr.db`，盘古先建；资源调度中心的人/部门从中提取）。
 ///
-/// - `users` / `departments` / `department_members`：源库自有的人员与组织表（与资源调度中心
-///   副本同构、同名），花名册直接写源库，再由盘古投影到资源调度中心——
+/// - `users` / `departments` / `relations`：源库自有的人员与组织表（与资源调度中心
+///   副本同构、同名），`department_members` / `v_relations` 为派生视图；
+///   花名册直接写源库，再由盘古投影到资源调度中心——
 ///   这样 `roster::write_users` / `hr_xlsx::import_hr` 的既有 SQL 无需改写；
 /// - `hr_staff`：员工档案主表，一人一行，以 `user_id` 为锚（→ users.id），不另发领域 id；
 /// - `hr_leave`：往年离职归档，列与 `hr_staff` 完全一致（user_id 主键）；
@@ -110,18 +131,30 @@ pub const HR_SCHEMA: &str = "
              password TEXT NOT NULL,
              name TEXT NOT NULL DEFAULT '',
              phone TEXT NOT NULL DEFAULT '',
-             email TEXT DEFAULT ''
+             email TEXT DEFAULT '',
+             primary_dept INTEGER NOT NULL DEFAULT __DEPT_ROOT__
          );
          CREATE TABLE IF NOT EXISTS departments (
              id INTEGER PRIMARY KEY,
              name TEXT NOT NULL DEFAULT '',
-             parent_id INTEGER NOT NULL DEFAULT __DEPT_ROOT__
+             parent_id INTEGER NOT NULL DEFAULT __DEPT_ROOT__,
+             kind INTEGER NOT NULL DEFAULT 0
          );
-         CREATE TABLE IF NOT EXISTS department_members (
-             user_id INTEGER NOT NULL,
-             dept_id INTEGER NOT NULL,
-             PRIMARY KEY (user_id, dept_id)
+         CREATE TABLE IF NOT EXISTS relations (
+             from_id INTEGER NOT NULL,
+             to_id INTEGER NOT NULL
          );
+         CREATE INDEX IF NOT EXISTS idx_relations_to ON relations(to_id);
+         CREATE INDEX IF NOT EXISTS idx_relations_from ON relations(from_id);
+         CREATE VIEW IF NOT EXISTS v_relations AS
+             SELECT from_id, to_id,
+                    CASE WHEN ((from_id >> 48) & 0x3FFF) = 4 THEN 1 ELSE 2 END AS rel_kind
+             FROM relations;
+         CREATE VIEW IF NOT EXISTS department_members AS
+             SELECT u.id AS user_id, u.primary_dept AS dept_id FROM users u
+             UNION ALL
+             SELECT r.from_id AS user_id, r.to_id AS dept_id FROM v_relations r
+              WHERE r.rel_kind = 2;
          CREATE TABLE IF NOT EXISTS hr_staff (
              user_id INTEGER PRIMARY KEY,             -- → users.id，员工与用户一一对应
              dept_id INTEGER NOT NULL DEFAULT 0,      -- → departments.id（花名册 B/C/D 取末端）
@@ -247,7 +280,7 @@ pub const HR_SCHEMA: &str = "
 pub const INDEX_SCHEMA: &str = "
          CREATE INDEX IF NOT EXISTS idx_users_name ON users(name);
          CREATE INDEX IF NOT EXISTS idx_departments_parent ON departments(parent_id);
-         CREATE INDEX IF NOT EXISTS idx_dept_members_dept ON department_members(dept_id);";
+         CREATE INDEX IF NOT EXISTS idx_users_primary_dept ON users(primary_dept);";
 
 /// 瘦身版索引：与 full 版完全一致（monitors 外迁后 main 侧索引不变）。
 /// 保留此别名仅为兼容既有调用点，真源只有 [`INDEX_SCHEMA`] 一处。
@@ -390,18 +423,30 @@ pub const IDENTITY_SCHEMA_SLIM: &str = "PRAGMA journal_mode=WAL;
              password TEXT NOT NULL,
              name TEXT NOT NULL DEFAULT '',
              phone TEXT NOT NULL DEFAULT '',
-             email TEXT DEFAULT ''
+             email TEXT DEFAULT '',
+             primary_dept INTEGER NOT NULL DEFAULT __DEPT_ROOT__
          );
          CREATE TABLE IF NOT EXISTS departments (
              id INTEGER PRIMARY KEY,
              name TEXT NOT NULL DEFAULT '',
-             parent_id INTEGER NOT NULL DEFAULT __DEPT_ROOT__
+             parent_id INTEGER NOT NULL DEFAULT __DEPT_ROOT__,
+             kind INTEGER NOT NULL DEFAULT 0
          );
-         CREATE TABLE IF NOT EXISTS department_members (
-             user_id INTEGER NOT NULL,
-             dept_id INTEGER NOT NULL,
-             PRIMARY KEY (user_id, dept_id)
+         CREATE TABLE IF NOT EXISTS relations (
+             from_id INTEGER NOT NULL,
+             to_id INTEGER NOT NULL
          );
+         CREATE INDEX IF NOT EXISTS idx_relations_to ON relations(to_id);
+         CREATE INDEX IF NOT EXISTS idx_relations_from ON relations(from_id);
+         CREATE VIEW IF NOT EXISTS v_relations AS
+             SELECT from_id, to_id,
+                    CASE WHEN ((from_id >> 48) & 0x3FFF) = 4 THEN 1 ELSE 2 END AS rel_kind
+             FROM relations;
+         CREATE VIEW IF NOT EXISTS department_members AS
+             SELECT u.id AS user_id, u.primary_dept AS dept_id FROM users u
+             UNION ALL
+             SELECT r.from_id AS user_id, r.to_id AS dept_id FROM v_relations r
+              WHERE r.rel_kind = 2;
          CREATE TABLE IF NOT EXISTS terminals (
              -- 认定锚点（id 为第一锚点，其余验证 id 匹配性；机器产生、无人工干预）
              id INTEGER PRIMARY KEY,                  -- 领域 Id（kind=Terminal + 建档时间低 48 位）
@@ -477,6 +522,7 @@ pub fn it_ledger_schema() -> String {
 }
 
 /// 把根节点常量展开到建库 SQL（避免 schema 里出现裸 0）。
+/// 视图体内表名有意不限定 schema：SQLite 视图在自身所属库中解析表，跨库引用会报 malformed schema。
 pub fn identity_schema() -> String {
     // 资源调度中心 = 派生副本（users/departments/terminals 瘦身）；人事表已外迁人事源库。
     IDENTITY_SCHEMA.replace("__DEPT_ROOT__", &DEPARTMENT_ROOT_ID.to_string())
@@ -523,8 +569,10 @@ pub fn hr_schema() -> String {
 /// `a11_terminal::seed_local_terminal` 写的是 cpu_model/brand_model/memory 等全部资产列，
 /// slim 10 列副本装不下（slim 版只用于中心库，不影响本源库）。
 pub fn it_source_schema() -> String {
-    // 复用 full 版身份结构（压缩前），把建表/索引全部限定到 res schema。
-    qualify_create(&identity_schema(), "res")
+    // 复用 full 版身份结构（压缩前），把建表/索引/视图 CREATE 限定到 res schema；
+    // 视图体内表名不限定，由 SQLite 在 res 库内解析。
+    let raw = IDENTITY_SCHEMA.replace("__DEPT_ROOT__", &DEPARTMENT_ROOT_ID.to_string());
+    qualify_create(&raw, "res")
 }
 
 // ============================================================

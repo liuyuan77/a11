@@ -38,7 +38,8 @@ pub struct MdFileView {
 
 /// 线上部门视图：id 与 parent_id 都是领域 id 的十进制串，走 Department kind(0x0004)。
 /// 根节点 parent_id = 0x0004<<48（高位 Department、低位 time=0），不是裸 "0"。
-/// members 为成员工号列表（十进制字符串），来自 department_members 表。
+/// members 为主部门成员工号列表（users.primary_dept），extra_members 为兼任成员（relations）；
+/// kind=0 组织部门、1 会话（通讯录树只展示组织部门）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DepartmentView {
     pub id: String,
@@ -46,6 +47,10 @@ pub struct DepartmentView {
     pub parent_id: String,
     #[serde(default)]
     pub members: Vec<String>,
+    #[serde(default)]
+    pub extra_members: Vec<String>,
+    #[serde(default)]
+    pub kind: i64,
 }
 
 /// 身份证查询结果行（工号关联，仅人事资源接口返回）

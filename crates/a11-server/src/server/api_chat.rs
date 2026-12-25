@@ -50,7 +50,7 @@ pub(crate) fn ensure_chat_tables(state: &AppState) -> Result<()> {
         return Ok(());
     }
     let db = state.db.lock().unwrap();
-    for table in ["departments", "department_members"] {
+    for table in ["departments", "relations"] {
         let n: i64 = db.query_row(
             "SELECT COUNT(*) FROM main.sqlite_master WHERE type='table' AND name=?1",
             params![table],
@@ -59,6 +59,14 @@ pub(crate) fn ensure_chat_tables(state: &AppState) -> Result<()> {
         if n == 0 {
             return Err(anyhow!("中心库缺少组织表 main.{table}；请用盘古工具重建库"));
         }
+    }
+    let view: i64 = db.query_row(
+        "SELECT COUNT(*) FROM main.sqlite_master WHERE type='view' AND name='department_members'",
+        [],
+        |r| r.get(0),
+    )?;
+    if view == 0 {
+        return Err(anyhow!("中心库缺少组织视图 main.department_members；请用盘古工具重建库"));
     }
     *ready = true;
     Ok(())
@@ -140,7 +148,8 @@ pub(crate) fn create_conversation(
             let other = others_raw[0];
             db.query_row(
                 "SELECT d.id, d.name FROM departments d
-                 WHERE (SELECT COUNT(*) FROM department_members m WHERE m.dept_id=d.id)=2
+                 WHERE d.kind=1
+                   AND (SELECT COUNT(*) FROM department_members m WHERE m.dept_id=d.id)=2
                    AND EXISTS (SELECT 1 FROM department_members m WHERE m.dept_id=d.id AND m.user_id=?1)
                    AND EXISTS (SELECT 1 FROM department_members m WHERE m.dept_id=d.id AND m.user_id=?2)
                  LIMIT 1",
@@ -470,10 +479,14 @@ pub(crate) fn pull_blocks(
     let me_raw = to_raw(&me)?;
     let per = limit.clamp(1, 200);
 
-    // 当前用户可见的会话（群=部门，成员走 department_members；会话资源走 kind_id/ref_id）。
+    // 当前用户可见的会话（会话部门 kind=1，成员走 department_members 视图；会话资源走 kind_id/ref_id）。
     let conversations: Vec<i64> = {
         let db = state.db.lock().unwrap();
-        let mut stmt = db.prepare("SELECT dept_id FROM department_members WHERE user_id=?1")?;
+        let mut stmt = db.prepare(
+            "SELECT d.id FROM departments d \
+             JOIN department_members m ON m.dept_id=d.id \
+             WHERE m.user_id=?1 AND d.kind=1",
+        )?;
         stmt.query_map(params![me_raw], |r| r.get::<_, i64>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?
     };
@@ -564,13 +577,13 @@ mod tests {
     fn setup_conv(state: &AppState, conv: i64, users: &[i64]) {
         let db = state.db.lock().unwrap();
         db.execute(
-            "INSERT INTO main.departments (id,name) VALUES (?1,'测试会话')",
+            "INSERT INTO main.departments (id,name,kind) VALUES (?1,'测试会话',1)",
             params![conv],
         )
         .unwrap();
         for &u in users {
             db.execute(
-                "INSERT INTO main.department_members (user_id,dept_id) VALUES (?1,?2)",
+                "INSERT INTO main.relations (from_id,to_id) VALUES (?1,?2)",
                 params![u, conv],
             )
             .unwrap();
@@ -687,5 +700,49 @@ mod tests {
         assert_eq!(to_id, 5001, "撤回回程终点必须是默认终端");
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_conv_uses_kind_one_and_relations_keep_primary_dept() {
+        let (st, _dir) = test_state("conv_kind");
+        let uid = 5001i64;
+        let org = (IdKind::Department as i64) << 48 | 9101;
+        {
+            let db = st.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO main.departments (id,name,parent_id,kind) VALUES (?1,'研发部',?2,0)",
+                params![org, a11::model::DEPARTMENT_ROOT_ID],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO main.users (id,password,name,primary_dept) VALUES (?1,'x','测试用户',?2)",
+                params![uid, org],
+            )
+            .unwrap();
+        }
+        let c = create_conv(&st, "项目群", &[uid]).unwrap();
+        let cid = a11::util::to_raw(&c.id).unwrap();
+        let (kind, primary): (i64, i64) = {
+            let db = st.db.lock().unwrap();
+            let kind: i64 = db
+                .query_row("SELECT kind FROM main.departments WHERE id=?1", params![cid], |r| r.get(0))
+                .unwrap();
+            let primary: i64 = db
+                .query_row("SELECT primary_dept FROM main.users WHERE id=?1", params![uid], |r| r.get(0))
+                .unwrap();
+            let rel: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM main.relations WHERE from_id=?1 AND to_id=?2",
+                    params![uid, cid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(rel, 1, "会话成员应写 relations");
+            (kind, primary)
+        };
+        assert_eq!(kind, 1, "会话部门 kind=1");
+        assert_eq!(primary, org, "建会话不得覆写用户主部门");
+        let convs = conversations_snapshot(&st, &to_wire(uid)).unwrap();
+        assert_eq!(convs.len(), 1, "会话快照只含 kind=1 会话，不含组织部门");
     }
 }

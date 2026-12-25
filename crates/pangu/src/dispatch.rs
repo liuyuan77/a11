@@ -119,7 +119,8 @@ fn table_exists(conn: &Connection, schema: &str, name: &str) -> bool {
                 .unwrap_or(false))
 }
 
-/// 一条人事记录 → JSON：用户行 + 所属部门（含父级链）+ 档案全列。
+/// 一条人事记录 → JSON：用户行（含 primary_dept）+ 直接隶属部门（主+兼任）+ 兼任边 + 档案全列。
+/// 部门完整祖先链与无人直接隶属的中间部门由全量包的 `kind:"org"` 组织快照补齐。
 fn hr_payload(conn: &Connection, user_id: i64) -> Result<serde_json::Value> {
     let user = row_json(conn, "SELECT * FROM users WHERE id=?1", params![user_id])?
         .ok_or_else(|| anyhow!("人事库里没有这个用户：{user_id}"))?;
@@ -129,6 +130,18 @@ fn hr_payload(conn: &Connection, user_id: i64) -> Result<serde_json::Value> {
          WHERE m.user_id=?1 ORDER BY d.id",
         params![user_id],
     )?;
+    let primary = user.get("primary_dept").and_then(|v| v.as_i64()).unwrap_or(0);
+    let extra: Vec<i64> = {
+        let mut stmt = conn.prepare(
+            "SELECT dept_id FROM department_members WHERE user_id=?1 AND dept_id<>?2 ORDER BY dept_id",
+        )?;
+        stmt.query_map(params![user_id, primary], |r| r.get::<_, i64>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let relations: Vec<serde_json::Value> = extra
+        .into_iter()
+        .map(|to_id| serde_json::json!({"from_id": user_id, "to_id": to_id}))
+        .collect();
     let staff = if table_exists(conn, "main", "hr_staff") {
         row_json(conn, "SELECT * FROM hr_staff WHERE user_id=?1", params![user_id])?
     } else {
@@ -138,6 +151,7 @@ fn hr_payload(conn: &Connection, user_id: i64) -> Result<serde_json::Value> {
         "kind": "user",
         "user": user,
         "departments": depts,
+        "relations": relations,
         "staff": staff,
     }))
 }
@@ -422,6 +436,13 @@ fn build_hr_full_impl(hr_db: &str, now: i64, include_seeds: bool) -> Result<Delt
         let payload = hr_payload(&conn, id)?;
         changes.push(change_of(id, payload));
     }
+    // 组织完整快照：含无人直接隶属的中间部门与全部非主关系，投影端整份替换。
+    let org = serde_json::json!({
+        "kind": "org",
+        "departments": rows_json(&conn, "SELECT * FROM departments ORDER BY id", [])?,
+        "relations": rows_json(&conn, "SELECT from_id,to_id FROM relations ORDER BY from_id,to_id", [])?,
+    });
+    changes.push(change_of(RESOURCE_ID_HR.as_i64(), org));
     Ok(full_block_of(RESOURCE_ID_HR, changes, now))
 }
 
@@ -526,18 +547,23 @@ mod tests {
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(
             "CREATE TABLE users (id INTEGER PRIMARY KEY,password TEXT NOT NULL,
-                 name TEXT NOT NULL DEFAULT '',phone TEXT NOT NULL DEFAULT '',email TEXT);
+                 name TEXT NOT NULL DEFAULT '',phone TEXT NOT NULL DEFAULT '',email TEXT,
+                 primary_dept INTEGER NOT NULL DEFAULT 1125899906842624);
              CREATE TABLE departments (id INTEGER PRIMARY KEY,name TEXT NOT NULL DEFAULT '',
-                 parent_id INTEGER NOT NULL DEFAULT 0);
-             CREATE TABLE department_members (user_id INTEGER NOT NULL,dept_id INTEGER NOT NULL,
-                 PRIMARY KEY (user_id,dept_id));
+                 parent_id INTEGER NOT NULL DEFAULT 1125899906842624,kind INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE relations (from_id INTEGER NOT NULL,to_id INTEGER NOT NULL);
+             CREATE VIEW department_members AS
+                 SELECT u.id AS user_id,u.primary_dept AS dept_id FROM users u
+                 UNION ALL
+                 SELECT r.from_id AS user_id,r.to_id AS dept_id FROM relations r
+                  WHERE ((r.from_id >> 48) & 0x3FFF) != 4;
              CREATE TABLE hr_staff (user_id INTEGER PRIMARY KEY,dept_id INTEGER NOT NULL DEFAULT 0,
                  position TEXT NOT NULL DEFAULT '',title TEXT NOT NULL DEFAULT '');
-             INSERT INTO users VALUES (0,'x','PANGU','','');
-             INSERT INTO users VALUES (1,'x','占位','','');
-             INSERT INTO users VALUES (100,'x','张三','13800000000','z@corp.cn');
-             INSERT INTO departments VALUES (5,'IT部',0);
-             INSERT INTO department_members VALUES (100,5);
+             INSERT INTO users (id,password,name,phone,email) VALUES (0,'x','PANGU','','');
+             INSERT INTO users (id,password,name,phone,email) VALUES (1,'x','占位','','');
+             INSERT INTO users (id,password,name,phone,email) VALUES (100,'x','张三','13800000000','z@corp.cn');
+             INSERT INTO departments VALUES (5,'IT部',1125899906842624,0);
+             UPDATE users SET primary_dept=5 WHERE id=100;
              INSERT INTO hr_staff VALUES (100,5,'工程师','中级');",
         )
         .unwrap();
@@ -579,9 +605,14 @@ mod tests {
         assert_eq!(b.next_id.time_bits(), 1_700_000_000_000);
         assert_eq!(b.resource_id, RESOURCE_ID_HR);
         let changes: Vec<RawChange> = b.into_value().unwrap();
-        assert_eq!(changes.len(), 1); // 仅用户 100，0/1 占位号排除
+        assert_eq!(changes.len(), 2); // 用户 100（0/1 占位号排除）+ 一条组织全量快照
         let v: serde_json::Value = serde_json::from_slice(&changes[0].payload).unwrap();
         assert_eq!(v["user"]["name"], "张三");
+        assert_eq!(v["user"]["primary_dept"], 5);
+        let org: serde_json::Value = serde_json::from_slice(&changes[1].payload).unwrap();
+        assert_eq!(org["kind"], "org");
+        assert_eq!(org["departments"][0]["name"], "IT部");
+        assert_eq!(org["relations"].as_array().unwrap().len(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

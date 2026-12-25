@@ -1151,18 +1151,18 @@ mod tests {
     use super::*;
     use a11::rusqlite::Connection;
 
-    /// 守护（2026-12-18 用户修正）：群=部门、好友=员工，独立组表不需要。
-    /// 服务端聊天/会话 SQL 不得再读写 groups/relations；needle 用拼接构造避免自匹配。
+    /// 守护（2026-12-18 用户修正；2026-12-25 组织关系定稿更新）：
+    /// 群=部门、好友=员工，旧独立组表 groups / msg.relations 不需要；
+    /// main.relations 现为组织非主关系表（兼任/兼父），允许读写。needle 用拼接构造避免自匹配。
     #[test]
     fn no_legacy_group_table_sql_in_server() {
         let needles = [
             ["FROM ", "groups"].concat(),
-            ["FROM ", "relations"].concat(),
             ["JOIN ", "groups"].concat(),
-            ["JOIN ", "relations"].concat(),
             ["INTO ", "groups"].concat(),
-            ["INTO ", "relations"].concat(),
-            ["main.", "relations"].concat(),
+            ["FROM ", "msg.", "relations"].concat(),
+            ["JOIN ", "msg.", "relations"].concat(),
+            ["INTO ", "msg.", "relations"].concat(),
         ];
         for src in [
             include_str!("api_chat.rs"),
@@ -1330,13 +1330,13 @@ mod tests {
         {
             let db = st.db.lock().unwrap();
             db.execute(
-                "INSERT INTO main.departments (id,name) VALUES (?1,'测试会话部门')",
+                "INSERT INTO main.departments (id,name,kind) VALUES (?1,'测试会话部门',1)",
                 params![group],
             )
             .unwrap();
             for m in members {
                 db.execute(
-                    "INSERT INTO main.department_members (user_id,dept_id) VALUES (?1,?2)",
+                    "INSERT INTO main.relations (from_id,to_id) VALUES (?1,?2)",
                     params![m, group],
                 )
                 .unwrap();

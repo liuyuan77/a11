@@ -29,21 +29,21 @@ struct TableSpec {
 const TABLE_SPECS: &[TableSpec] = &[
     TableSpec {
         name: "users",
-        label: "用户（不含密码哈希）",
-        headers: &["工号", "姓名", "手机", "邮箱"],
-        sql: "SELECT id, name, phone, COALESCE(email,'') FROM users ORDER BY name LIMIT 200",
+        label: "用户（不含密码哈希；primary_dept 为主部门）",
+        headers: &["工号", "姓名", "手机", "邮箱", "主部门号"],
+        sql: "SELECT id, name, phone, COALESCE(email,''), primary_dept FROM users ORDER BY name LIMIT 200",
     },
     TableSpec {
         name: "departments",
-        label: "部门（parent_id 自含层级）",
-        headers: &["部门号", "名称", "上级部门号"],
-        sql: "SELECT id, name, parent_id FROM departments ORDER BY name LIMIT 200",
+        label: "部门（parent_id 主父；kind 0=组织/1=会话）",
+        headers: &["部门号", "名称", "主父部门号", "类型"],
+        sql: "SELECT id, name, parent_id, kind FROM departments ORDER BY name LIMIT 200",
     },
     TableSpec {
-        name: "department_members",
-        label: "部门成员",
-        headers: &["工号", "部门号"],
-        sql: "SELECT user_id, dept_id FROM department_members ORDER BY dept_id, user_id LIMIT 200",
+        name: "relations",
+        label: "组织关系（仅非主关系：兼任/兼父）",
+        headers: &["发起 id", "目标部门号", "关系类型"],
+        sql: "SELECT from_id, to_id, rel_kind FROM v_relations ORDER BY to_id, from_id LIMIT 200",
     },
     TableSpec {
         name: "terminals",
@@ -354,9 +354,10 @@ fn load_table(conn: &Connection, spec: &TableSpec) -> anyhow::Result<TablePrevie
 /// 按管理口同一口径解码单元格（password 列根本没进 SQL，不会到这里）。
 fn cell_text(table: &str, col: usize, v: Value) -> String {
     match table {
-        "users" if col == 0 => wire(v),
+        "users" if col == 0 || col == 4 => wire(v),
         "departments" if col == 0 || col == 2 => wire(v),
-        "department_members" => wire(v),
+        "relations" if col == 0 || col == 1 => wire(v),
+        "relations" => plain(v),
         "terminals" => match col {
             0 | 13 => wire(v),
             1 | 2 => guid(v),
@@ -491,7 +492,8 @@ mod tests {
         assert!(users.columns.iter().any(|c| c.name == "password"));
         // 表内容绝不展示 password 值（SQL 未选中该列）。
         assert!(!users.headers.iter().any(|h| h == "password"));
-        assert_eq!(users.headers.len(), 4);
+        assert_eq!(users.headers.len(), 5);
+        assert!(p.tables.iter().any(|t| t.name == "relations"), "缺少组织关系表预览");
         assert!(users.rows.iter().any(|r| r[1] == "PANGU"), "应能看到创世种子");
         // app_log：盘古建库时会写第一条建库审计（时间由 id 还原，类型=业务审计）。
         let log = p.tables.iter().find(|t| t.name == "app_log").unwrap();
@@ -505,6 +507,14 @@ mod tests {
     fn cell_decoders_match_management_page() {
         assert_eq!(cell_text("users", 0, Value::Integer(0)), a11::util::to_wire(0));
         assert_eq!(cell_text("users", 1, Value::Text("张三".into())), "张三");
+        assert_eq!(
+            cell_text("users", 4, Value::Integer(0x0004i64 << 48)),
+            a11::util::to_wire(0x0004i64 << 48)
+        );
+        assert_eq!(
+            cell_text("relations", 0, Value::Integer(11)),
+            a11::util::to_wire(11)
+        );
         assert_eq!(cell_text("terminals", 6, Value::Integer(10)), "笔记本");
         assert_eq!(
             cell_text("terminals", 13, Value::Integer(0x0004i64 << 48)),

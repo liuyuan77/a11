@@ -198,18 +198,20 @@ const Workbench = {
 
   /* ---------- 企业通讯录：部门树 ---------- */
 
-  /** 由 departments(parent_id 层级) + members 构建树；未分配部门的用户留在 root.members */
+  /** 由 departments(parent_id 主父) + members(主部门) + extra_members(兼任) 构建树；
+   *  kind=1 为会话部门，不进组织树；主部门为 0 部门根符号（含 PANGU）的用户留在 root.members。 */
   buildDeptTree(users) {
     const root = { dirs: new Map(), members: [] };
-    const depts = S.departments || [];
+    // 仅组织部门参与通讯录树；会话（群/私聊）另走 conversations_snapshot。
+    const depts = (S.departments || []).filter(d => (d.kind || 0) === 0);
     const byId = new Map();
     for (const d of depts) {
-      byId.set(d.id, { id: d.id, name: d.name, dirs: new Map(), members: [] });
+      byId.set(d.id, { id: d.id, name: d.name, dirs: new Map(), members: [], extras: [] });
     }
     for (const d of depts) {
       const node = byId.get(d.id);
       const parent = byId.get(d.parent_id);
-      // 根节点 parent_id 为 Department kind(0x0004) 高位 id；裸 '0' 兼容旧库。
+      // 根节点 parent_id 为 Department kind(0x0004) 高位 id（0 部门根符号，不进库）；裸 '0' 兼容旧库。
       if (parent && d.parent_id !== DEPT_ROOT_ID && d.parent_id !== '0') {
         parent.dirs.set(d.id, node);
       } else {
@@ -225,17 +227,27 @@ const Workbench = {
         if (u) { node.members.push(u); assigned.add(uid); }
       }
     }
+    // 兼任成员：显示在兼任部门下，不计入主部门归属（不参与 root.members 兜底）。
+    for (const d of depts) {
+      const node = byId.get(d.id);
+      for (const uid of d.extra_members || []) {
+        const u = userMap.get(uid);
+        if (u && !assigned.has(uid)) node.extras.push(u);
+      }
+    }
     for (const u of users || []) if (!assigned.has(u.id)) root.members.push(u);
     return root;
   },
 
-  /** 用户所属部门的完整路径（多部门用 " / " 拼接层级，"；" 分隔多归属） */
+  /** 用户所属部门的完整路径（主部门沿 parent_id 上溯，兼任部门用 "；" 分隔附后） */
   deptPathOf(uid) {
-    const depts = S.departments || [];
+    const depts = (S.departments || []).filter(d => (d.kind || 0) === 0);
     const byId = new Map(depts.map(d => [d.id, d]));
     const paths = [];
     for (const d of depts) {
-      if (!(d.members || []).includes(uid)) continue;
+      const isPrimary = (d.members || []).includes(uid);
+      const isExtra = (d.extra_members || []).includes(uid);
+      if (!isPrimary && !isExtra) continue;
       const parts = [d.name];
       let cur = d;
       const seen = new Set([d.id]);
@@ -245,14 +257,14 @@ const Workbench = {
         seen.add(cur.id);
         parts.unshift(cur.name);
       }
-      paths.push(parts.join(' / '));
+      paths.push(parts.join(' / ') + (isExtra && !isPrimary ? '（兼任）' : ''));
     }
     return paths.join('；');
   },
 
-  /** 部门总人数（含所有子部门） */
+  /** 部门总人数（含所有子部门及兼任成员） */
   countNode(node) {
-    let n = node.members.length;
+    let n = node.members.length + (node.extras || []).length;
     for (const child of node.dirs.values()) n += this.countNode(child);
     return n;
   },
@@ -297,6 +309,7 @@ const Workbench = {
   /** 递归渲染一个部门节点；折叠键用部门 id，同名部门不冲突 */
   renderDirNode(name, node, id) {
     const body = this.renderMembers(node.members) +
+      this.renderMembers(node.extras || [], '兼任') +
       [...node.dirs].map(([cid, c]) => this.renderDirNode(c.name, c, cid)).join('');
     return this.dirHtml(name, this.countNode(node), body, id);
   },
@@ -313,18 +326,18 @@ const Workbench = {
     </div>`;
   },
 
-  renderMembers(list) {
-    return list.map(u => this.renderMember(u)).join('');
+  renderMembers(list, tag) {
+    return list.map(u => this.renderMember(u, tag)).join('');
   },
 
-  /** 成员条目：显示真实姓名与在线状态（无角色概念） */
-  renderMember(u) {
+  /** 成员条目：显示真实姓名与在线状态（无角色概念）；tag="兼任" 表示非主部门归属 */
+  renderMember(u, tag) {
     const me = u.id === S.me.id;
     return `<div class="list-item tree-member" data-uid="${esc(u.id)}" title="单击进入聊天，右击查看资料">
       <div class="avatar">${esc(initial(displayName(u)))}</div>
       <div class="li-main">
         <div class="li-title">${esc(displayName(u))}${me ? '（我）' : ''}</div>
-        <div class="li-sub">${u.online ? '在线' : '离线'}</div>
+        <div class="li-sub">${u.online ? '在线' : '离线'}${tag ? ' · ' + esc(tag) : ''}</div>
       </div>
       <span class="dot ${u.online ? 'on' : ''}" title="${u.online ? '在线' : '离线'}"></span>
     </div>`;

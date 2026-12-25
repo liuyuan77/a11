@@ -196,7 +196,7 @@
       <div class="card">
         <h2><span class="dot"></span>结构核对（实行情况）</h2>
         <div id="id-schema"></div>
-        <div class="note">打勾表示表存在、必需列齐全且无废弃列；这与服务端开库校验用的是同一套清单。会话库 a11_message.db 已废除（2026-12-18）：聊天群即部门（departments + department_members）、好友即员工（users），不设独立 groups/relations 表；正文改由流程库在途流转、闭环即清，服务器不留聊天正文；运行日志真源在信息中心 a11_info.db 的 app_log（启动诊断 + 业务审计），资源调度中心 main.app_log 为运行副本。</div>
+        <div class="note">打勾表示表存在、必需列齐全且无废弃列；这与服务端开库校验用的是同一套清单。会话库 a11_message.db 已废除（2026-12-18）：聊天群即部门（departments.kind=1）、好友即员工（users），组织关系走 users.primary_dept / departments.parent_id 与 relations 表，不设独立 groups 表；正文改由流程库在途流转、闭环即清，服务器不留聊天正文；运行日志真源在信息中心 a11_info.db 的 app_log（启动诊断 + 业务审计），资源调度中心 main.app_log 为运行副本。</div>
       </div>
 
       <div class="card">

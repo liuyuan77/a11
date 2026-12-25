@@ -444,7 +444,7 @@ struct IdentityTable {
 /// 拥有哪些资源（客体），以及权利怎么转移（过程）。所以阅读页按链条顺序列出，
 /// 不按存储顺序列：
 ///
-/// - 主体：`users` / `departments` / `department_members` / `terminals`
+/// - 主体：`users` / `departments` / `relations` / `terminals`
 ///   （+ 指纹附表 `terminal_macs` / `terminal_disks`）；
 /// - 授权：`device_users`（机器给谁用）、`terminal_requests`（入台账前的暂存）；
 /// - 客体：`resource_types`（类型模板）、`resources`（`owner_id` 是归属唯一真源）；
@@ -458,7 +458,7 @@ struct IdentityTable {
 const READABLE_TABLE_NAMES: &[&str] = &[
     "users",
     "departments",
-    "department_members",
+    "relations",
     "terminals",
     "terminal_macs",
     "terminal_disks",
@@ -475,7 +475,7 @@ const READABLE_TABLE_NAMES: &[&str] = &[
 /// 让人一眼看出每张表在权利链条上的位置，而不是一堆平铺的表名。
 fn table_group(name: &str) -> &'static str {
     match name {
-        "users" | "departments" | "department_members" | "terminals" | "terminal_macs"
+        "users" | "departments" | "relations" | "terminals" | "terminal_macs"
         | "terminal_disks" => "主体",
         "device_users" | "terminal_requests" => "授权",
         "resource_types" | "resources" => "客体",
@@ -487,21 +487,21 @@ fn table_group(name: &str) -> &'static str {
 fn identity_table_spec(name: &str) -> Option<IdentityTable> {
     Some(match name {
         "users" => IdentityTable {
-            label: "用户（工号 / 姓名 / 手机 / 邮箱，不含密码哈希）",
-            headers: &["工号", "姓名", "手机", "邮箱"],
-            sql: "SELECT id, name, phone, COALESCE(email,'') FROM users ORDER BY name",
+            label: "用户（工号 / 姓名 / 手机 / 邮箱 / 主部门，不含密码哈希）",
+            headers: &["工号", "姓名", "手机", "邮箱", "主部门号"],
+            sql: "SELECT id, name, phone, COALESCE(email,''), primary_dept FROM users ORDER BY name",
             decode_card_col: None,
             time_cols: &[],
             id_time_cols: &[],
-            wire_cols: &[0],
+            wire_cols: &[0, 4],
             cpu_cols: &[],
             mac_cols: &[],
             guid_cols: &[],
         },
         "departments" => IdentityTable {
-            label: "部门（parent_id 自含层级）",
-            headers: &["部门号", "名称", "上级部门号"],
-            sql: "SELECT id, name, parent_id FROM departments ORDER BY name",
+            label: "部门（parent_id 主父；kind 0=组织/1=会话）",
+            headers: &["部门号", "名称", "主父部门号", "类型"],
+            sql: "SELECT id, name, parent_id, kind FROM departments ORDER BY name",
             decode_card_col: None,
             time_cols: &[],
             id_time_cols: &[],
@@ -510,10 +510,10 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             mac_cols: &[],
             guid_cols: &[],
         },
-        "department_members" => IdentityTable {
-            label: "部门成员",
-            headers: &["工号", "部门号"],
-            sql: "SELECT user_id, dept_id FROM department_members ORDER BY dept_id, user_id",
+        "relations" => IdentityTable {
+            label: "组织关系（仅非主关系：兼任 / 兼父；rel_kind 1=兼父 2=兼任）",
+            headers: &["发起 id", "目标部门号", "关系类型"],
+            sql: "SELECT from_id, to_id, rel_kind FROM v_relations ORDER BY to_id, from_id",
             decode_card_col: None,
             time_cols: &[],
             id_time_cols: &[],
@@ -714,9 +714,9 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
 
 /// 期望结构：服务端开库时校验的就是这些表/列，页面把校验结果直接展示出来。
 const EXPECTED_IDENTITY_SCHEMA: &[(&str, &[&str])] = &[
-    ("users", &["id", "password", "name", "phone", "email"]),
-    ("departments", &["id", "name", "parent_id"]),
-    ("department_members", &["user_id", "dept_id"]),
+    ("users", &["id", "password", "name", "phone", "email", "primary_dept"]),
+    ("departments", &["id", "name", "parent_id", "kind"]),
+    ("relations", &["from_id", "to_id"]),
     (
         "terminals",
         &[
@@ -792,8 +792,8 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
             .collect::<std::result::Result<Vec<_>, _>>()?)
     };
     let main_tables = table_names("main")?;
-    // 群=部门、好友=员工：组织表就是 departments/department_members，无独立 principal 表。
-    let principal_tables: Vec<String> = ["departments", "department_members"]
+    // 群=部门、好友=员工：组织表就是 departments/relations，无独立 principal 表。
+    let principal_tables: Vec<String> = ["departments", "relations"]
         .iter()
         .filter(|t| main_tables.contains(&t.to_string()))
         .map(|t| t.to_string())

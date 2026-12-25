@@ -48,19 +48,29 @@ pub(crate) fn users_snapshot(state: &AppState) -> Result<Vec<UserInfo>> {
 /// `parent_id` 直接是领域 id 的十进制串；根节点 = Department 高位(0x0004) + time 0。
 pub(crate) fn departments_snapshot(state: &AppState) -> Result<Vec<DepartmentView>> {
     let db = state.db.lock().unwrap();
-    let depts: Vec<(i64, String, i64)> = {
-        let mut stmt = db.prepare("SELECT id, name, parent_id FROM departments ORDER BY name")?;
+    let depts: Vec<(i64, String, i64, i64)> = {
+        let mut stmt = db.prepare("SELECT id, name, parent_id, kind FROM departments ORDER BY name")?;
         stmt.query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?
     };
     let mut out = Vec::new();
-    for (id_raw, name, parent_raw) in depts {
-        let mut stmt = db.prepare(
-            "SELECT user_id FROM department_members WHERE dept_id=?1 ORDER BY user_id",
-        )?;
+    for (id_raw, name, parent_raw, kind) in depts {
+        // 主部门成员走 users.primary_dept；兼任成员走 relations（v_relations 解出 rel_kind=2）。
+        let mut stmt = db.prepare("SELECT id FROM users WHERE primary_dept=?1 ORDER BY id")?;
         let members = stmt
+            .query_map(params![id_raw], |r| Ok(to_wire(r.get::<_, i64>(0)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut estmt = db.prepare(
+            "SELECT from_id FROM v_relations WHERE to_id=?1 AND rel_kind=2 ORDER BY from_id",
+        )?;
+        let extra_members = estmt
             .query_map(params![id_raw], |r| Ok(to_wire(r.get::<_, i64>(0)?)))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         // 历史库里顶级部门可能写成裸 0；线上统一归一到 Department kind 的根 id。
@@ -74,6 +84,8 @@ pub(crate) fn departments_snapshot(state: &AppState) -> Result<Vec<DepartmentVie
             name,
             parent_id: parent_wire,
             members,
+            extra_members,
+            kind,
         });
     }
     Ok(out)
@@ -88,7 +100,7 @@ pub(crate) fn conversations_snapshot(state: &AppState, uid: &str) -> Result<Vec<
     let mut stmt = db.prepare(
         "SELECT d.id, d.name FROM departments d
          JOIN department_members m ON m.dept_id = d.id
-         WHERE m.user_id = ?1 ORDER BY d.id DESC",
+         WHERE m.user_id = ?1 AND d.kind = 1 ORDER BY d.id DESC",
     )?;
     let rows = stmt.query_map(params![uid_raw], |r| {
         Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
@@ -124,12 +136,13 @@ pub(crate) fn create_conv(state: &AppState, name: &str, members: &[i64]) -> Resu
     let created = datetime_of_id(id_raw);
     let db = state.db.lock().unwrap();
     db.execute(
-        "INSERT INTO departments (id,name,parent_id) VALUES (?1,?2,?3)",
+        "INSERT INTO departments (id,name,parent_id,kind) VALUES (?1,?2,?3,1)",
         params![id_raw, name, DEPARTMENT_ROOT_ID],
     )?;
+    // 会话成员挂 relations（非主关系），不覆写用户的组织主部门。
     for &m in members {
         db.execute(
-            "INSERT OR IGNORE INTO department_members (user_id,dept_id) VALUES (?1,?2)",
+            "INSERT OR IGNORE INTO relations (from_id,to_id) VALUES (?1,?2)",
             params![m, id_raw],
         )?;
     }

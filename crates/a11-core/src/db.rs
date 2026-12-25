@@ -286,7 +286,7 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
     // app_log 也在资源调度中心（v3.7 从资源库归位），与其余身份表一同校验。
     // monitors / it_terminals 已随 IT 资产副本废除，两版清单一致（只剩认定锚点）。
     let main_tables: &[&str] = &[
-        "users", "terminals", "departments", "department_members", APP_LOG_TABLE,
+        "users", "terminals", "departments", "relations", APP_LOG_TABLE,
         "terminal_macs", "terminal_disks",
         // 群=部门、好友=员工：部门树与主表即 principal，无独立 groups/relations。
         // 资源模型（owner）与 server_info：结构由盘古建，服务端只校验。
@@ -298,6 +298,21 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
         if count_table(conn, "main", table)? == 0 {
             bail!("资源调度中心缺少必需表 {table}；请先用盘古工具建库");
         }
+    }
+    // 组织派生视图：department_members（主+次合并只读）、v_relations（高位解类型）。
+    for view in ["department_members", "v_relations"] {
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM main.sqlite_master WHERE type='view' AND name=?1",
+            params![view],
+            |r| r.get(0),
+        )?;
+        if n == 0 {
+            bail!("资源调度中心缺少必需视图 {view}；请先用盘古工具重建库");
+        }
+    }
+    // 旧物理成员表必须已废除，防止旧库把主关系写进成员表而绕过 primary_dept。
+    if count_table(conn, "main", "department_members")? > 0 {
+        bail!("资源调度中心仍存在旧物理表 department_members；请用盘古工具重建库");
     }
     // 人事源库 hr.* 不在此校验（铁律：服务端不挂 HR 源库，人事数据只从 chain 投影到 main）。
     // 认定锚点（main schema）：macs / disks 是设备重装/克隆识别的实时数据源，必须存在。
@@ -311,7 +326,7 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
         .prepare("PRAGMA main.table_info(users)")?
         .query_map([], |r| r.get::<_, String>(1))?
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    for col in ["id", "password", "name", "phone", "email"] {
+    for col in ["id", "password", "name", "phone", "email", "primary_dept"] {
         if !cols.iter().any(|c| c == col) {
             bail!("资源调度中心 users 缺少列 {col}；请先用盘古工具重建库");
         }
@@ -328,8 +343,8 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
     ];
     for (table, need) in [
         ("terminals", terminal_need),
-        ("departments", vec!["id", "name", "parent_id"]),
-        ("department_members", vec!["user_id", "dept_id"]),
+        ("departments", vec!["id", "name", "parent_id", "kind"]),
+        ("relations", vec!["from_id", "to_id"]),
         ("terminal_macs", vec!["id", "terminal_id", "mac", "net_type"]),
         (
             "terminal_disks",
@@ -380,7 +395,7 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
     }
     // 聊天正文/游标、独立组表、旧流程表全部废除：残留旧库一律拒绝，走盘古重建。
     // 旧 main.flows / flow_steps 已随批次3 下线，流程单只在独立流程库 flow.flows。
-    for table in ["messages", "msg_cursors", "groups", "relations", "flows", "flow_steps"] {
+    for table in ["messages", "msg_cursors", "groups", "flows", "flow_steps"] {
         if count_table(conn, "main", table)? > 0 {
             bail!("资源调度中心不应含已废除的会话/组/旧流程表 {table}；请用盘古工具重建库");
         }
@@ -509,7 +524,8 @@ fn init_db_at(
     // 资源调度中心不得残留已废除的聊天正文/游标/独立组表/旧流程表：有则拒绝，避免静默丢数据。
     // 群=部门、好友=员工，principal 用 departments/department_members/users 表达；
     // 流程单只在独立流程库 flow.flows（批次3 移除 main.flows / flow_steps）。
-    for table in ["messages", "msg_cursors", "groups", "relations", "flows", "flow_steps"] {
+    // main.relations 是 2026-12-25 定稿的组织关系表（非已废除的 msg.relations 组关系）。
+    for table in ["messages", "msg_cursors", "groups", "flows", "flow_steps"] {
         if count_table(&conn, "main", table)? > 0 {
             bail!("资源调度中心内发现已废除的会话/组/旧流程表 main.{table}，请用盘古重建库");
         }
@@ -673,13 +689,13 @@ fn init_db_at(
 /// 投影为幂等覆盖，种子账号 1/11 不在 hr 源库、不会被覆盖。
 pub fn project_sources_from_hr(conn: &Connection) -> Result<()> {
     conn.execute_batch(
-        "INSERT OR IGNORE INTO main.users (id,password,name,phone,email)
-             SELECT id,password,name,phone,email FROM hr.users;
-         INSERT OR IGNORE INTO main.departments (id,name,parent_id)
-             SELECT id,name,parent_id FROM hr.departments;
-         DELETE FROM main.department_members;
-         INSERT OR IGNORE INTO main.department_members (user_id,dept_id)
-             SELECT user_id,dept_id FROM hr.department_members;",
+        "INSERT OR IGNORE INTO main.users (id,password,name,phone,email,primary_dept)
+             SELECT id,password,name,phone,email,primary_dept FROM hr.users;
+         INSERT OR IGNORE INTO main.departments (id,name,parent_id,kind)
+             SELECT id,name,parent_id,kind FROM hr.departments;
+         DELETE FROM main.relations;
+         INSERT OR IGNORE INTO main.relations (from_id,to_id)
+             SELECT from_id,to_id FROM hr.relations;",
     )
     .context("投影人事源库到身份副本失败")?;
     Ok(())
@@ -691,12 +707,12 @@ struct ChainProjection {
     /// 是否回放到了全量包（id 裸时间=0）。只有全量包到手才允许整份替换；
     /// 链上仅有增量包时整份替换会误删未变化的行，此时只跳过投影。
     has_full: bool,
-    /// user id → (password,name,phone,email)
-    users: std::collections::BTreeMap<i64, (String, String, String, String)>,
-    /// department id → (name,parent_id)
-    departments: std::collections::BTreeMap<i64, (String, i64)>,
-    /// (user id, department id) 成员关系
-    members: std::collections::BTreeSet<(i64, i64)>,
+    /// user id → (password,name,phone,email,primary_dept)
+    users: std::collections::BTreeMap<i64, (String, String, String, String, i64)>,
+    /// department id → (name,parent_id,kind)（kind=0 组织部门，1 会话）
+    departments: std::collections::BTreeMap<i64, (String, i64, i64)>,
+    /// 非主关系 (from_id,to_id)：用户兼任部门 / 部门兼父部门
+    relations: std::collections::BTreeSet<(i64, i64)>,
     /// terminal id → 10 列锚点/归属/审计（machine_guid/system_uuid 为 BLOB 字节）
     terminals: std::collections::BTreeMap<i64, TerminalProjection>,
     /// terminal id → 写权指纹锚点（IT 全量包携带；投影时按 GUID 命中后的中心库 id 归位）
@@ -781,7 +797,7 @@ fn replay_resource_chain(conn: &Connection, resource_id: crate::DefaultId) -> Re
                 crate::model::RESOURCE_ID_HR => {
                     out.users.clear();
                     out.departments.clear();
-                    out.members.clear();
+                    out.relations.clear();
                 }
                 crate::model::RESOURCE_ID_IT => {
                     out.terminals.clear();
@@ -802,13 +818,15 @@ fn replay_resource_chain(conn: &Connection, resource_id: crate::DefaultId) -> Re
                     let Some(uid) = chain_i64(doc.get("user").and_then(|u| u.get("id"))) else {
                         continue;
                     };
-                    // 先清该用户旧成员关系，再按本次 doc 重建（整行快照语义）。
-                    out.members.retain(|(u, _)| *u != uid);
+                    // 先清该用户旧兼任边，再按本次 doc 重建（整行快照语义）。
+                    out.relations.retain(|(u, _)| *u != uid);
                     if delete {
                         out.users.remove(&uid);
                         continue;
                     }
                     let u = doc.get("user").unwrap();
+                    let primary = chain_i64(u.get("primary_dept"))
+                        .unwrap_or(crate::model::DEPARTMENT_ROOT_ID);
                     out.users.insert(
                         uid,
                         (
@@ -816,6 +834,7 @@ fn replay_resource_chain(conn: &Connection, resource_id: crate::DefaultId) -> Re
                             chain_text(u.get("name")),
                             chain_text(u.get("phone")),
                             chain_text(u.get("email")),
+                            primary,
                         ),
                     );
                     if let Some(depts) = doc.get("departments").and_then(|d| d.as_array()) {
@@ -826,9 +845,52 @@ fn replay_resource_chain(conn: &Connection, resource_id: crate::DefaultId) -> Re
                                     (
                                         chain_text(d.get("name")),
                                         chain_i64(d.get("parent_id")).unwrap_or(crate::model::DEPARTMENT_ROOT_ID),
+                                        chain_i64(d.get("kind")).unwrap_or(0),
                                     ),
                                 );
-                                out.members.insert((uid, did));
+                                // 主部门已在 users.primary_dept，非主部门进 relations。
+                                if did != primary {
+                                    out.relations.insert((uid, did));
+                                }
+                            }
+                        }
+                    }
+                    if let Some(rels) = doc.get("relations").and_then(|r| r.as_array()) {
+                        for r in rels {
+                            if let (Some(f), Some(t)) =
+                                (chain_i64(r.get("from_id")), chain_i64(r.get("to_id")))
+                            {
+                                if f != t {
+                                    out.relations.insert((f, t));
+                                }
+                            }
+                        }
+                    }
+                }
+                (crate::model::RESOURCE_ID_HR, "org") => {
+                    // 全量包额外一条组织快照：完整部门集（含无人直接隶属的中间部门）+ 全部非主关系。
+                    if let Some(depts) = doc.get("departments").and_then(|d| d.as_array()) {
+                        for d in depts {
+                            if let Some(did) = chain_i64(d.get("id")) {
+                                out.departments.insert(
+                                    did,
+                                    (
+                                        chain_text(d.get("name")),
+                                        chain_i64(d.get("parent_id")).unwrap_or(crate::model::DEPARTMENT_ROOT_ID),
+                                        chain_i64(d.get("kind")).unwrap_or(0),
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    if let Some(rels) = doc.get("relations").and_then(|r| r.as_array()) {
+                        for r in rels {
+                            if let (Some(f), Some(t)) =
+                                (chain_i64(r.get("from_id")), chain_i64(r.get("to_id")))
+                            {
+                                if f != t {
+                                    out.relations.insert((f, t));
+                                }
                             }
                         }
                     }
@@ -896,7 +958,7 @@ fn replay_resource_chain(conn: &Connection, resource_id: crate::DefaultId) -> Re
 /// 设计口径（2026-12-20 用户定调）：HR/IT 源库归拥有者本地，服务器拿不到；
 /// 拥有者把编辑压缩成增量上传 chain.deltas，服务器读链提取人员/部门/设备锚点投影到
 /// 中心库——这才是「服务器从链库提取到中心库」的权威路径，取代旧版直接读本地 hr 表。
-/// - users / departments / department_members ← `chain.deltas` HR 包（整份替换，保留种子）；
+/// - users / departments / relations ← `chain.deltas` HR 包（整份替换，保留种子）；
 /// - terminals（10 列锚点+归属+审计）← `chain.deltas` IT 包（按 id UPSERT，不误删握手建档设备）。
 /// 种子账号 1/11 不在链库包里、投影不会带走。
 pub fn project_sources(conn: &mut Connection) -> Result<()> {
@@ -912,31 +974,43 @@ pub fn project_sources(conn: &mut Connection) -> Result<()> {
         .context("清理中心库旧人员失败")?;
         {
             let mut stmt = tx.prepare(
-                "INSERT OR REPLACE INTO main.users (id,password,name,phone,email)
-                 VALUES (?1,?2,?3,?4,?5)",
+                "INSERT OR REPLACE INTO main.users (id,password,name,phone,email,primary_dept)
+                 VALUES (?1,?2,?3,?4,?5,?6)",
             )?;
-            for (id, (password, name, phone, email)) in &proj.users {
-                stmt.execute(params![id, password, name, phone, email])?;
+            for (id, (password, name, phone, email, primary)) in &proj.users {
+                stmt.execute(params![id, password, name, phone, email, primary])?;
             }
         }
-        tx.execute("DELETE FROM main.departments", [])
+        // 只替换组织部门（kind=0），保留服务端运行期建的会话部门（kind=1）。
+        tx.execute("DELETE FROM main.departments WHERE kind=0", [])
             .context("清理中心库旧部门失败")?;
         {
             let mut stmt = tx.prepare(
-                "INSERT OR REPLACE INTO main.departments (id,name,parent_id) VALUES (?1,?2,?3)",
+                "INSERT OR REPLACE INTO main.departments (id,name,parent_id,kind) VALUES (?1,?2,?3,?4)",
             )?;
-            for (id, (name, parent)) in &proj.departments {
-                stmt.execute(params![id, name, parent])?;
+            for (id, (name, parent, kind)) in &proj.departments {
+                if *kind == 0 {
+                    stmt.execute(params![id, name, parent, kind])?;
+                }
             }
         }
-        tx.execute("DELETE FROM main.department_members", [])
-            .context("清理中心库旧部门成员失败")?;
+        // 非主关系整份替换；铁律兜底：过滤掉与 users.primary_dept / departments.parent_id 重复的边。
+        tx.execute("DELETE FROM main.relations", [])
+            .context("清理中心库旧组织关系失败")?;
         {
             let mut stmt = tx.prepare(
-                "INSERT OR IGNORE INTO main.department_members (user_id,dept_id) VALUES (?1,?2)",
+                "INSERT OR IGNORE INTO main.relations (from_id,to_id) VALUES (?1,?2)",
             )?;
-            for (uid, did) in &proj.members {
-                stmt.execute(params![uid, did])?;
+            for &(from_id, to_id) in &proj.relations {
+                let is_dept = ((from_id >> 48) & 0x3FFF) == crate::model::IdKind::Department as i64;
+                let is_primary = if is_dept {
+                    proj.departments.get(&from_id).map_or(false, |(_, p, _)| *p == to_id)
+                } else {
+                    proj.users.get(&from_id).map_or(false, |(_, _, _, _, p)| *p == to_id)
+                };
+                if !is_primary {
+                    stmt.execute(params![from_id, to_id])?;
+                }
             }
         }
         tx.commit().context("提交中心库人员/部门投影失败")?;
@@ -2019,9 +2093,17 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(fallback, 0, "兜底终端只作协议常量，不应落库");
-            // 群=部门、好友=员工：principal 由 departments/department_members/users 表达。
-            for table in ["departments", "department_members"] {
+            // 群=部门、好友=员工：principal 由 departments/users + relations 表达；
+            // department_members / v_relations 为派生视图，非物理表。
+            for table in ["departments", "relations"] {
                 assert_eq!(count_table(&conn, "main", table).unwrap(), 1, "组织表应在中心库");
+            }
+            for view in ["department_members", "v_relations"] {
+                let n: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM main.sqlite_master WHERE type='view' AND name=?1",
+                    params![view], |r| r.get(0),
+                ).unwrap();
+                assert_eq!(n, 1, "组织视图应在中心库");
             }
             // 会话库整体废除：正文/游标/独立组表都不应出现在中心库。
             // 批次3 起旧流程表 flows / flow_steps 也移除，流程单只在 flow.flows。
@@ -2029,7 +2111,6 @@ mod tests {
                 "messages",
                 "msg_cursors",
                 "groups",
-                "relations",
                 "flows",
                 "flow_steps",
             ] {
@@ -2120,16 +2201,12 @@ mod tests {
         let uid = ids.next_id(IdKind::User).as_i64();
         let did = ids.next_id(IdKind::Department).as_i64();
         conn.execute(
-            "INSERT INTO hr.users (id,password,name) VALUES (?1,'x','张三')",
-            params![uid],
+            "INSERT INTO hr.users (id,password,name,primary_dept) VALUES (?1,'x','张三',?2)",
+            params![uid, did],
         ).unwrap();
         conn.execute(
             "INSERT INTO hr.departments (id,name,parent_id) VALUES (?1,'研发部',?2)",
             params![did, DEPARTMENT_ROOT_ID],
-        ).unwrap();
-        conn.execute(
-            "INSERT INTO hr.department_members (user_id,dept_id) VALUES (?1,?2)",
-            params![uid, did],
         ).unwrap();
         // IT 确认流程直接写 10 列 terminals（锚点 + 归属）；it_terminals 已废除。
         let tid = ids.next_id(IdKind::Terminal).as_i64();
@@ -2215,7 +2292,7 @@ mod tests {
         // 构造 HR 全量包：一名员工 + 一个部门（与 dispatch::hr_payload 同构）。
         let hr_doc = serde_json::json!({
             "kind": "user",
-            "user": {"id": uid, "password": "hash", "name": "李四", "phone": "138", "email": "li@x.cn"},
+            "user": {"id": uid, "password": "hash", "name": "李四", "phone": "138", "email": "li@x.cn", "primary_dept": did},
             "departments": [{"id": did, "name": "市场部", "parent_id": DEPARTMENT_ROOT_ID}],
             "staff": null,
         });
@@ -2570,5 +2647,145 @@ mod tests {
         .unwrap();
         let p = find_login(&conn, "11").unwrap();
         assert_eq!(p.0, PANGU_ID);
+    }
+
+    /// 2026-12-25 组织关系定稿：主部门进实体列，非主关系进 relations；
+    /// department_members 视图合并两者，v_relations 由 from_id 高位解出 rel_kind。
+    #[test]
+    fn org_relations_views_merge_primary_and_extra_and_decode_kind() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&identity_schema()).unwrap();
+        conn.execute_batch(INDEX_SCHEMA).unwrap();
+        let d1 = (crate::model::IdKind::Department as i64) << 48 | 1001;
+        let d2 = (crate::model::IdKind::Department as i64) << 48 | 1002;
+        let d3 = (crate::model::IdKind::Department as i64) << 48 | 1003;
+        let u1 = 3001i64; // IdKind::User = 0x0000
+        let u2 = 3002i64;
+        conn.execute(
+            "INSERT INTO departments (id,name,parent_id,kind) VALUES (?1,'设计部',?2,0)",
+            params![d1, DEPARTMENT_ROOT_ID],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO departments (id,name,parent_id,kind) VALUES (?1,'设计一所',?2,0)",
+            params![d2, d1],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO departments (id,name,parent_id,kind) VALUES (?1,'市场办',?2,0)",
+            params![d3, DEPARTMENT_ROOT_ID],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO users (id,password,name,primary_dept) VALUES (?1,'x','张三',?2)",
+            params![u1, d2],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO users (id,password,name,primary_dept) VALUES (?1,'x','李四',?2)",
+            params![u2, d1],
+        ).unwrap();
+        // 仅非主关系进 relations：张三兼任设计部、设计一所兼父挂市场办。
+        conn.execute(
+            "INSERT INTO relations (from_id,to_id) VALUES (?1,?2),(?3,?4)",
+            params![u1, d1, d2, d3],
+        ).unwrap();
+
+        let members: Vec<(i64, i64)> = {
+            let mut st = conn.prepare("SELECT user_id,dept_id FROM department_members ORDER BY user_id,dept_id").unwrap();
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+                .collect::<std::result::Result<Vec<_>, _>>().unwrap()
+        };
+        assert_eq!(members, vec![(u1, d1), (u1, d2), (u2, d1)]);
+        let edges: Vec<(i64, i64, i64)> = {
+            let mut st = conn.prepare("SELECT from_id,to_id,rel_kind FROM v_relations ORDER BY from_id").unwrap();
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
+                .collect::<std::result::Result<Vec<_>, _>>().unwrap()
+        };
+        assert_eq!(edges, vec![(u1, d1, 2), (d2, d3, 1)]);
+        let raw: i64 = conn.query_row("SELECT COUNT(*) FROM relations", [], |r| r.get(0)).unwrap();
+        assert_eq!(raw, 2, "主关系不得重复进 relations");
+    }
+
+    /// HR 全量包 org 快照补齐无人直接隶属的中间部门，投影后无悬空父节点且不误删会话部门。
+    #[test]
+    fn project_sources_org_snapshot_repairs_intermediate_departments() {
+        use crate::model::{block_id_to_wire, ChangeOp, Delta, RawChange, RESOURCE_ID_HR};
+        let dir = std::env::temp_dir().join(format!(
+            "a11_org_snapshot_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path_s = dir.join(DB_PATH).to_string_lossy().to_string();
+        let mut ids = SystemTimeId::new(0);
+        let mut conn = create_db_at_slim(&path_s, &mut ids).unwrap();
+
+        let d_top = (crate::model::IdKind::Department as i64) << 48 | 4001;
+        let d_mid = (crate::model::IdKind::Department as i64) << 48 | 4002; // 无人直接隶属
+        let d_leaf = (crate::model::IdKind::Department as i64) << 48 | 4003;
+        let uid = 5001i64;
+        let conv = (crate::model::IdKind::Department as i64) << 48 | 4004;
+        conn.execute(
+            "INSERT INTO main.departments (id,name,parent_id,kind) VALUES (?1,'测试会话',?2,1)",
+            params![conv, DEPARTMENT_ROOT_ID],
+        ).unwrap();
+
+        let user_change = RawChange::new(
+            ChangeOp::Update,
+            RESOURCE_ID_HR.as_i64(),
+            serde_json::json!({
+                "kind": "user",
+                "user": {"id": uid, "password": "x", "name": "张三", "phone": "", "email": "", "primary_dept": d_leaf},
+                "departments": [{"id": d_leaf, "name": "结构组", "parent_id": d_mid, "kind": 0}],
+                "relations": [],
+            }).to_string().into_bytes(),
+        );
+        let org_change = RawChange::new(
+            ChangeOp::Update,
+            RESOURCE_ID_HR.as_i64(),
+            serde_json::json!({
+                "kind": "org",
+                "departments": [
+                    {"id": d_top, "name": "设计事业部", "parent_id": DEPARTMENT_ROOT_ID, "kind": 0},
+                    {"id": d_mid, "name": "设计一所", "parent_id": d_top, "kind": 0},
+                    {"id": d_leaf, "name": "结构组", "parent_id": d_mid, "kind": 0}
+                ],
+                "relations": [],
+            }).to_string().into_bytes(),
+        );
+        let hr_block = Delta::from_value(
+            RESOURCE_ID_HR,
+            crate::model::SystemTimeId::new(0).to_id(IdKind::Delta),
+            crate::model::SystemTimeId::new(1000).to_id(IdKind::Delta),
+            &[user_change, org_change],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO chain.deltas (resource_id,id,next_id,payload,created_at) VALUES (?1,'0',?2,?3,1)",
+            params![
+                block_id_to_wire(hr_block.resource_id.as_i64()),
+                block_id_to_wire(hr_block.next_id.time_bits()),
+                serde_json::to_string(&hr_block).unwrap(),
+            ],
+        ).unwrap();
+
+        project_sources(&mut conn).unwrap();
+        let dangling: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM main.departments d \
+             WHERE d.kind=0 AND d.parent_id<>?1 \
+               AND NOT EXISTS (SELECT 1 FROM main.departments p WHERE p.id=d.parent_id)",
+            params![DEPARTMENT_ROOT_ID],
+            |r| r.get(0),
+        ).unwrap();
+        assert_eq!(dangling, 0, "组织部门不应有悬空父节点");
+        let mid: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM main.departments WHERE id=?1", params![d_mid], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(mid, 1, "无人直接隶属的中间部门必须保留");
+        let conv_left: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM main.departments WHERE id=?1 AND kind=1", params![conv], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(conv_left, 1, "组织投影不得删除会话部门");
+        let rel: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM main.relations", [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(rel, 0, "主部门不得重复进 relations");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -71,10 +71,10 @@ fn lookup_user(name: &str, map: &HashMap<String, i64>, report: &mut HrImportRepo
     }
 }
 
-/// 取用户末端部门 id（write_users 建的 department_members；一人可能多部门取最小）。
+/// 取用户主部门 id（write_users 写入 users.primary_dept）。
 fn dept_of(conn: &Connection, uid: i64) -> i64 {
     conn.query_row(
-        "SELECT dept_id FROM department_members WHERE user_id=?1 ORDER BY dept_id ASC LIMIT 1",
+        "SELECT primary_dept FROM users WHERE id=?1",
         params![uid],
         |r| r.get(0),
     )

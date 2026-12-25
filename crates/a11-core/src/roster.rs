@@ -114,7 +114,7 @@ pub fn purge_ghost_users(conn: &rusqlite::Connection) -> Result<usize> {
     };
     for id in &ids {
         for sql in [
-            "DELETE FROM department_members WHERE user_id=?1",
+            "DELETE FROM relations WHERE from_id=?1",
             "DELETE FROM hr_staff WHERE user_id=?1",
             "DELETE FROM hr_leave WHERE user_id=?1",
             "DELETE FROM hr_change WHERE user_id=?1",
@@ -418,7 +418,7 @@ mod tests {
 ///
 /// 按 " / " 分隔的部门路径逐级建/查 departments，返回末端部门 id。
 /// 同名同父复用已有部门；根哨兵用 `DEPARTMENT_ROOT_ID`（高位 0x0004），
-/// 不用裸 `0`（裸 0 的 kind 是 User/PANGU）。用户归属另写 department_members。
+/// 不用裸 `0`（裸 0 的 kind 是 User/PANGU）。末端部门写入 `users.primary_dept`。
 fn ensure_dept_path(
     conn: &rusqlite::Connection,
     ids: &mut crate::model::SystemTimeId,
@@ -458,7 +458,8 @@ fn ensure_dept_path(
 /// 并与库内已有用户的身份证查重（邮箱可选、不查重），任一不合规即
 /// 整行不写并给出中文原因。返回 `(写入数, 落选行)`。
 ///
-/// 部门路径不再写 users.dept，而是建 departments 层级 + department_members 成员关系。
+/// 部门路径建 departments 层级（parent_id=主父），末端写 users.primary_dept（主部门）；
+/// 兼任/兼父关系另存 relations，主关系不重复进关系表。
 ///
 /// 用户 ID 由 `SystemTimeId` 批量生成（首个校时、后续纯递增，严格单调）；
 /// 密码走 argon2 随机盐哈希，与 server 建号格式完全一致，导完即可登录。
@@ -508,20 +509,17 @@ pub fn write_users(
     }
 
     for (id, hash, name, dept, phone, email) in pending {
+        // 先按部门路径建/查 departments 层级，末端即该用户主部门。
+        let primary_dept = ensure_dept_path(conn, ids, &dept)?
+            .unwrap_or(crate::model::DEPARTMENT_ROOT_ID);
         let res = conn.execute(
-            "INSERT INTO users (id,password,name,phone,email) VALUES (?1,?2,?3,?4,?5)",
-            params![id, hash, name, phone, email],
+            "INSERT INTO users (id,password,name,phone,email,primary_dept) \
+             VALUES (?1,?2,?3,?4,?5,?6)",
+            params![id, hash, name, phone, email, primary_dept],
         );
         match res {
             Ok(_) => {
                 created += 1;
-                // 部门路径 → departments 层级 + department_members 成员（users 不再存 dept）
-                if let Some(dept_id) = ensure_dept_path(conn, ids, &dept)? {
-                    conn.execute(
-                        "INSERT OR IGNORE INTO department_members (user_id,dept_id) VALUES (?1,?2)",
-                        params![id, dept_id],
-                    )?;
-                }
             }
             // 工号由 TimeId 生成，冲突只可能是主键重复。
             Err(_) => skipped_rows.push(ImportSkipped {
@@ -545,7 +543,7 @@ mod dept_tests {
         conn.execute_batch(
             "CREATE TABLE users (id INTEGER PRIMARY KEY, password TEXT NOT NULL,
                  name TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', email TEXT DEFAULT '');
-             CREATE TABLE department_members (user_id INTEGER, dept_id INTEGER);
+             CREATE TABLE relations (from_id INTEGER, to_id INTEGER);
              CREATE TABLE hr_staff (user_id INTEGER);
              CREATE TABLE hr_leave (user_id INTEGER);
              CREATE TABLE hr_change (user_id INTEGER);
@@ -557,7 +555,7 @@ mod dept_tests {
         conn.execute("INSERT INTO users VALUES (11,'hash','PANGU','','')", []).unwrap();
         conn.execute("INSERT INTO users VALUES (12,'','余慧慧','','')", []).unwrap();
         conn.execute("INSERT INTO hr_staff VALUES (12)", []).unwrap();
-        conn.execute("INSERT INTO department_members VALUES (12,1)", []).unwrap();
+        conn.execute("INSERT INTO relations VALUES (12,1)", []).unwrap();
 
         let removed = purge_ghost_users(&conn).unwrap();
         assert_eq!(removed, 1);
@@ -577,7 +575,7 @@ mod dept_tests {
             0
         );
         assert_eq!(
-            conn.query_row("SELECT COUNT(*) FROM department_members", [], |r| r.get::<_, i64>(0))
+            conn.query_row("SELECT COUNT(*) FROM relations", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
             0
         );
@@ -588,11 +586,16 @@ mod dept_tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         let schema = format!(
             "CREATE TABLE users (id INTEGER PRIMARY KEY, password TEXT NOT NULL,
-                 name TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', email TEXT DEFAULT '');
+                 name TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', email TEXT DEFAULT '',
+                 primary_dept INTEGER NOT NULL DEFAULT {0});
              CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
-                 parent_id INTEGER NOT NULL DEFAULT {});
-             CREATE TABLE department_members (user_id INTEGER NOT NULL, dept_id INTEGER NOT NULL,
-                 PRIMARY KEY (user_id, dept_id));",
+                 parent_id INTEGER NOT NULL DEFAULT {0}, kind INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE relations (from_id INTEGER NOT NULL, to_id INTEGER NOT NULL);
+             CREATE VIEW department_members AS
+                 SELECT u.id AS user_id, u.primary_dept AS dept_id FROM users u
+                 UNION ALL
+                 SELECT r.from_id AS user_id, r.to_id AS dept_id FROM relations r
+                  WHERE ((r.from_id >> 48) & 0x3FFF) != 4;",
             crate::model::DEPARTMENT_ROOT_ID
         );
         conn.execute_batch(&schema).unwrap();
@@ -636,6 +639,18 @@ mod dept_tests {
             )
             .unwrap();
         assert_eq!(members, 2, "两名用户都应挂到末端部门");
+        let primaries: Vec<i64> = conn
+            .prepare("SELECT primary_dept FROM users ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(primaries, vec![depts[2].0, depts[2].0], "主部门应写入 users.primary_dept");
+        let extra: i64 = conn
+            .query_row("SELECT COUNT(*) FROM relations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(extra, 0, "主关系不得重复进 relations");
         let users_cols: Vec<String> = conn
             .prepare("PRAGMA table_info(users)")
             .unwrap()
