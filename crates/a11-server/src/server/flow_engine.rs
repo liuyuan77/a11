@@ -1146,6 +1146,88 @@ pub(crate) fn mark_chat_message_recalled(state: &AppState, msg_raw: i64) -> Resu
     Ok(())
 }
 
+/// 扇形公告运行态读写：共用同一张 `flow.flows`，只操作 payload.content。
+/// 返回 (owner_id, to_id, state, content)。
+pub(crate) fn load_flow_content(
+    state: &AppState,
+    id: i64,
+) -> Result<Option<(i64, i64, i64, String)>> {
+    ensure_tables(state)?;
+    let row: Option<(i64, i64, String)> = {
+        let db = state.db.lock().unwrap();
+        db.query_row(
+            "SELECT owner_id, to_id, payload FROM flow.flows WHERE id=?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+    };
+    let Some((owner_id, to_id, raw)) = row else {
+        return Ok(None);
+    };
+    let p = FlowPayload::decode(&raw)?;
+    Ok(Some((owner_id, to_id, p.state, p.content)))
+}
+
+/// 更新扇形公告的 payload.content / state / to_id（回起点时改 `to_id`）。
+pub(crate) fn save_flow_content(
+    state: &AppState,
+    id: i64,
+    to_id: i64,
+    state_val: i64,
+    content: &str,
+) -> Result<()> {
+    let db = state.db.lock().unwrap();
+    let raw: String = db.query_row(
+        "SELECT payload FROM flow.flows WHERE id=?1",
+        params![id],
+        |r| r.get(0),
+    )?;
+    let mut p = FlowPayload::decode(&raw)?;
+    p.state = state_val;
+    p.content = content.to_string();
+    db.execute(
+        "UPDATE flow.flows SET to_id=?1, payload=?2 WHERE id=?3",
+        params![to_id, p.encode()?, id],
+    )?;
+    Ok(())
+}
+
+/// 拥有人删单：唯一终局动作。
+pub(crate) fn delete_flow(state: &AppState, id: i64) -> Result<()> {
+    let db = state.db.lock().unwrap();
+    db.execute("DELETE FROM flow.flows WHERE id=?1", params![id])?;
+    Ok(())
+}
+
+/// 列出某类型全部在途单：(id, owner_id, to_id, content)。
+pub(crate) fn active_flow_contents(
+    state: &AppState,
+    type_code: &str,
+) -> Result<Vec<(i64, i64, i64, String)>> {
+    ensure_tables(state)?;
+    let kind = type_id(state, type_code, type_code, STORAGE_FULL)?;
+    let rows: Vec<(i64, i64, i64, String)> = {
+        let db = state.db.lock().unwrap();
+        let mut stmt = db.prepare(
+            "SELECT id, owner_id, to_id, payload FROM flow.flows WHERE type_id=?1",
+        )?;
+        stmt.query_map(params![kind], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, owner, to, raw)| {
+            FlowPayload::decode(&raw)
+                .ok()
+                .filter(|p| p.state == FLOW_ACTIVE)
+                .map(|p| (id, owner, to, p.content))
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

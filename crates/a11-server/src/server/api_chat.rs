@@ -253,6 +253,7 @@ pub(crate) fn send_message(
         content,
         created_at: now(),
         state: MSG_OK,
+        notice: None,
     };
 
     // 上行即闭环：聊天正文存进 `chat` 流程单 payload（服务器不留独立正文表）。

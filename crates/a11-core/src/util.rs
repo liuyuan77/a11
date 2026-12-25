@@ -258,6 +258,7 @@ pub fn row_to_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
         content: r.get(4)?,
         created_at: r.get(5)?,
         state: r.get::<_, i64>(6)?,
+        notice: None,
     })
 }
 

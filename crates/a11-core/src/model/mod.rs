@@ -60,5 +60,5 @@ pub use identity::{normalize_enterprise_email, valid_card, IdCard, HUMAN_THRESHO
 pub use messages::UserView as UserInfo;
 pub use entities::{
     block_id_from_wire, block_id_to_wire, id_string, parse_id, payload_to_wire, Message,
-    ServerConversation,
+    NoticeMeta, ServerConversation,
 };

@@ -320,6 +320,15 @@
   padding: 0;
 }
 .recall:hover { color: var(--accent, #3b7ddd); text-decoration: underline; }
+/* 部门公告：消息旁的未读倒计数与签收/结束按钮 */
+.notice-bar { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 10px; }
+.ack-count { color: #c2741b; background: #fff4e6; border: 1px solid #f4d8b4; border-radius: 4px; padding: 1px 6px; }
+.ack-count.done { color: #2e8555; background: #eaf8f0; border-color: #bfe6cf; }
+.ack-btn, .close-notice {
+  border: 0; background: none; color: var(--accent, #3b7ddd); font-size: 10px; cursor: pointer; padding: 0;
+}
+.close-notice { color: #8b93a2; }
+.ack-btn:hover, .close-notice:hover { text-decoration: underline; }
 .empty { height: 100%; display: grid; place-items: center; color: var(--muted); text-align: center; }
 .empty .big { font-size: 40px; color: #d5dae5; margin-bottom: 10px; }
 .composer {

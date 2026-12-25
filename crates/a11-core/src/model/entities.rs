@@ -90,6 +90,20 @@ pub struct Message {
     pub created_at: String,
     #[serde(default)]
     pub state: i64,
+    /// 部门公告的签收倒计数（普通聊天消息为 None，序列化时省略，不影响线上旧形状）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<NoticeMeta>,
+}
+
+/// 部门公告的签收统计：服务器在流程单上递减 `pending` 后逐次推送。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoticeMeta {
+    /// 开单时部门直接成员总数（固定分母）
+    pub ack_total: usize,
+    /// 剩余未签收人数（确认一个少一个）
+    pub ack_pending: usize,
+    /// 是否已收齐 / 拥有者提前终结
+    pub ack_done: bool,
 }
 
 /// 服务端下发的会话视图。

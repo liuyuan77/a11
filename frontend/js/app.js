@@ -68,6 +68,8 @@ function handleEvent(e) {
       if (typeof syncContent === 'function') {
         setTimeout(syncContent, 900);
       }
+      // 部门公告：补发在途公告（离线成员上线后也能看到并签收）。
+      invoke('pull_notices').catch(() => {});
       // 非拥有人：把「为什么只能看」说清楚，避免以为系统坏了。
       if (S.device && S.device.read_only) {
         const tip = S.device.role === 'pending'
@@ -96,10 +98,47 @@ function handleEvent(e) {
     case 'message': {
       const m = e.message;
       (S.msgs[m.conv_id] = S.msgs[m.conv_id] || []).push(m);
+      // 组织部门公告：服务器下发即建临时会话条目（不预先把所有部门塞进会话列表）
+      if (m.notice && !(S.convs || []).some(c => c.id === m.conv_id)) {
+        const d = (S.departments || []).find(x => x.id === m.conv_id);
+        if (d) S.convs.unshift({ id: d.id, name: d.name, members: [], created_at: m.created_at });
+      }
       if (S.active === m.conv_id) renderMsgs();
       else S.unread[m.conv_id] = (S.unread[m.conv_id] || 0) + 1;
       renderConvs();
       if (window.Workbench) Workbench.onMessage(m);
+      break;
+    }
+    case 'notice_ack': {
+      for (const arr of Object.values(S.msgs)) {
+        const hit = arr.find(m => m.id === e.message_id);
+        if (hit) {
+          hit.notice = {
+            ack_total: e.ack_total,
+            ack_pending: e.ack_pending,
+            ack_done: e.ack_done
+          };
+        }
+      }
+      if (S.active) renderMsgs();
+      break;
+    }
+    case 'notice_result': {
+      const n = e.unread_ids ? e.unread_ids.length : 0;
+      toast(e.closed_by_owner
+        ? `公告已结束：${e.ack_signed}/${e.ack_total} 人签收，${n} 人未读`
+        : `公告已全员签收：${e.ack_signed}/${e.ack_total}`, 'ok');
+      for (const arr of Object.values(S.msgs)) {
+        const hit = arr.find(m => m.id === e.message_id);
+        if (hit) {
+          hit.notice = {
+            ack_total: e.ack_total,
+            ack_pending: n,
+            ack_done: true
+          };
+        }
+      }
+      if (S.active) renderMsgs();
       break;
     }
     case 'message_ack':

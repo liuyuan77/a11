@@ -13,6 +13,7 @@ use a11::model::{ClientMsg, ServerMsg};
 use crate::api_admin;
 use crate::api_device;
 use crate::api_dispatch;
+use crate::api_notice;
 use crate::api_terminal;
 use crate::api_auth;
 use crate::api_chat;
@@ -211,6 +212,13 @@ pub(crate) fn handle_msg(
         ClientMsg::AckDispatch { flow_id } => {
             api_dispatch::ack_dispatch(state, session, &flow_id)
         }
+        // 部门公告：一张流程单 + 同层级扇形签收
+        ClientMsg::SendNotice { dept_id, content } => {
+            api_notice::send_notice(state, session, &dept_id, &content)
+        }
+        ClientMsg::AckNotice { message_id } => api_notice::ack_notice(state, session, &message_id),
+        ClientMsg::CloseNotice { message_id } => api_notice::close_notice(state, session, &message_id),
+        ClientMsg::PullNotices {} => api_notice::pull_notices(state, session),
 
         // 服务器文档（md）：网页版查看/编辑，需登录
         ClientMsg::MdList {} => api_md::md_list(session),
@@ -260,6 +268,9 @@ fn needs_write(msg: &ClientMsg) -> bool {
             | ClientMsg::RevokeDeviceUser { .. }
             | ClientMsg::DispatchContent { .. }
             | ClientMsg::AckDispatch { .. }
+            | ClientMsg::SendNotice { .. }
+            | ClientMsg::AckNotice { .. }
+            | ClientMsg::CloseNotice { .. }
     )
 }
 

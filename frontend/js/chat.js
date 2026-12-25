@@ -118,15 +118,35 @@ function renderMsgs() {
     // 只能撤自己的、且未撤回的；窗口判定在服务端（三种结局都会回执）
     const btn = (mine && !recalled)
       ? `<button class="recall" data-mid="${m.id}" title="撤回（短时间窗口内）">撤回</button>` : '';
+    // 部门公告：消息旁显示未读倒计数；名单内成员可签收，拥有者可提前终结。
+    let noticeHtml = '';
+    if (m.notice && !recalled) {
+      const n = m.notice;
+      const count = n.ack_done
+        ? '<span class="ack-count done">全员已签收</span>'
+        : `<span class="ack-count">${Number(n.ack_pending || 0)} 人未读</span>`;
+      const ackBtn = !n.ack_done
+        ? `<button class="ack-btn" data-mid="${esc(m.id)}">签收</button>` : '';
+      const closeBtn = (!n.ack_done && mine)
+        ? `<button class="close-notice" data-mid="${esc(m.id)}" title="结束公告并查看未签名单">结束</button>` : '';
+      noticeHtml = `<div class="notice-bar">${count}${ackBtn}${closeBtn}</div>`;
+    }
     return `<div class="msg ${mine ? 'mine' : ''}">
       <div class="avatar">${esc(initial(sender))}</div>
       <div class="msg-body"><div class="msg-name">${esc(sender)}</div>
       ${bubble}
+      ${noticeHtml}
       <div class="msg-time">${esc((m.created_at || '').slice(11))}${btn}</div></div>
     </div>`;
   }).join('');
   box.querySelectorAll('.recall').forEach(el => {
     el.onclick = () => recall(el.dataset.mid);
+  });
+  box.querySelectorAll('.ack-btn').forEach(el => {
+    el.onclick = () => ackNotice(el.dataset.mid);
+  });
+  box.querySelectorAll('.close-notice').forEach(el => {
+    el.onclick = () => closeNotice(el.dataset.mid);
   });
   renderMsgMarkdown(box);   // 填充/缓存消息正文的 Markdown
   box.scrollTop = box.scrollHeight;
@@ -140,6 +160,20 @@ async function recall(mid) {
   try {
     await invoke('recall_message', { convId: S.active, messageId: mid });
   } catch (e) { toast(e, 'err'); }
+}
+
+/** 部门公告签收：服务器从 pending 删一个，未读倒计数随之递减。 */
+async function ackNotice(mid) {
+  if (!mid) return;
+  try { await invoke('ack_notice', { messageId: mid }); }
+  catch (e) { toast(e, 'err'); }
+}
+
+/** 拥有者提前终结公告：清正文并回收执（附未签名单）。 */
+async function closeNotice(mid) {
+  if (!mid) return;
+  try { await invoke('close_notice', { messageId: mid }); }
+  catch (e) { toast(e, 'err'); }
 }
 
 /* ---------- 交互 ----------
@@ -204,7 +238,9 @@ async function send() {
   const text = $('input').value.trim();
   if (!text || !S.active) return;
   try {
-    await invoke('send_message', { convId: S.active, content: text });
+    const dept = (S.departments || []).find(d => d.id === S.active && d.kind === 0);
+    if (dept) await invoke('send_notice', { deptId: S.active, content: text });
+    else await invoke('send_message', { convId: S.active, content: text });
     $('input').value = '';
     $('btn-send').disabled = true;
     inputMd.reset();   // 发送后回复单窗口（清空预览）

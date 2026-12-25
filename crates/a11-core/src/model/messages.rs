@@ -324,6 +324,16 @@ pub enum ClientMsg {
     ListDispatches {},
     /// 目标设备把内容落到本地后回执：流程办结，holder 回发起人（0 号）。
     AckDispatch { flow_id: String },
+    /// ===== 部门公告（一张流程单 + 同层级扇形签收）=====
+    /// 拥有者（实际流程发起人）向部门发公告：`dept_id` 为组织部门 id，
+    /// 服务器展开本层 `department_members` 为 pending，统一下发给成员与拥有者。
+    SendNotice { dept_id: String, content: String },
+    /// 名单内成员签收：从 pending 删一个，倒数减一。
+    AckNotice { message_id: String },
+    /// 拥有者提前终结公告（离线挂单出口）：清正文并把未签名单回给拥有者。
+    CloseNotice { message_id: String },
+    /// 登录后拉取在途公告（离线成员上线也能看到并签收）。
+    PullNotices {},
     /// ===== 服务器文档（md）：网页版查看/编辑，PC 以女娲本地编辑器为主 =====
     /// 列出服务器 md 文件（登录可用）。
     MdList {},
@@ -564,6 +574,22 @@ pub enum ServerMsg {
     DispatchState { items: Vec<DispatchView> },
     /// 目标设备已落本地，流程办结。
     DispatchAcked { flow_id: String },
+    /// 部门公告签收进度：每次 ack 递减后推给在线成员与拥有者。
+    NoticeAck {
+        message_id: String,
+        ack_total: usize,
+        ack_pending: usize,
+        ack_done: bool,
+    },
+    /// 部门公告终局结果：回给拥有者（归零或提前终结，正文已清）。
+    NoticeResult {
+        message_id: String,
+        ack_total: usize,
+        ack_signed: usize,
+        /// 提前终结时仍未签收的人（归零时为空）
+        unread_ids: Vec<String>,
+        closed_by_owner: bool,
+    },
 }
 
 /// 设备使用授权的一行（被授权人视角：我能只读用这台机器）。
