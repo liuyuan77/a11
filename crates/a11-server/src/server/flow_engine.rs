@@ -1152,9 +1152,9 @@ mod tests {
     use super::*;
     use a11::rusqlite::Connection;
 
-    /// 守护（2026-12-18 用户修正；2026-12-25 组织关系定稿更新）：
-    /// 群=部门、好友=员工，旧独立组表 groups / msg.relations 不需要；
-    /// main.relations 现为组织非主关系表（兼任/兼父），允许读写。needle 用拼接构造避免自匹配。
+    /// 守护：服务端不得读写独立组表 groups / msg.relations；
+    /// 群即部门、好友即员工，组织非主关系统一由 main.relations 表达。
+    /// needle 带 SQL 动词并拼接构造，避免命中说明性注释与自身 include_str 匹配。
     #[test]
     fn no_legacy_group_table_sql_in_server() {
         let needles = [
@@ -1176,11 +1176,11 @@ mod tests {
         }
     }
 
-    /// 守护（批次2）：流程引擎与三类业务不得再读写中心库旧表 main.flows / flow_steps，
-    /// 一律走独立流程库 flow.flows。needle 带 SQL 动词，避免命中说明性注释。
+    /// 守护：流程单只在独立流程库 flow.flows，服务端不得读写调度库
+    /// main.flows / main.flow_steps。needle 带 SQL 动词并拼接构造，
+    /// 避免命中说明性注释与自身 include_str 匹配。
     #[test]
     fn no_legacy_flow_table_sql_in_server() {
-        // 用拼接构造 needle，避免测试源码里的字面量被自身 include_str 匹配。
         let needles = [
             ["FROM ", "main.", "flows"].concat(),
             ["INTO ", "main.", "flows"].concat(),
@@ -1246,7 +1246,7 @@ mod tests {
             [],
         )
         .unwrap();
-        // 当前 holder=2，1 号强行 move 必须被拒（交出即失去写权）
+        // 单子当前等待 2 号处理，1 号不得改写
         let cur: i64 = c
             .query_row("SELECT holder_id FROM flows WHERE id=100 AND state=1", [], |r| r.get(0))
             .unwrap();
