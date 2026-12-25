@@ -76,9 +76,8 @@ pub(crate) const RECALL_WINDOW_SECS: i64 = 300;
 // resource_id / correlation_id / state / seq / outcome / created_at / closed_at
 // 以及整条 flow_steps 时间轴全部编码进 `payload` 的 JSON。这样：
 // - 数据库形态严格符合「一张表 5 列、流转不留副本」；
-// - 对上层（api_chat/api_migration/api_dispatch/api_flow）保持既有 FlowRow
-//   结构与调用签名，业务语义零丢失；
-// - 时间轴仍可从 payload 还原，供 ListFlows / 调试核对。
+// - 对上层（api_chat/api_migration/api_dispatch/api_flow）保持既有调用签名，
+//   业务语义零丢失；
 //
 // 待批次3 老代码全部下线、前端改走新 5 字段 Flow 载体后，这层兼容编码即可移除。
 
@@ -117,7 +116,7 @@ struct FlowPayload {
     steps: Vec<StepRec>,
 }
 
-/// 时间轴一步（对应旧 flow_steps 一行）。id 全为 raw i64，wire 化在 list_flows 做。
+/// 时间轴一步（对应旧 flow_steps 一行）。id 全为 raw i64。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StepRec {
     seq: i64,
@@ -265,7 +264,7 @@ pub(crate) fn server_id(state: &AppState) -> Result<i64> {
 pub(crate) fn type_id(state: &AppState, code: &str, name: &str, storage_mode: i64) -> Result<i64> {
     ensure_tables(state)?;
     // 通讯录聊天是**代码内置的资源类型号**（RESOURCE_TYPE_CHAT=5），不是插件：
-    // 恒用固定号，并按固定 id 幂等补种（供 list_flows 跨库 JOIN 取 code/name），
+    // 恒用固定号，并按固定 id 幂等补种（供业务按 code 查 type_id），
     // 绝不走下面的 IdKind::ResourceKind 动态分配。旧库没播种也不影响。
     if code == TYPE_CHAT_MESSAGE {
         let builtin = a11::resource_types::RESOURCE_TYPE_CHAT;
@@ -567,86 +566,6 @@ pub(crate) fn state_text(v: i64) -> &'static str {
         FLOW_REJECTED => "rejected",
         _ => "unknown",
     }
-}
-
-/// 按聚合键（或全量）拉流程时间轴，供 `ListFlows` 与调试核对。
-///
-/// 新库只有一张 `flow.flows`，旧列语义与 `flow_steps` 时间轴都从 payload 兼容层
-/// 还原；`type_id` 仍指向 `main.resource_types`，跨库 JOIN 取 code/name。
-/// correlation 过滤在 Rust 侧做（该字段已编码进 payload）。
-pub(crate) fn list_flows(
-    state: &AppState,
-    correlation_raw: Option<i64>,
-    limit: usize,
-) -> Result<(Vec<a11::model::FlowRow>, bool)> {
-    ensure_tables(state)?;
-    let take = limit.clamp(1, 200) as usize;
-    #[allow(clippy::type_complexity)]
-    let rows: Vec<(i64, String, String, i64, i64, String)> = {
-        let db = state.db.lock().unwrap();
-        let mut stmt = db.prepare(
-            "SELECT f.id, t.code, t.name, f.owner_id, f.to_id, f.payload
-             FROM flow.flows f JOIN main.resource_types t ON t.id = f.type_id
-             ORDER BY f.id DESC",
-        )?;
-        stmt.query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?
-    };
-
-    let want_corr = correlation_raw.unwrap_or(0);
-    // 先把匹配行全量解码过滤，再分页，has_more 才准确。
-    let matched: Vec<(i64, String, String, i64, i64, FlowPayload)> = rows
-        .into_iter()
-        .filter_map(|(id, code, tname, owner_id, to_id, raw)| {
-            let p = FlowPayload::decode(&raw).ok()?; // 跳过不认识的历史载荷
-            if want_corr != 0 && p.correlation_id != want_corr {
-                return None;
-            }
-            Some((id, code, tname, owner_id, to_id, p))
-        })
-        .collect();
-    let has_more = matched.len() > take;
-    let out = matched
-        .into_iter()
-        .take(take)
-        .map(|(id, code, tname, owner_id, to_id, p)| a11::model::FlowRow {
-            id: super::util::to_wire(id),
-            type_code: code,
-            type_name: tname,
-            initiator_id: super::util::to_wire(owner_id),
-            holder_id: super::util::to_wire(to_id),
-            correlation_id: if p.correlation_id == 0 {
-                String::new()
-            } else {
-                super::util::to_wire(p.correlation_id)
-            },
-            state: state_text(p.state).to_string(),
-            seq: p.seq,
-            outcome: p.outcome,
-            payload: p.content,
-            created_at: a11::util::datetime_text(p.created_at),
-            closed_at: if p.closed_at == 0 {
-                String::new()
-            } else {
-                a11::util::datetime_text(p.closed_at)
-            },
-            steps: p
-                .steps
-                .into_iter()
-                .map(|s| a11::model::FlowStepRow {
-                    seq: s.seq,
-                    from_holder: super::util::to_wire(s.from_holder),
-                    to_holder: super::util::to_wire(s.to_holder),
-                    action: s.action,
-                    note: s.note,
-                    at: a11::util::datetime_text(s.at),
-                })
-                .collect(),
-        })
-        .collect();
-    Ok((out, has_more))
 }
 
 // ============================================================

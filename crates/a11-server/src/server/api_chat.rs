@@ -410,21 +410,6 @@ pub(crate) fn recall_message(
     Ok(vec![notice])
 }
 
-/// 流程时间轴：按聚合键（消息 id）或全量拉取，供核对与后续 UI 接入。
-pub(crate) fn list_flows(
-    state: &AppState,
-    correlation_id: &str,
-    limit: usize,
-) -> Result<Vec<ServerMsg>> {
-    let corr = if correlation_id.trim().is_empty() {
-        None
-    } else {
-        Some(to_raw(correlation_id.trim())?)
-    };
-    let (flows, has_more) = flow_engine::list_flows(state, corr, limit)?;
-    Ok(vec![ServerMsg::FlowList { flows, has_more }])
-}
-
 /// 历史消息分页：按 id 倒序取 `limit` 条，多取一条判断 has_more，回正序下发。
 pub(crate) fn list_messages(
     state: &AppState,

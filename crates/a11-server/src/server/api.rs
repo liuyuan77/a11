@@ -91,12 +91,6 @@ pub(crate) fn handle_msg(
             conv_id,
             message_id,
         } => api_chat::recall_message(state, session, &conv_id, &message_id),
-        // 流程时间轴（按聚合键或全量）
-        ClientMsg::ListFlows {
-            correlation_id,
-            limit,
-        } => api_chat::list_flows(state, &correlation_id, limit),
-
         // 资源移交（双边：提出 → 受理 → 排空/封存/快照 → 确认收全 → 提交；可拒收/复活）
         ClientMsg::ProposeMigration {
             resource_id,
