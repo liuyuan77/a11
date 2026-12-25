@@ -14,7 +14,7 @@ fn main() {
     println!("cargo:rerun-if-changed=icons/icon.rc");
     println!("cargo:rerun-if-changed=icons/icon.ico");
 
-    // 开天目录即安装程序：pangu.exe 与运行时 exe（server/nvwa/collector/it_owner×2）
+    // 开天目录即安装程序：pangu.exe 与运行时 exe（server/a11/collector/it_owner×2）
     // 以散装文件同放在发布包目录（pangu.exe 所在目录），开天时由 release_runtime
     // 复制到安装目录/IT资源区。 exe 不再 include_bytes! 内嵌进 pangu.exe——
     // 内嵌会让 pangu.exe 膨胀到 140MB，超 GitHub 单文件 100MB 上限无法入库。

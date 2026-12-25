@@ -21,7 +21,7 @@ import time
 from ctypes import wintypes
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-EXE = os.path.join(ROOT, "target", "debug", "nvwa.exe")
+EXE = os.path.join(ROOT, "target", "debug", "a11.exe")
 
 WM_CLOSE = 0x0010
 user32 = ctypes.WinDLL("user32", use_last_error=True)

@@ -4,16 +4,16 @@
    请先于其他 js 加载。
    ============================================================ */
 
-/* ---------- 女娲内部页面：代码端通讯通道 ----------
-   设备验证越过分水岭后，女娲加载本地打包的页面并注入 window.__A11_INTERNAL__=true。
+/* ---------- A11 客户端内部页面：代码端通讯通道 ----------
+   设备验证越过分水岭后，A11 客户端加载本地打包的页面并注入 window.__A11_INTERNAL__=true。
    此时 invoke / takeEvents 不再走浏览器 fetch（本地页面 origin 与服务器不同、
    拿不到 HttpOnly 会话 cookie），而是经 Tauri command → Rust 桥 → 服务器，
    cookie 由 Rust cookie jar 维护。外链网页壳该标记为 false，行为完全不变。 */
 const INTERNAL = typeof window !== 'undefined' && window.__A11_INTERNAL__ === true;
 
-/* ---------- 女娲离线版：隐藏背景舞台的「配套工具」下载区 ----------
+/* ---------- A11 离线版：隐藏背景舞台的「配套工具」下载区 ----------
    外链网页版里这两个 chip 是浏览器用户获取客户端/采集器的有效入口，保留；
-   但女娲离线版（内部页）用户已经在客户端内，「下载女娲桌面 / 终端信息采集」
+   但 A11 离线版（内部页）用户已经在客户端内，「下载 A11 桌面 / 终端信息采集」
    是摆设（点开只是本地副本下载），因此在内部页直接移除整块。 */
 if (INTERNAL && typeof document !== 'undefined') {
   const stageTools = document.querySelector('.stage-tools');
@@ -172,7 +172,7 @@ async function takeOfflineReady() {
   }
 }
 
-/** 插件图标：从 nvwa.exe 同级的「资源 ID 十进制」目录读 icon.svg，
+/** 插件图标：从 a11.exe 同级的「资源 ID 十进制」目录读 icon.svg，
  *  有就显示（注入 SVG），没有就不显示（留空）。仅内部页有本机命令可用；
  *  外链网页壳读不到客户端目录，保持无图标——这正是"没有就不显示"。
  *  HR id=3 → 562949953421315；IT id=4 → 562949953421316。 */
@@ -191,7 +191,7 @@ async function loadPluginIcons() {
    每个编辑动作经 hrStageAction 落本地待上传队列；点保存时 hrSave 把这段时间
    的动作压缩成一条增量上传服务器，成功后清空队列。外链网页壳无写权，调用会被拒。 */
 async function hrStageAction(op, resource, fields) {
-  if (!INTERNAL || !window.__TAURI__) throw '人事编辑仅在女娲内部页面可用';
+  if (!INTERNAL || !window.__TAURI__) throw '人事编辑仅在 A11 客户端内部页面可用';
   return window.__TAURI__.core.invoke('hr_stage_action', {
     op: Number(op), resource: String(resource), fields: String(fields)
   });
@@ -204,63 +204,63 @@ async function hrPendingCount() {
 }
 
 async function hrSave() {
-  if (!INTERNAL || !window.__TAURI__) throw '人事保存仅在女娲内部页面可用';
+  if (!INTERNAL || !window.__TAURI__) throw '人事保存仅在 A11 客户端内部页面可用';
   return window.__TAURI__.core.invoke('hr_save');
 }
 
 /* ---------- IT 终端确认流程：上传 Delta（仅内部页面，本地命令） ----------
-   这是 nvwa 本地 Tauri 命令（ResolveFlow），
+   这是 A11 本地 Tauri 命令（ResolveFlow），
    不是服务端 /api/cmd 命令——必须直连 window.__TAURI__.core.invoke，
    若走通用 invoke() 会被转发到服务端当成未知 cmd 报「协议格式错误」。 */
 async function itFlowUpload(flowId, owner) {
-  if (!INTERNAL || !window.__TAURI__) throw 'IT 流程上传仅在女娲内部页面可用';
+  if (!INTERNAL || !window.__TAURI__) throw 'IT 流程上传仅在 A11 客户端内部页面可用';
   return window.__TAURI__.core.invoke('it_flow_upload', { flowId, owner });
 }
 
 /* ---------- IT 网页版编辑：草稿载入 / 保存（仅内部页面，本地命令） ----------
    编辑在第三列表单完成，底层复用 a11::it_flow（独立 GUI 已弃用移除）。 */
 async function itDraftLoad(flow) {
-  if (!INTERNAL || !window.__TAURI__) throw 'IT 编辑仅在女娲内部页面可用';
+  if (!INTERNAL || !window.__TAURI__) throw 'IT 编辑仅在 A11 客户端内部页面可用';
   return window.__TAURI__.core.invoke('it_draft_load', { flow });
 }
 
 async function itDraftSave(flow, fields) {
-  if (!INTERNAL || !window.__TAURI__) throw 'IT 保存仅在女娲内部页面可用';
+  if (!INTERNAL || !window.__TAURI__) throw 'IT 保存仅在 A11 客户端内部页面可用';
   return window.__TAURI__.core.invoke('it_draft_save', { flow, fields });
 }
 
 /** 品牌预判：原始「品牌及型号」串 → 预选品牌 + 型号 + 背景色档位（只读，本地判例库）。 */
 async function itBrandPreview(raw) {
-  if (!INTERNAL || !window.__TAURI__) throw '品牌预判仅在女娲内部页面可用';
+  if (!INTERNAL || !window.__TAURI__) throw '品牌预判仅在 A11 客户端内部页面可用';
   return window.__TAURI__.core.invoke('it_brand_preview', { raw });
 }
 
 /** CPU 型号简化预判：采集长串 → 简化建议 + 背景色档位（只读，本地判例库）。 */
 async function itCpuPreview(raw) {
-  if (!INTERNAL || !window.__TAURI__) throw 'CPU 简化预判仅在女娲内部页面可用';
+  if (!INTERNAL || !window.__TAURI__) throw 'CPU 简化预判仅在 A11 客户端内部页面可用';
   return window.__TAURI__.core.invoke('it_cpu_preview', { raw });
 }
 
 /** GPU 型号简化预判：采集原始串 → 简化建议 + 背景色档位（只读，本地判例库，采集层不碰）。 */
 async function itGpuPreview(raw) {
-  if (!INTERNAL || !window.__TAURI__) throw 'GPU 简化预判仅在女娲内部页面可用';
+  if (!INTERNAL || !window.__TAURI__) throw 'GPU 简化预判仅在 A11 客户端内部页面可用';
   return window.__TAURI__.core.invoke('it_gpu_preview', { raw });
 }
 
 /** 操作系统预判：采集原文 → Win10/Win11 二选一建议 + 背景色档位（只读，旧代码判定）。 */
 async function itOsPreview(raw) {
-  if (!INTERNAL || !window.__TAURI__) throw '操作系统预判仅在女娲内部页面可用';
+  if (!INTERNAL || !window.__TAURI__) throw '操作系统预判仅在 A11 客户端内部页面可用';
   return window.__TAURI__.core.invoke('it_os_preview', { raw });
 }
 
 /* ---------- IT 本地库：显示全部设备 / 导出信息设备（仅内部页面，本地命令） ---------- */
 async function itListDevices() {
-  if (!INTERNAL || !window.__TAURI__) throw 'IT 本地库仅在女娲内部页面可用';
+  if (!INTERNAL || !window.__TAURI__) throw 'IT 本地库仅在 A11 客户端内部页面可用';
   return window.__TAURI__.core.invoke('it_list_devices');
 }
 
 async function itExportDevicesXlsx() {
-  if (!INTERNAL || !window.__TAURI__) throw '导出信息设备仅在女娲内部页面可用';
+  if (!INTERNAL || !window.__TAURI__) throw '导出信息设备仅在 A11 客户端内部页面可用';
   return window.__TAURI__.core.invoke('it_export_devices_xlsx');
 }
 

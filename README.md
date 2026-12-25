@@ -13,7 +13,7 @@
 | 目录 | 职责 |
 |---|---|
 | `crates/pangu` | 盘古：开天建库 / 花名册导入 / 移交，唯一建库入口 |
-| `crates/nvwa` | 女娲桌面壳（Tauri 2 + WebView2 + 托盘 + 离线副本） |
+| `crates/nvwa` | A11 桌面客户端（对外名「A11 桌面」/ `a11.exe`，Tauri 2 + WebView2 + 托盘 + 离线副本；内部 crate 名沿用 nvwa） |
 | `crates/collector` | 终端信息采集工具（egui GUI + CLI，原 `asset` / `pc_ledger`） |
 | `crates/a11-server` | 服务端程序（业务口 42024 / 管理口 42025） |
 | `crates/a11-core` | 领域模型、schema 真源、花名册解析、移交逻辑 |
@@ -26,7 +26,7 @@
 
 ## 编译与快速运行
 
-前置：Rust（edition 2024，建议 1.85+）、Windows 10/11；nvwa 另需 WebView2 与 MSVC 工具链。
+前置：Rust（edition 2024，建议 1.85+）、Windows 10/11；A11 桌面客户端（`crates/nvwa`，产物 `a11.exe`）另需 WebView2 与 MSVC 工具链。
 
 ```bash
 cargo build --release

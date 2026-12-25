@@ -12,13 +12,13 @@
 //! 以及增量链 `a11_chain.db`、会话库 `a11_message.db`、独立流程库 `a11_flow.db`。
 //!
 //! GUI 三页签：
-//! - 开天：选花名册 → 预览 → 选库位置 → 建库 → 起服务器 → 注入通讯录 → 盘古发首次全量包 → 起女娲 → 提示保留/删除盘古；
+//! - 开天：选花名册 → 预览 → 选库位置 → 建库 → 起服务器 → 注入通讯录 → 盘古发首次全量包 → 起 A11 桌面 → 提示保留/删除盘古；
 //! - 分发：勾选人事/设备 → 填目标工号 → 上传挂流程，等设备上线再下发；
-//! - 移交：中心库交本机服务器（自持），HR/IT 交具体人（对方在女娲确认）。
+//! - 移交：中心库交本机服务器（自持），HR/IT 交具体人（对方在 A11 确认）。
 //!
 //! 装机顺序（12-18 定调，CLI 与 GUI 一致）：建库（含双写/锚点绑机）→ 起服务器 →
 //! 注入通讯录（花名册 Excel）→ 盘古带设备发 start=0 全量包（按普通判权、无特殊通道）→
-//! 起女娲桌面 → 完成后提示保留/删除盘古 exe。口令取建库 seed 同一常量。
+//! 起 A11 桌面 → 完成后提示保留/删除盘古 exe。口令取建库 seed 同一常量。
 //!
 //! CLI（供 e2e 等自动化使用，不开窗口）：
 //! - `--init <库路径> [--roster <花名册.xlsx>]`    完整建库 + 上述装机链路；
@@ -35,7 +35,7 @@ use std::thread;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
-// 无窗口启动服务端/女娲：GUI 工具双击时不闪控制台。
+// 无窗口启动服务端/A11 客户端：GUI 工具双击时不闪控制台。
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -51,7 +51,7 @@ mod dispatch;
 mod migration;
 use db_preview::DbPreview;
 
-// build.rs 生成：开天时释放到安装目录的运行时程序（server/nvwa/collector）。
+// build.rs 生成：开天时释放到安装目录的运行时程序（server/a11/collector）。
 // 发布包由 scripts/sync-release.ps1 把 exe 放进 crates/pangu/assets/ 编进本工具；
 // 开发构建缺资源时为空切片，释放逻辑跳过。
 mod embedded_runtime {
@@ -75,7 +75,7 @@ fn install_dir_of(db_path: &str) -> std::path::PathBuf {
 /// 改为 %LOCALAPPDATA%\a11（当前用户 FullControl，任何 Windows 机器都存在）。
 /// 两者默认相同即合并部署；分开时：
 /// - 服务目录：server.exe + 中心库/链库/流程库/info + HR 源库（服务端 open_db 强制 ATTACH）+ server.json/tls/日志；
-/// - 终端目录：nvwa.exe + collector.exe + it_owner×2 + IT 源库 + HR/IT 图标 + 设备 id。
+/// - 终端目录：a11.exe + collector.exe + it_owner×2 + IT 源库 + HR/IT 图标 + 设备 id。
 /// pangu.exe 所在的发布包子目录只作为散装源，不决定安装目标。
 static DEFAULT_INSTALL_DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -159,7 +159,7 @@ fn seed_local_terminals(
 /// 4. 最后把 HR/IT 锚点资源绑到本机设备，判权链闭合。
 ///
 /// 这样中心库里 1/11 与设备都来自链库投影、与运行期同一口径，无直接注入旁路；
-/// 盘古随后按女娲规则登录上传全量包时即可走普通判权。
+/// 盘古随后按 A11 规则登录上传全量包时即可走普通判权。
 ///
 /// `conn` 须是建库时 ATTACH 了 hr/chain 的连接（create_db_at_slim 返回值），且为可变借用。
 fn bootstrap_center_via_chain(
@@ -342,7 +342,7 @@ fn release_runtime(service_dir: &std::path::Path, terminal_dir: &std::path::Path
 }
 
 /// 全部运行时 exe 名单（发布包里与 pangu.exe 散装同放）。
-const RUNTIME_EXES: [&str; 4] = ["server.exe", "collector.exe", "nvwa.exe", "it_owner.exe"];
+const RUNTIME_EXES: [&str; 4] = ["server.exe", "collector.exe", "a11.exe", "it_owner.exe"];
 
 /// 源与目标是否同一个已存在文件。CLI 单目录语义下发布包=安装目录，
 /// 此时 `fs::copy` 会报 os error 32 并中断整个释放流程；先识别再跳过。
@@ -400,7 +400,7 @@ fn copy_frontend_core(
 
 /// release_runtime 的可测核心：src=发布包目录；service_dir/terminal_dir=两个安装目录。
 /// 两目录都放全套 exe（"两套各自完整"）；server.json/图标两边都放，各自可独立拷走；
-/// IT 插件 exe 额外放终端目录的资源区（与 IT 源库同区，供女娲按自身目录反推定位）。
+/// IT 插件 exe 额外放终端目录的资源区（与 IT 源库同区，供 A11 按自身目录反推定位）。
 fn release_runtime_from(
     src: &std::path::Path,
     service_dir: &std::path::Path,
@@ -465,10 +465,10 @@ fn release_runtime_from(
         notes.push(format!("[安装] 已复制 {name} → {}", target.display()));
     }
 
-    // 插件图标：与 nvwa.exe 同级的「资源 ID 十进制」目录下，统一文件名 icon.svg。
+    // 插件图标：与 a11.exe 同级的「资源 ID 十进制」目录下，统一文件名 icon.svg。
     // 目录口径见《女娲资源目录与装机定调.md》：HR id=3 → 562949953421315，
     // IT id=4 → 562949953421316；前端「有就显示、没有就不显示」。
-    // 两套都放图标，保证各自完整（女娲实际读终端目录那份）。
+    // 两套都放图标，保证各自完整（A11 实际读终端目录那份）。
     for (area, rid, bytes) in [
         ("HR", a11::model::RESOURCE_ID_HR, embedded_runtime::HR_ICON_SVG),
         ("IT", a11::model::RESOURCE_ID_IT, embedded_runtime::IT_ICON_SVG),
@@ -509,13 +509,13 @@ fn release_runtime_from(
         ));
     }
 
-    // 下载页两个程序：index.html 的 dl/nvwa.exe 与 dl/collector.exe 由业务口（42024）
+    // 下载页两个程序：index.html 的 dl/a11.exe 与 dl/collector.exe 由业务口（42024）
     // 从 cwd/frontend 提供；前端核心刻意排除 dl/（下载包体积大），故这里从发布包根目录
     // 把它们补复制到服务目录 frontend/dl/，让下载页开箱可用。只放服务目录——下载是业务口能力。
     let dl_dir = service_dir.join("frontend").join("dl");
     fs::create_dir_all(&dl_dir)
         .with_context(|| format!("创建下载目录失败：{}", dl_dir.display()))?;
-    for name in ["nvwa.exe", "collector.exe"] {
+    for name in ["a11.exe", "collector.exe"] {
         let from = src.join(name);
         let to = dl_dir.join(name);
         if same_existing_file(&from, &to) {
@@ -593,16 +593,16 @@ fn launch_server(dir: &std::path::Path, center_db: &str) -> anyhow::Result<Strin
     Ok(format!("[服务] server.exe 已拉起（PID {}），监听 0.0.0.0:42024", child.id()))
 }
 
-/// 启动安装目录里的女娲（工作目录设为安装目录，它据此找中心库与设置）。
+/// 启动安装目录里的 A11 桌面（工作目录设为安装目录，它据此找中心库与设置）。
 fn launch_nvwa(dir: &std::path::Path) -> anyhow::Result<()> {
-    let exe = dir.join("nvwa.exe");
+    let exe = dir.join("a11.exe");
     if !exe.is_file() {
-        anyhow::bail!("安装目录缺少 nvwa.exe：{}（发布包未打包该资源？）", exe.display());
+        anyhow::bail!("安装目录缺少 a11.exe：{}（发布包未打包该资源？）", exe.display());
     }
     std::process::Command::new(&exe)
         .current_dir(dir)
         .spawn()
-        .with_context(|| format!("启动 nvwa.exe 失败：{}", exe.display()))?;
+        .with_context(|| format!("启动 a11.exe 失败：{}", exe.display()))?;
     Ok(())
 }
 
@@ -620,7 +620,7 @@ fn wait_for_server_ready(log: &impl Fn(String)) -> bool {
 }
 
 /// 装机后半段（12-18 定调顺序）：等服务器就绪 → 盘古带设备登录发首次全量包 →
-/// 启动女娲桌面。口令取建库 seed 同一初始口令（`PANGU_INITIAL_PASSWORD`），
+/// 启动 A11 桌面。口令取建库 seed 同一初始口令（`PANGU_INITIAL_PASSWORD`），
 /// 设备取本机 MachineGuid（与双写/锚点补绑同一台），全部按普通客户端规则、无特殊通道。
 fn upload_full_and_launch_nvwa(
     _db_path: &str,
@@ -637,7 +637,7 @@ fn upload_full_and_launch_nvwa(
     } else {
         let now = a11::util::datetime_i64();
         // 铁律：服务与用户是两个独立单元、库不公用。HR / IT 源库都跟终端目录
-        // （用户侧可移交资源，女娲按自身目录反推资源区）；服务端只从 chain 投影，不读源库。
+        // （用户侧可移交资源，A11 按自身目录反推资源区）；服务端只从 chain 投影，不读源库。
         let hr_db = a11::db::hr_db_path_of_dir(terminal_dir).to_string_lossy().into_owned();
         let it_db = a11::db::resource_db_path_of_dir(terminal_dir).to_string_lossy().into_owned();
         let hr_block = dispatch::build_hr_full(&hr_db, now)?;
@@ -650,10 +650,10 @@ fn upload_full_and_launch_nvwa(
             log,
         )?;
     }
-    let _ = service_dir; // 女娲从终端目录启动；服务目录仅用于上面的库路径口径说明
+    let _ = service_dir; // A11 从终端目录启动；服务目录仅用于上面的库路径口径说明
     match launch_nvwa(terminal_dir) {
-        Ok(()) => log("[安装] 女娲桌面已启动".to_string()),
-        Err(e) => log(format!("[安装] 启动女娲失败（可手动运行 nvwa.exe）：{e:#}")),
+        Ok(()) => log("[安装] A11 桌面已启动".to_string()),
+        Err(e) => log(format!("[安装] 启动 A11 失败（可手动运行 a11.exe）：{e:#}")),
     }
     Ok(())
 }
@@ -789,7 +789,7 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
     // 开天期铺路（2026-12-21 定调，严格按「源库 → 增量链库 → 中心库」三步，不直接写中心库）：
     // ① 本机设备写 IT 源库（完整 24 列）；② 花名册（若有）写 HR 源库；③ 创世账号 1/11 写 HR 源库；
     // ④ HR 源库整库（花名册 + 1/11）与 IT 源库各打 start=0 全量包本地入链、再由 project_sources 投影中心库；
-    // ⑤ HR/IT 锚点绑到本机设备。判权链由此闭合，随后按女娲规则登录上传（普通判权）。
+    // ⑤ HR/IT 锚点绑到本机设备。判权链由此闭合，随后按 A11 规则登录上传（普通判权）。
     // 2026-12-21 修正：花名册导入提前到起服前、铺路前——与 1/11 一起写库、一起入链投影，
     // 去掉原先起服后 project_sources_from_hr 旁路投影；号码表在投影完成后导出。
     seed_local_terminals(db_path, None, &mut ids, "pangu", |s| println!("[pangu] {s}"), None);
@@ -850,7 +850,7 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         Ok(msg) => println!("[pangu] {msg}"),
         Err(e) => eprintln!("[pangu] 拉起服务端失败（可双击 _run_server_hidden.vbs 手动起）：{e:#}"),
     }
-    // ⑤ 盘古发首次全量包（start=0，带设备、普通判权）→ 启动女娲桌面。
+    // ⑤ 盘古发首次全量包（start=0，带设备、普通判权）→ 启动 A11 桌面。
     let log = |s: String| println!("[pangu] {s}");
     upload_full_and_launch_nvwa(db_path, &install_dir, &install_dir, &log)?;
     println!("[pangu] 安装目录已就绪。");
@@ -1174,7 +1174,7 @@ impl DispatchUi {
 struct PanguApp {
     /// 服务目录（默认 C:\Program Files\a11）：server + 中心库/链库/流程库/info + HR 源库
     service_dir: String,
-    /// 终端目录（默认 C:\Program Files\a11）：女娲 + collector + it_owner + IT 源库/图标
+    /// 终端目录（默认 C:\Program Files\a11）：A11 桌面 + collector + it_owner + IT 源库/图标
     terminal_dir: String,
     /// 中心库路径（= 服务目录\a11_center.db，随服务目录派生）
     db_path: String,
@@ -1194,7 +1194,7 @@ struct PanguApp {
     logs: Vec<String>,
     /// 开天结果 (写入数, 落选数, 对照表路径, 安装目录)
     done: Option<CreateResult>,
-    /// 启动女娲失败提示
+    /// 启动 A11 失败提示
     launch_error: Option<String>,
     /// 收尾：删除盘古 exe 的二次确认（防误删重建工具）
     confirm_delete_pangu: bool,
@@ -1302,7 +1302,7 @@ impl PanguApp {
     }
 
     fn pick_terminal_dir(&mut self) {
-        if let Some(dir) = Self::pick_folder("选择终端目录（女娲 + IT/HR 资源）", &self.terminal_dir) {
+        if let Some(dir) = Self::pick_folder("选择终端目录（A11 桌面 + IT/HR 资源）", &self.terminal_dir) {
             self.set_terminal_dir(dir);
             self.log(format!("[安装] 终端目录设为：{}", self.terminal_dir));
         }
@@ -1368,7 +1368,7 @@ impl PanguApp {
                 // 开天期铺路（2026-12-21 定调，严格按「源库 → 增量链库 → 中心库」三步，不直接写中心库）：
                 // ① 本机设备写 IT 源库（完整 24 列）；② 花名册（若有）写 HR 源库；③ 创世账号 1/11 写 HR 源库；
                 // ④ HR 源库整库（花名册 + 1/11）与 IT 源库各打 start=0 全量包本地入链、再由 project_sources 投影中心库；
-                // ⑤ HR/IT 锚点绑到本机设备。判权链由此闭合，随后按女娲规则登录上传（普通判权）。
+                // ⑤ HR/IT 锚点绑到本机设备。判权链由此闭合，随后按 A11 规则登录上传（普通判权）。
                 // 2026-12-21 修正：花名册导入提前到起服前、铺路前——与 1/11 一起写库、一起入链投影，
                 // 去掉原先 project_sources_from_hr 旁路投影；号码表在投影完成后导出。
                 seed_local_terminals(&db_path, None, &mut ids, "pangu", |s| {
@@ -1446,9 +1446,9 @@ impl PanguApp {
                     Ok(msg) => send(Progress::Log(msg)),
                     Err(e) => send(Progress::Log(format!("[服务] 拉起失败：{e:#}"))),
                 }
-                // ⑤ 盘古发首次全量包（start=0，带设备、普通判权）→ 从终端目录启动女娲桌面。
+                // ⑤ 盘古发首次全量包（start=0，带设备、普通判权）→ 从终端目录启动 A11 桌面。
                 upload_full_and_launch_nvwa(&db_path, &service_path, &terminal_path, &|s| send(Progress::Log(s)))?;
-                send(Progress::Log("[安装] 服务目录/终端目录已就绪（含首次全量包上传 + 女娲启动）。".to_string()));
+                send(Progress::Log("[安装] 服务目录/终端目录已就绪（含首次全量包上传 + A11 启动）。".to_string()));
                 Ok((created, skipped.len(), csv, service_dir.clone()))
             };
             match run() {
@@ -1807,7 +1807,7 @@ impl PanguApp {
                 Ok(id) if to_server => {
                     format!("[完成] 资源调度中心已交服务器，单号 {id}（归属即服务端，无需他人确认）")
                 }
-                Ok(id) => format!("[完成] 已提出移交，单号 {id}；等接收人在女娲确认接收"),
+                Ok(id) => format!("[完成] 已提出移交，单号 {id}；等接收人在 A11 确认接收"),
                 Err(e) => format!("[失败] 提出移交失败：{e:#}"),
             };
             let _ = tx.send(msg);
@@ -1836,7 +1836,7 @@ impl PanguApp {
         ui.label(
             egui::RichText::new(
                 "三份库开天初期都归盘古。资源调度中心 → 本机服务器（服务器自持，提出即提交，\
-                 不选人）；人事 / IT → 选具体接收人，对方在女娲确认接收后才冻结并搬数据。",
+                 不选人）；人事 / IT → 选具体接收人，对方在 A11 确认接收后才冻结并搬数据。",
             )
             .weak(),
         );
@@ -2016,7 +2016,7 @@ impl eframe::App for PanguApp {
                 ui.label(match self.tab {
                     Tab::Create => "选花名册 → 预览 → 选库位置 → 开天（设备/人事随开天落地）",
                     Tab::Dispatch => "勾选内容 → 填目标工号 → 上传，等对方设备上线再下发",
-                    Tab::Migrate => "选源资源 + 接收人 → 提出，等对方在女娲确认接收才开始搬",
+                    Tab::Migrate => "选源资源 + 接收人 → 提出，等对方在 A11 确认接收才开始搬",
                 });
             });
             ui.add_space(6.0);
@@ -2149,7 +2149,7 @@ impl eframe::App for PanguApp {
                     }
                 });
                 ui.label(
-                    egui::RichText::new("    女娲 + collector + it_owner + IT 源库 / 图标 + 设备 id").weak().small(),
+                    egui::RichText::new("    A11 桌面 + collector + it_owner + IT 源库 / 图标 + 设备 id").weak().small(),
                 );
             });
             ui.add_space(12.0);
@@ -2193,12 +2193,12 @@ impl eframe::App for PanguApp {
                         format!("📄 号码对照表：{p}"),
                     );
                 }
-                ui.label(format!("📦 安装目录：{install_dir}（含资源调度中心 + server/nvwa/collector.exe + server.json）"));
+                ui.label(format!("📦 安装目录：{install_dir}（含资源调度中心 + server / a11 / collector.exe + server.json）"));
                 ui.label(
-                    "已完成：起服务器 → 注入通讯录 → 盘古首次全量包 → 启动女娲桌面。整目录可拷到服务端部署。",
+                    "已完成：起服务器 → 注入通讯录 → 盘古首次全量包 → 启动 A11 桌面。整目录可拷到服务端部署。",
                 );
                 ui.horizontal(|ui| {
-                    if ui.button("🚀 重新启动女娲").clicked() {
+                    if ui.button("🚀 重新启动 A11").clicked() {
                         match launch_nvwa(std::path::Path::new(&install_dir)) {
                             Ok(()) => self.launch_error = None,
                             Err(e) => self.launch_error = Some(format!("{e:#}")),
@@ -2210,7 +2210,7 @@ impl eframe::App for PanguApp {
                     }
                 });
                 if let Some(e) = &self.launch_error {
-                    ui.colored_label(egui::Color32::RED, format!("女娲启动失败：{e}"));
+                    ui.colored_label(egui::Color32::RED, format!("A11 启动失败：{e}"));
                 }
                 // 收尾（12-18 定调）：完成后提示保留 / 删除盘古 exe，不自动删也不默认留。
                 ui.add_space(6.0);
@@ -2439,7 +2439,7 @@ mod tests {
         }
         release_runtime_from(&src, &svc, &term).unwrap();
         // 下载页两个程序落在服务目录 frontend/dl/。
-        for name in ["nvwa.exe", "collector.exe"] {
+        for name in ["a11.exe", "collector.exe"] {
             assert_eq!(
                 fs::read(svc.join("frontend/dl").join(name)).unwrap(),
                 format!("binary-{name}").into_bytes(),
@@ -2462,7 +2462,7 @@ mod tests {
         fs::write(src.join("server.exe"), "only-server").unwrap();
         let err = release_runtime_from(&src, &svc, &term).unwrap_err().to_string();
         assert!(err.contains("collector.exe"), "{err}");
-        assert!(err.contains("nvwa.exe"), "{err}");
+        assert!(err.contains("a11.exe"), "{err}");
         assert!(err.contains("it_owner.exe"), "{err}");
         assert!(!err.contains("server.exe"), "已存在的不应报缺失：{err}");
         let _ = fs::remove_dir_all(&root);

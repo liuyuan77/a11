@@ -78,8 +78,8 @@ fn main() {
         fs::create_dir_all(&internal).expect("创建 dist/internal 失败");
         copy_tree(&frontend, &internal, Path::new("")).expect("打包前端到 dist/internal 失败");
         strip_cache_busters(&internal.join("index.html"));
-        println!("[nvwa] 前端已打包到 dist/internal");
+        println!("[a11] 前端已打包到 dist/internal");
     } else {
-        println!("[nvwa] 未找到 frontend，跳过内部页面打包（外链壳仍可用）");
+        println!("[a11] 未找到 frontend，跳过内部页面打包（外链壳仍可用）");
     }
 }

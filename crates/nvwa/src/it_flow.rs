@@ -15,7 +15,7 @@ const GPU_PRECEDENTS_FILE: &str = "a11_gpu_precedents.json";
 
 /// nvwa.exe 所在目录（资源目录体系的根，与 exe 同级）。
 pub fn install_dir() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("无法定位女娲目录：{e}"))?;
+    let exe = std::env::current_exe().map_err(|e| format!("无法定位 A11 目录：{e}"))?;
     exe.parent()
         .map(|p| p.to_path_buf())
         .ok_or_else(|| "无法定位安装目录".to_string())

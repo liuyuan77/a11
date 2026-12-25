@@ -1,4 +1,4 @@
-/* nvwa · Markdown 编辑器前端：三视图切换 + 打开/编辑/保存
+/* A11 · Markdown 编辑器前端：三视图切换 + 打开/编辑/保存
  * 渲染全部走 Rust 命令 md_render（已做 XSS 清洗），前端只管切换与展示。 */
 const { invoke } = window.__TAURI__.core;
 

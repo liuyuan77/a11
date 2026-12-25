@@ -1,11 +1,11 @@
-//! nvwa：a11 的本地桌面套壳。
+//! a11：本地桌面客户端。
 //!
 //! # 定位（2026-12-02 用户定调：设备验证是否决权，不是准入证）
 //!
 //! 两态由「离线约定时间」决定，方向是反过来的：
 //!
 //! - **约定时间内**（本地有未过期凭据）：**直接起 APP 端**（内部页面，离线模式），
-//!   不等服务器验证；凭据来自上一次在线认证，落盘 `nvwa_grant.json`。
+//!   不等服务器验证；凭据来自上一次在线认证，落盘 `a11_grant.json`。
 //! - **超过约定时间 / 无凭据**：退回网页版（外链壳——`WebviewUrl::External`
 //!   直连服务器，浏览器管 cookie，登录与主界面复用服务器网页）。
 //! - **心跳保此**：APP 端后台定时探测服务器；在线即重新获取认证、续期凭据；失联
@@ -17,7 +17,7 @@
 //! （`dist/internal/`），此后 `invoke` / `takeEvents` 走 Tauri command → Rust 桥
 //! 直连服务器，cookie 由 Rust cookie jar 维护。
 //!
-//! 设置窗口始终是本地页面，服务器网址保存在 exe 同目录的 `nvwa_settings.json`。
+//! 设置窗口始终是本地页面，服务器网址保存在 exe 同目录的 `a11_settings.json`。
 //!
 //! # 两种通讯通道
 //!
@@ -100,7 +100,7 @@ impl Settings {
         Ok(exe
             .parent()
             .ok_or_else(|| "无法定位程序目录".to_string())?
-            .join("nvwa_settings.json"))
+            .join("a11_settings.json"))
     }
 
     fn load() -> Self {
@@ -170,7 +170,7 @@ fn open_main_url(app: &AppHandle, s: &Settings) -> Result<(), String> {
     // 否则登录会被服务端当成「浏览器直连」直接拒绝。
     let guid = local_terminal().machine_guid.clone();
     let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-        .title("nvwa · A11 合一")
+        .title("A11 合一")
         .inner_size(1180.0, 780.0)
         .min_inner_size(900.0, 600.0)
         .on_page_load(move |w, _payload| {
@@ -209,7 +209,7 @@ fn enter_internal_mode(app: &AppHandle) -> Result<(), String> {
             "internal",
             WebviewUrl::App("internal/index.html".into()),
         )
-        .title("nvwa · A11 合一")
+        .title("A11 合一")
         .inner_size(1180.0, 780.0)
         .min_inner_size(900.0, 600.0)
         // 注入标记：前端 core.js 据此把 invoke/takeEvents 切到代码端通道。
@@ -238,7 +238,7 @@ fn with_webview_retry<F: Fn() -> Result<(), String>>(what: &str, f: F) -> Result
             Ok(()) => return Ok(()),
             Err(e) => {
                 last = e;
-                eprintln!("[nvwa] {what} 第 {attempt} 次失败：{last}");
+                eprintln!("[a11] {what} 第 {attempt} 次失败：{last}");
                 std::thread::sleep(std::time::Duration::from_millis(700));
             }
         }
@@ -310,9 +310,9 @@ fn spawn_health_watch(app: AppHandle, label: String) {
 #[cfg(windows)]
 fn show_render_error_dialog() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING, MB_OK};
-    let text: Vec<u16> = "渲染引擎未能启动，界面可能为空白。\n请退出女娲后重新打开；若反复出现请查看 nvwa_lifecycle.log。"
+    let text: Vec<u16> = "渲染引擎未能启动，界面可能为空白。\n请退出 A11 后重新打开；若反复出现请查看 a11_lifecycle.log。"
         .encode_utf16().chain(std::iter::once(0)).collect();
-    let cap: Vec<u16> = "nvwa · 启动异常".encode_utf16().chain(std::iter::once(0)).collect();
+    let cap: Vec<u16> = "A11 · 启动异常".encode_utf16().chain(std::iter::once(0)).collect();
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), cap.as_ptr(), MB_ICONWARNING | MB_OK); }
 }
 
@@ -336,7 +336,7 @@ fn spawn_device_check(app: AppHandle, s: Settings) {
     std::thread::spawn(move || {
         let fp = local_terminal();
         eprintln!(
-            "[nvwa] 本机设备指纹：{}",
+            "[a11] 本机设备指纹：{}",
             if fp.machine_guid.is_zero() {
                 "无 MachineGuid，握手将回落 Terminal:0"
             } else {
@@ -351,7 +351,7 @@ fn spawn_device_check(app: AppHandle, s: Settings) {
             let bridge = match Bridge::new(&s.server_url, s.trust_self_signed) {
                 Ok(b) => b,
                 Err(e) => {
-                    eprintln!("[nvwa] 建桥失败（留在网页版）：{e}");
+                    eprintln!("[a11] 建桥失败（留在网页版）：{e}");
                     return;
                 }
             };
@@ -359,7 +359,7 @@ fn spawn_device_check(app: AppHandle, s: Settings) {
                 Ok(v) => v,
                 Err(e) => {
                     // 网络抖动不算否决：留在网页版，稍后重试。
-                    eprintln!("[nvwa] 设备验证失败（稍后重试）：{e}");
+                    eprintln!("[a11] 设备验证失败（稍后重试）：{e}");
                     std::thread::sleep(std::time::Duration::from_secs(10));
                     continue;
                 }
@@ -370,11 +370,11 @@ fn spawn_device_check(app: AppHandle, s: Settings) {
                 let grant =
                     OfflineGrant::issue(&verdict, &s.server_url, days_to_ms(s.offline_valid_days), now);
                 if let Err(e) = grant.save() {
-                    eprintln!("[nvwa] 保存离线凭据失败：{e}");
+                    eprintln!("[a11] 保存离线凭据失败：{e}");
                     return;
                 }
                 eprintln!(
-                    "[nvwa] IT 已确认（terminal={}），按约定 {} 天切离线版",
+                    "[a11] IT 已确认（terminal={}），按约定 {} 天切离线版",
                     verdict.terminal_id, s.offline_valid_days
                 );
                 grant_ready(&app, bridge, verdict, s);
@@ -422,7 +422,7 @@ fn submit_device_via_page(app: &AppHandle, fp: &CollectedData, terminal_id: &str
         body
     );
     if let Err(e) = w.eval(&js) {
-        eprintln!("[nvwa] 注入提交脚本失败：{e}");
+        eprintln!("[a11] 注入提交脚本失败：{e}");
     }
 }
 
@@ -433,8 +433,8 @@ fn persist_device_id(verdict: &DeviceVerdict) {
         return;
     }
     match device_id::save(&verdict.terminal_id) {
-        Ok(p) => eprintln!("[nvwa] 设备 id 已落本地：{}", p.display()),
-        Err(e) => eprintln!("[nvwa] 设备 id 落盘失败（不影响登录）：{e}"),
+        Ok(p) => eprintln!("[a11] 设备 id 已落本地：{}", p.display()),
+        Err(e) => eprintln!("[a11] 设备 id 落盘失败（不影响登录）：{e}"),
     }
 }
 
@@ -447,7 +447,7 @@ fn grant_ready(app: &AppHandle, bridge: Bridge, verdict: DeviceVerdict, s: Setti
     let app2 = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Err(e) = enter_internal_mode(&app2) {
-            eprintln!("[nvwa] 切换 APP 端失败：{e}");
+            eprintln!("[a11] 切换 APP 端失败：{e}");
             return;
         }
         spawn_heartbeat(app2, s);
@@ -493,11 +493,11 @@ fn spawn_heartbeat(app: AppHandle, s: Settings) {
             let approved: Option<DeviceVerdict> = match &probe_result {
                 Ok(v) if v.approved => Some(v.clone()),
                 Ok(v) => {
-                    eprintln!("[nvwa] 心跳：设备未认可（status={}）", v.status);
+                    eprintln!("[a11] 心跳：设备未认可（status={}）", v.status);
                     None
                 }
                 Err(e) => {
-                    eprintln!("[nvwa] 心跳失联（不切断）：{e}");
+                    eprintln!("[a11] 心跳失联（不切断）：{e}");
                     None
                 }
             };
@@ -521,7 +521,7 @@ fn spawn_heartbeat(app: AppHandle, s: Settings) {
             };
             interval_ms = next_heartbeat_interval(interval_ms, healthy, s.offline_valid_days);
             eprintln!(
-                "[nvwa] 心跳下次间隔 {}ms（healthy={}）",
+                "[a11] 心跳下次间隔 {}ms（healthy={}）",
                 interval_ms, healthy
             );
             match action {
@@ -537,13 +537,13 @@ fn spawn_heartbeat(app: AppHandle, s: Settings) {
                             now,
                         );
                         if let Err(e) = g.save() {
-                            eprintln!("[nvwa] 心跳续期失败：{e}");
+                            eprintln!("[a11] 心跳续期失败：{e}");
                         }
                         app.state::<AppRuntime>().set_verdict(v);
                     }
                 }
                 BeatAction::Cut => {
-                    eprintln!("[nvwa] 心跳切断：设备被否或凭据超时，退回网页版");
+                    eprintln!("[a11] 心跳切断：设备被否或凭据超时，退回网页版");
                     OfflineGrant::clear();
                     app.state::<AppRuntime>().clear_verdict();
                     let app2 = app.clone();
@@ -563,7 +563,7 @@ fn enter_web_mode(app: &AppHandle, s: &Settings) {
         let _ = w.close();
     }
     if let Err(e) = open_main_url(app, s) {
-        eprintln!("[nvwa] 退回网页版失败：{e}");
+        eprintln!("[a11] 退回网页版失败：{e}");
     }
 }
 
@@ -575,7 +575,7 @@ fn open_settings_window(app: &AppHandle) {
         return;
     }
     let _ = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))
-        .title("nvwa · 服务器设置")
+        .title("A11 · 服务器设置")
         .inner_size(440.0, 320.0)
         .resizable(false)
         .build();
@@ -590,7 +590,7 @@ fn open_md_window(app: &AppHandle) {
         return;
     }
     let _ = WebviewWindowBuilder::new(app, "md", WebviewUrl::App("md/index.html".into()))
-        .title("nvwa · Markdown 编辑器")
+        .title("A11 · Markdown 编辑器")
         .inner_size(1024.0, 720.0)
         .min_inner_size(720.0, 480.0)
         .build();
@@ -782,7 +782,7 @@ fn bridge_cmd(body: String, app: AppHandle) -> Result<String, String> {
     let raw = app.state::<AppRuntime>().with_bridge(|b| b.cmd(&body))?;
     let s = Settings::load();
     if let Err(e) = cache_ready_if_any(&raw, &s.server_url) {
-        eprintln!("[nvwa] 通讯录本地缓存失败（不影响在线）：{e}");
+        eprintln!("[a11] 通讯录本地缓存失败（不影响在线）：{e}");
     }
     Ok(raw)
 }
@@ -790,7 +790,7 @@ fn bridge_cmd(body: String, app: AppHandle) -> Result<String, String> {
 /// 从响应串嗅探 ready 并落本地副本；无 ready 是 no-op。
 fn cache_ready_if_any(raw: &str, server_url: &str) -> Result<(), String> {
     if contacts_db::cache_response(raw, server_url)? {
-        eprintln!("[nvwa] 通讯录已同步到本地副本库");
+        eprintln!("[a11] 通讯录已同步到本地副本库");
     }
     Ok(())
 }
@@ -820,7 +820,7 @@ fn bridge_events(app: AppHandle) -> Result<String, String> {
     app.state::<AppRuntime>().with_bridge(|b| b.events())
 }
 
-// ---- 资源类型插件（女娲按 resource_types.id 装载，内置 kind 无插件） ----
+// ---- 资源类型插件（A11 客户端按 resource_types.id 装载，内置 kind 无插件） ----
 
 /// 刷新资源类型清单：从服务端拉取，存进插件宿主，返回已装载插件列表。
 /// 资源类型是数据（id 即插件号），内置 IdKind 不在此清单、无插件。
@@ -851,7 +851,7 @@ fn sync_plugins_once(rt: &AppRuntime) {
     let packages = match rt.with_bridge(|b| b.pull_plugin_packages(local)) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("[nvwa] 拉取插件包失败（不阻断）：{e}");
+            eprintln!("[a11] 拉取插件包失败（不阻断）：{e}");
             return;
         }
     };
@@ -1193,14 +1193,14 @@ fn main() {
                         if let Err(e) = with_webview_retry("起 APP 端", || {
                             enter_internal_mode(app.handle())
                         }) {
-                            eprintln!("[nvwa] 起 APP 端失败，回落网页版：{e}");
+                            eprintln!("[a11] 起 APP 端失败，回落网页版：{e}");
                             if let Err(e2) =
                                 with_webview_retry("回落网页版", || open_main(app.handle()))
                             {
                                 // 回落也失败：不要擅自切设置窗（用户本来在 APP 模式，
                                 // 冷启动失败时切到设置页只会让人以为"界面坏了"）。
-                                // with_webview_retry 已尽力，交给托盘"打开 nvwa"再试。
-                                eprintln!("[nvwa] 回落网页版也失败：{e2}");
+                                // with_webview_retry 已尽力，交给托盘"打开 A11"再试。
+                                eprintln!("[a11] 回落网页版也失败：{e2}");
                                 health::log("APP 端与回落网页版建窗均失败，等待托盘手动重试");
                             } else {
                                 watch_label = Some("main".into());
@@ -1212,7 +1212,7 @@ fn main() {
                     }
                     StartMode::Web => {
                         if let Err(e) = with_webview_retry("打开网页版", || open_main(app.handle())) {
-                            eprintln!("[nvwa] 打开网页版失败：{e}");
+                            eprintln!("[a11] 打开网页版失败：{e}");
                             open_settings_window(app.handle());
                             watch_label = Some("settings".into());
                         } else {
@@ -1230,7 +1230,7 @@ fn main() {
 
             // 托盘：随时改服务器地址 / 重新打开 / 退出登录 / 退出程序
             let open_item =
-                MenuItem::with_id(app, "open-main", "打开 nvwa", true, None::<&str>)?;
+                MenuItem::with_id(app, "open-main", "打开 A11", true, None::<&str>)?;
             let settings_item =
                 MenuItem::with_id(app, "open-settings", "服务器设置…", true, None::<&str>)?;
             let md_item =
@@ -1238,20 +1238,20 @@ fn main() {
             let logout_item =
                 MenuItem::with_id(app, "logout", "退出登录", true, None::<&str>)?;
             let quit_item =
-                MenuItem::with_id(app, "quit", "退出 nvwa", true, None::<&str>)?;
+                MenuItem::with_id(app, "quit", "退出 A11", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
                 &[&open_item, &settings_item, &md_item, &logout_item, &quit_item],
             )?;
-            TrayIconBuilder::with_id("nvwa-tray")
+            TrayIconBuilder::with_id("a11-tray")
                 .icon(solid_icon())
-                .tooltip("nvwa · A11")
+                .tooltip("A11")
                 .menu(&menu)
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open-main" => {
                         if let Err(e) = open_main(app) {
-                            eprintln!("[nvwa] {e}");
+                            eprintln!("[a11] {e}");
                         }
                     }
                     "open-settings" => open_settings_window(app),
@@ -1265,7 +1265,7 @@ fn main() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("nvwa 启动失败");
+        .expect("A11 启动失败");
 }
 
 #[cfg(test)]

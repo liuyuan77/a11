@@ -246,7 +246,7 @@ impl AppRuntime {
         // exe 默认取同目录 it_owner.exe，可用 A11_IT_OWNER_EXE 覆盖（测试/自定义部署）。
         let exe = std::env::var("A11_IT_OWNER_EXE").unwrap_or_else(|_| "it_owner.exe".into());
         if let Err(e) = host.register(std::sync::Arc::new(a11_plugin::ExternalPlugin::it_owner(exe))) {
-            eprintln!("[nvwa] 注册 it_owner 插件失败：{e}");
+            eprintln!("[a11] 注册 it_owner 插件失败：{e}");
         }
         Self {
             bridge: Mutex::new(None),

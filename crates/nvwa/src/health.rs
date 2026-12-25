@@ -8,12 +8,12 @@
 //! （机器上可能有别的 WebView2 应用，会误判为健康）。按父子关系建表后从本 PID 向下遍历。
 //!
 //! 自愈：采样两次仍无渲染进程 → 由调用方关闭并重建窗口（最多 3 次）；
-//! 全程写 `nvwa_lifecycle.log`，不再静默白屏。
+//! 全程写 `a11_lifecycle.log`，不再静默白屏。
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-/// 生命周期日志：与 exe 同级的 nvwa_lifecycle.log（追加写，便于事后诊断）。
+/// 生命周期日志：与 exe 同级的 a11_lifecycle.log（追加写，便于事后诊断）。
 pub fn log(line: &str) {
     let path = lifecycle_log_path();
     let stamp = a11::util::datetime_iso(a11::util::datetime_i64());
@@ -22,14 +22,14 @@ pub fn log(line: &str) {
         use std::io::Write;
         let _ = f.write_all(text.as_bytes());
     }
-    eprintln!("[nvwa-lifecycle] {line}");
+    eprintln!("[a11-lifecycle] {line}");
 }
 
 fn lifecycle_log_path() -> PathBuf {
     std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|d| d.join("nvwa_lifecycle.log")))
-        .unwrap_or_else(|| PathBuf::from("nvwa_lifecycle.log"))
+        .and_then(|p| p.parent().map(|d| d.join("a11_lifecycle.log")))
+        .unwrap_or_else(|| PathBuf::from("a11_lifecycle.log"))
 }
 
 #[cfg(windows)]
