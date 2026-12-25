@@ -454,63 +454,104 @@ fn grant_ready(app: &AppHandle, bridge: Bridge, verdict: DeviceVerdict, s: Setti
     });
 }
 
+/// 正常心跳起步间隔：60000ms（1 分钟）。连续正常认可逐次翻倍，
+/// 上限取离线凭据期限的一半（严格不超过凭据期限，并留出失联恢复窗口），
+/// 任何异常立刻复位到起步值——避免正常 hello 每分钟刷爆 terminals.audit 的 50 条上限。
+const HEARTBEAT_BASE_MS: u64 = 60_000;
+
+/// 计算下一轮心跳间隔（纯函数，便于单测）。
+/// `healthy` 仅在设备 confirmed、非 review、允许离线且终端 id 未变时为真。
+fn next_heartbeat_interval(current_ms: u64, healthy: bool, offline_valid_days: i64) -> u64 {
+    if !healthy {
+        return HEARTBEAT_BASE_MS;
+    }
+    let cap = (days_to_ms(offline_valid_days) / 2).max(HEARTBEAT_BASE_MS as i64) as u64;
+    current_ms.saturating_mul(2).min(cap)
+}
+
 /// APP 端心跳（后台线程，全程不阻塞 UI）：定时探测服务器维持离线资格。
-/// - 在线认可 → 重新获取认证、续期凭据（Reset 约定时间）；
+/// - 在线认可 → 重新获取认证、续期凭据（Reset 约定时间），间隔翻倍；
 /// - 服务器明确否决 → 清凭据、切回网页版；
-/// - 失联 → 不算否决，约定时间内保持 APP 端，超时才切断。
-/// 探测间隔取 60s；首次探测立即执行，之后休眠。
+/// - 失联 → 不算否决，约定时间内保持 APP 端，超时才切断，间隔复位 60000ms。
+/// 起步 60000ms；首次探测前先休眠一个起步间隔，之后按健康度退避/复位。
 fn spawn_heartbeat(app: AppHandle, s: Settings) {
     if HEARTBEAT_RUNNING.swap(true, Ordering::SeqCst) {
         return; // 已有一条心跳在跑
     }
-    std::thread::spawn(move || loop {
-        std::thread::sleep(std::time::Duration::from_secs(60));
+    std::thread::spawn(move || {
+        let mut interval_ms = HEARTBEAT_BASE_MS;
+        let mut last_terminal_id: Option<String> = None;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(interval_ms));
 
-        let now = a11::util::datetime_i64();
-        let grant = OfflineGrant::load();
-        // 一次握手拿到三态：失联(Err) / 被否(Ok 但 !approved) / 认可(Ok 且 approved)。
-        // 认可时把结论带出来供续期复用，避免第二次握手。
-        let probe_result = Bridge::new(&s.server_url, s.trust_self_signed)
-            .and_then(|b| b.verify_device(&local_terminal().client_msg()));
-        let approved: Option<DeviceVerdict> = match &probe_result {
-            Ok(v) if v.approved => Some(v.clone()),
-            Ok(v) => {
-                eprintln!("[nvwa] 心跳：设备未认可（status={}）", v.status);
-                None
-            }
-            Err(e) => {
-                eprintln!("[nvwa] 心跳失联（不切断）：{e}");
-                None
-            }
-        };
-        let probe = match (&probe_result, &approved) {
-            (_, Some(_)) => Probe::Approved,
-            (Ok(_), None) => Probe::Denied,
-            (Err(_), None) => Probe::Offline,
-        };
-        let action = decide_beat(grant.as_ref(), probe, &s.server_url, now);
-        match action {
-            BeatAction::Keep => {}
-            BeatAction::Renew => {
-                // 在线重新获取认证：用刚拿到的结论续期，重置约定时间。
-                if let Some(v) = approved {
-                    persist_device_id(&v);
-                    let g = OfflineGrant::issue(&v, &s.server_url, days_to_ms(s.offline_valid_days), now);
-                    if let Err(e) = g.save() {
-                        eprintln!("[nvwa] 心跳续期失败：{e}");
-                    }
-                    app.state::<AppRuntime>().set_verdict(v);
+            let now = a11::util::datetime_i64();
+            let grant = OfflineGrant::load();
+            // 一次握手拿到三态：失联(Err) / 被否(Ok 但 !approved) / 认可(Ok 且 approved)。
+            // 认可时把结论带出来供续期复用，避免第二次握手。
+            let probe_result = Bridge::new(&s.server_url, s.trust_self_signed)
+                .and_then(|b| b.verify_device(&local_terminal().client_msg()));
+            let approved: Option<DeviceVerdict> = match &probe_result {
+                Ok(v) if v.approved => Some(v.clone()),
+                Ok(v) => {
+                    eprintln!("[nvwa] 心跳：设备未认可（status={}）", v.status);
+                    None
                 }
-            }
-            BeatAction::Cut => {
-                eprintln!("[nvwa] 心跳切断：设备被否或凭据超时，退回网页版");
-                OfflineGrant::clear();
-                app.state::<AppRuntime>().clear_verdict();
-                let app2 = app.clone();
-                let s2 = s.clone();
-                let _ = app.run_on_main_thread(move || enter_web_mode(&app2, &s2));
-                HEARTBEAT_RUNNING.store(false, Ordering::SeqCst);
-                return;
+                Err(e) => {
+                    eprintln!("[nvwa] 心跳失联（不切断）：{e}");
+                    None
+                }
+            };
+            let probe = match (&probe_result, &approved) {
+                (_, Some(_)) => Probe::Approved,
+                (Ok(_), None) => Probe::Denied,
+                (Err(_), None) => Probe::Offline,
+            };
+            let action = decide_beat(grant.as_ref(), probe, &s.server_url, now);
+            // 仅 confirmed、非 review、允许离线且终端 id 未变算「正常」：间隔翻倍；
+            // 失联 / 被否 / 待核实 / 终端变更立刻复位 60000ms 高频探测。
+            let healthy = match &approved {
+                Some(v) => {
+                    let same_terminal = last_terminal_id
+                        .as_deref()
+                        .map_or(true, |id| id == v.terminal_id);
+                    last_terminal_id = Some(v.terminal_id.clone());
+                    !v.review && v.offline_allowed && same_terminal
+                }
+                None => false,
+            };
+            interval_ms = next_heartbeat_interval(interval_ms, healthy, s.offline_valid_days);
+            eprintln!(
+                "[nvwa] 心跳下次间隔 {}ms（healthy={}）",
+                interval_ms, healthy
+            );
+            match action {
+                BeatAction::Keep => {}
+                BeatAction::Renew => {
+                    // 在线重新获取认证：用刚拿到的结论续期，重置约定时间。
+                    if let Some(v) = approved {
+                        persist_device_id(&v);
+                        let g = OfflineGrant::issue(
+                            &v,
+                            &s.server_url,
+                            days_to_ms(s.offline_valid_days),
+                            now,
+                        );
+                        if let Err(e) = g.save() {
+                            eprintln!("[nvwa] 心跳续期失败：{e}");
+                        }
+                        app.state::<AppRuntime>().set_verdict(v);
+                    }
+                }
+                BeatAction::Cut => {
+                    eprintln!("[nvwa] 心跳切断：设备被否或凭据超时，退回网页版");
+                    OfflineGrant::clear();
+                    app.state::<AppRuntime>().clear_verdict();
+                    let app2 = app.clone();
+                    let s2 = s.clone();
+                    let _ = app.run_on_main_thread(move || enter_web_mode(&app2, &s2));
+                    HEARTBEAT_RUNNING.store(false, Ordering::SeqCst);
+                    return;
+                }
             }
         }
     });
@@ -1229,7 +1270,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::should_exit_on_close;
+    use super::{next_heartbeat_interval, should_exit_on_close, HEARTBEAT_BASE_MS};
 
     /// 外链壳是唯一主窗 → 点 X 退出。
     #[test]
@@ -1273,5 +1314,26 @@ mod tests {
     fn close_unknown_label_keeps_running() {
         assert!(!should_exit_on_close("other", true, false));
         assert!(!should_exit_on_close("other", false, false));
+    }
+
+    /// 正常心跳从 60000ms 起步逐次翻倍，封顶在离线凭据期限的一半（严格低于期限）。
+    #[test]
+    fn heartbeat_backoff_doubles_and_caps_below_grant() {
+        let days = 7;
+        let cap = 7 * 24 * 3600 * 1000 / 2;
+        assert_eq!(next_heartbeat_interval(HEARTBEAT_BASE_MS, true, days), 120_000);
+        assert_eq!(next_heartbeat_interval(120_000, true, days), 240_000);
+        assert_eq!(next_heartbeat_interval(cap, true, days), cap);
+        assert_eq!(next_heartbeat_interval(cap * 4, true, days), cap);
+        assert!(cap < 7 * 24 * 3600 * 1000, "上限须严格小于离线凭据期限");
+        // 凭据期限为 0 / 极短时也不把间隔压到起步值以下。
+        assert_eq!(next_heartbeat_interval(HEARTBEAT_BASE_MS, true, 0), HEARTBEAT_BASE_MS);
+    }
+
+    /// 任何异常立刻复位到 60000ms。
+    #[test]
+    fn heartbeat_backoff_resets_on_abnormal() {
+        assert_eq!(next_heartbeat_interval(3600_000, false, 7), HEARTBEAT_BASE_MS);
+        assert_eq!(next_heartbeat_interval(HEARTBEAT_BASE_MS, false, 7), HEARTBEAT_BASE_MS);
     }
 }
