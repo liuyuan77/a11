@@ -147,8 +147,21 @@ fn hr_payload(conn: &Connection, user_id: i64) -> Result<serde_json::Value> {
 /// 指纹必须随 IT 包上传：`project_sources` 只从链库投影中心库，服务器不读 IT 源库；
 /// 缺了这两组，中心库 `terminal_macs`/`terminal_disks` 永远是空的，设备认证态无法闭合。
 fn it_payload(conn: &Connection, terminal_id: i64) -> Result<serde_json::Value> {
-    let terminal = row_json(conn, "SELECT * FROM terminals WHERE id=?1", params![terminal_id])?
+    let mut terminal = row_json(conn, "SELECT * FROM terminals WHERE id=?1", params![terminal_id])?
         .ok_or_else(|| anyhow!("IT 库里没有这台设备：{terminal_id}"))?;
+    // 库内 machine_guid / system_uuid 是 16 字节小端 BLOB，row_json 把它原样转成
+    // 「小端字节的十六进制串」；而投影端 guid_text_to_blob 把 32 位 hex 当标准 GUID
+    // 文本（大端位模式）解析再转小端，会把字节序反转，导致中心库终端 guid 与设备
+    // 握手值不一致、盘古首次带设备登录报「这台设备尚未登记」。打包前还原成标准 GUID 文本。
+    if let Some(obj) = terminal.as_object_mut() {
+        for key in ["machine_guid", "system_uuid"] {
+            if let Some(hex) = obj.get(key).and_then(|v| v.as_str()) {
+                if let Some(guid) = canonical_guid_from_le_hex(hex) {
+                    obj.insert(key.to_string(), serde_json::Value::from(guid));
+                }
+            }
+        }
+    }
     let asset = if table_exists(conn, "main", "it_assets") {
         row_json(
             conn,
@@ -183,6 +196,24 @@ fn it_payload(conn: &Connection, terminal_id: i64) -> Result<serde_json::Value> 
         "macs": macs,
         "disks": disks,
     }))
+}
+
+/// 16 字节小端 BLOB 的原始十六进制串 → 标准小写连字符 GUID 文本。
+pub fn canonical_guid_from_le_hex(hex: &str) -> Option<String> {
+    let digits: String = hex.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    if digits.len() != 32 {
+        return None;
+    }
+    let mut arr = [0u8; 16];
+    for (i, b) in arr.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&digits[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    let x = a11::I128::from_le_bytes(arr);
+    if x.is_zero() {
+        Some(String::new())
+    } else {
+        Some(x.to_guid())
+    }
 }
 
 /// 把一行查成 JSON（列名 → 值，BLOB 转十六进制串，其余按原生类型）。
@@ -551,6 +582,35 @@ mod tests {
         assert_eq!(changes.len(), 1); // 仅用户 100，0/1 占位号排除
         let v: serde_json::Value = serde_json::from_slice(&changes[0].payload).unwrap();
         assert_eq!(v["user"]["name"], "张三");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn it_payload_guid_text_projects_back_to_same_le_blob() {
+        let dir = std::env::temp_dir().join(format!("a11_it_guid_{}", a11::util::datetime_i64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("a11_it.db").to_string_lossy().into_owned();
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE terminals (id INTEGER PRIMARY KEY, machine_guid BLOB, system_uuid BLOB);",
+        ).unwrap();
+        // 真实机器 GUID 的小端 BLOB 口径：0ea3ea04-b02a-4155-a749-0e34802eca66
+        let guid = a11::I128::from_hex_strict("0ea3ea04b02a4155a7490e34802eca66").unwrap();
+        let le = guid.to_le_bytes().to_vec();
+        conn.execute(
+            "INSERT INTO terminals (id,machine_guid,system_uuid) VALUES (?1,?2,?3)",
+            a11::rusqlite::params![282321298210356i64, le.clone(), le.clone()],
+        ).unwrap();
+
+        let pkg = it_payload(&conn, 282321298210356).unwrap();
+        let text = pkg["terminal"]["machine_guid"].as_str().unwrap();
+        assert_eq!(text, "0ea3ea04-b02a-4155-a749-0e34802eca66");
+        // 投影端 guid_text_to_blob 必须还原出同一小端 BLOB（字节序不能反转）
+        assert_eq!(a11::util::guid_text_to_blob(text), le);
+        assert_eq!(
+            a11::util::guid_text_to_blob(pkg["terminal"]["system_uuid"].as_str().unwrap()),
+            le
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
