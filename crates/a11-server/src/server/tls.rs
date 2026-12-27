@@ -105,7 +105,7 @@ pub(crate) fn ensure_cert(cert_path: &str, key_path: &str) -> Result<()> {
     Ok(())
 }
 
-/// 加载证书并构建 rustls 服务端配置（TLS 1.2 + 1.3）。
+/// 加载证书并构建 rustls A11服务配置（TLS 1.2 + 1.3）。
 pub(crate) fn server_config(cert_path: &str, key_path: &str) -> Result<Arc<rustls::ServerConfig>> {
     let certs: Vec<_> = rustls_pemfile::certs(&mut BufReader::new(
         std::fs::File::open(cert_path).with_context(|| format!("打开证书失败: {cert_path}"))?,

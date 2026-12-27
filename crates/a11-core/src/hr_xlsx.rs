@@ -1,6 +1,6 @@
 //! 花名册 Excel → 人事表导入（仅 `roster` feature，仅盘古调用）
 //!
-//! 归责：**导入是盘古的事**（开天期 HR = 盘古），女娲只在导入好的表上录入。
+//! 归责：**导入是盘古的事**（开天期 HR = 盘古），A11桌面只在导入好的表上录入。
 //! 依赖 `roster::parse_roster` / `write_users` 先建好 users 与 departments 树；
 //! 本模块按姓名关联 user_id，再写 hr_staff / hr_change / hr_position / hr_contract / hr_certificate，
 //! 并把历史离职者归档到 hr_leave。

@@ -2,19 +2,19 @@
    资源绑定 — 拥有人登录后，把「还没指定修改终端的资源」勾到本机
    ------------------------------------------------------------
    设备经 IT 确认入库后，由本人决定哪些资源用这台机器改：
-   没绑定就没有写权（服务端不再偷偷取「名下第一台设备」）。
+   没绑定就没有写权（A11服务不再偷偷取「名下第一台设备」）。
    浏览器直连拿不到设备身份（window.__A11_MACHINE_GUID__ 为空），
-   只提示去女娲客户端绑定；女娲注入后弹勾选面板。
+   只提示去A11桌面绑定；A11桌面注入后弹勾选面板。
    ============================================================ */
 
-/** 当前设备 id（女娲壳注入；浏览器直连为空） */
+/** 当前设备 id（A11桌面壳注入；浏览器直连为空） */
 function currentDeviceId() {
   return (typeof window !== 'undefined' && window.__A11_MACHINE_GUID__) || '';
 }
 
-/** 登录后调用：有未绑定资源就提示（女娲里弹面板，浏览器里只提示）。 */
+/** 登录后调用：有未绑定资源就提示（A11桌面里弹面板，浏览器里只提示）。 */
 async function maybePromptResourceBinding() {
-  // 只读会话（被授权使用他人设备 / 设备未确认）不提示：绑定被服务端闸门拦住，
+  // 只读会话（被授权使用他人设备 / 设备未确认）不提示：绑定被A11服务闸门拦住，
   // 弹面板只会让用户反复失败（写权唯一属设备拥有人）。
   if (typeof S !== 'undefined' && S.device && S.device.read_only) return;
   let list = [];
@@ -22,12 +22,12 @@ async function maybePromptResourceBinding() {
     const r = await invoke('list_unbound_resources', {});
     list = (r && r.resources) || [];
   } catch (e) {
-    return; // 服务端不支持 / 未登录：静默，不影响主流程
+    return; // A11服务不支持 / 未登录：静默，不影响主流程
   }
   if (!list.length) return;
   const dev = currentDeviceId();
   if (!dev) {
-    toast('有 ' + list.length + ' 个资源还没绑定修改终端，请在女娲客户端登录后绑定', 'warn');
+    toast('有 ' + list.length + ' 个资源还没绑定修改终端，请在A11桌面登录后绑定', 'warn');
     return;
   }
   showBindPanel(list, dev);

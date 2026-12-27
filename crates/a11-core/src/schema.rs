@@ -97,7 +97,7 @@ pub const IDENTITY_SCHEMA: &str = "PRAGMA journal_mode=WAL;
             capacity TEXT NOT NULL DEFAULT '',       -- 单盘容量显示值（数值规正，如 1TB / 256GB SSD）
             disk_type INTEGER NOT NULL DEFAULT 0     -- 枚举：0=机械（默认），1=固态
          );
-         -- 运行日志：盘古建库时写第一条建库审计，服务端后续日志接着写同一张表。
+         -- 运行日志：盘古建库时写第一条建库审计，A11服务后续日志接着写同一张表。
          -- id 为领域 Id（高 14 位日志类型 kind + 低 48 位内部时间毫秒，无独立 ts 列）。
          CREATE TABLE IF NOT EXISTS app_log (
              id INTEGER PRIMARY KEY,
@@ -276,7 +276,7 @@ pub const HR_SCHEMA: &str = "
 /// 资源模型表（流程/授权/资源）建在中心 main；运行日志 app_log 的运行副本亦在 main，
 /// 真源迁往信息中心 a11_info.db（下一批切 SQL 前缀）。建表权始终在盘古。
 
-/// 唯一性索引（盘古建库时创建；服务端不建索引）。
+/// 唯一性索引（盘古建库时创建；A11服务不建索引）。
 pub const INDEX_SCHEMA: &str = "
          CREATE INDEX IF NOT EXISTS idx_users_name ON users(name);
          CREATE INDEX IF NOT EXISTS idx_departments_parent ON departments(parent_id);
@@ -293,14 +293,14 @@ pub const RESOURCE_SCHEMA_SLIM: &str = "";
 /// 资源模型表（建在资源调度中心 `main`，full / slim 两版共用）。
 ///
 /// 2026-12-06 统一：这几张表是**结构**，建表权归盘古（`init_db_at` 统一执行），
-/// 服务端只校验存在性、只写数据。此前由 `flow_engine::ensure_tables` 在运行时
-/// 建表，等于服务端在资源调度中心里造结构，与「资源调度中心结构只在盘古定义」冲突。
+/// A11服务只校验存在性、只写数据。此前由 `flow_engine::ensure_tables` 在运行时
+/// 建表，等于A11服务在资源调度中心里造结构，与「资源调度中心结构只在盘古定义」冲突。
 ///
 /// - `server_info`：服务器实例自身的键值（`server_id` 固化于此，重启不变）；
 /// - `resource_types`：资源/流程类型（模板）。是**数据**，新增类型插一行即可，不占 IdKind；
 /// - `resources`：资源本体，`owner_id` 是归属**唯一真源**（增量只是搬运工，无权限概念）；
 /// - 流程单独立在 `a11_flow.db`（见 [`FLOW_SCHEMA`]），中心库只保留 `resource_migrations`
-///   六步移交状态机；流程单当前等待谁处理由 `flows.to_id` 表达。
+///   六步移交状态机；流程单本层名单由 `flow_targets`（`(owner_id,id,to_id)`）表达。
 pub const RESOURCE_MODEL_SCHEMA: &str = "
          CREATE TABLE IF NOT EXISTS server_info (
              k TEXT PRIMARY KEY,
@@ -330,7 +330,7 @@ pub const RESOURCE_MODEL_SCHEMA: &str = "
          CREATE UNIQUE INDEX IF NOT EXISTS idx_resources_ref
              ON resources(kind_id, ref_id) WHERE ref_id<>0;
          -- 资源移交单（六步协议的状态机）。id 与流程单 id 同值，一对一；
-         -- 单子当前等待谁处理由流程库 flows.to_id 表达（老终端 → 服务器 → 新终端），本表只记阶段与负载。
+         -- 单子本层目标由流程库 flow_targets 表达（老终端 → 服务器 → 新终端），本表只记阶段与负载。
          CREATE TABLE IF NOT EXISTS resource_migrations (
              id INTEGER PRIMARY KEY,             -- = flows.id（kind = Flow 0x0011）
              resource_id INTEGER NOT NULL,       -- 被移交的资源
@@ -364,7 +364,7 @@ pub const RESOURCE_MODEL_SCHEMA: &str = "
         CREATE INDEX IF NOT EXISTS idx_migrations_res
             ON resource_migrations(resource_id, stage);
         -- 流程单已独立到流程库 flow.flows（§九·补二，5 列单表）；旧 12 列
-        -- main.flows / flow_steps 于批次3 移除，服务端与盘古均不再建。
+        -- main.flows / flow_steps 于批次3 移除，A11服务与盘古均不再建。
         -- 待确认设备（用户 2026-12-06 定调：IT 不确认，设备不入库）。
          -- 握手只把采集结果写进这张暂存表，id 预分配但不占 terminals；
          -- IT 确认（resolve_flow）时才把行搬进 terminals / res.terminals 并定 owner。
@@ -413,7 +413,7 @@ pub const RESOURCE_MODEL_SCHEMA: &str = "
 /// 相对现行 `IDENTITY_SCHEMA` 的差异：
 /// - `terminals` 24 列 → 10 列：保留 4 认定锚点（id/machine_guid/system_uuid/cpu）
 ///   + 归属（owner/owner_suffix；部门走 department_members 反查）+ 状态审计（state/edit_mask/last_hello/audit）；
-/// - 14 个资产参数列外迁到资源库 `res.it_assets`（列集与现行一致，由服务端
+/// - 14 个资产参数列外迁到资源库 `res.it_assets`（列集与现行一致，由A11服务
 ///   `api_resource` 幂等建表、IT 增量投影写入；见定稿 4.3/7.2）；
 /// - `monitors` 整表外迁到 `res.monitors`（见 [`RESOURCE_SCHEMA_SLIM`]）；
 /// - `terminal_macs` / `terminal_disks` 保留（认定锚点表，不外迁）。
@@ -588,7 +588,7 @@ pub fn it_source_schema() -> String {
 
 /// 信息中心源库表结构（独立 db：`a11_info.db`，别名 `info`）。
 ///
-/// `app_log` 的真源：盘古建库写第一条建库审计，服务端续写，管理口/盘古预览读。
+/// `app_log` 的真源：盘古建库写第一条建库审计，A11服务续写，管理口/盘古预览读。
 /// id 为领域 Id（高 14 位日志类型 kind + 低 48 位时间毫秒）。
 /// 与中心库内同名表结构一致（第一批为兼容运行副本，字段逐字对齐）。
 pub const INFO_SCHEMA: &str = "
@@ -625,7 +625,7 @@ pub fn log_schema() -> String {
 /// `seq` 递增即链序，`target_user` 支持盘古定向分发。
 /// - `deltas_history`：全量包（`id` 起点为 0）到达时当前链整表归档；
 /// - `cursors`：按 (resource_id, principal_id) 记录读者游标，供跳号场景续读。
-/// 结构与服务端的增量读写（`api_resource` / `api_sync` / `api_dispatch`）共用同一份。
+/// 结构与A11服务的增量读写（`api_resource` / `api_sync` / `api_dispatch`）共用同一份。
 pub const CHAIN_SCHEMA: &str = "
          CREATE TABLE IF NOT EXISTS deltas (
              seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -663,26 +663,49 @@ pub fn chain_schema() -> String {
     qualify_create(CHAIN_SCHEMA, "chain")
 }
 
-/// 流程库建库 SQL：流程独立成库，且只一张表。
+/// 流程库建库 SQL：流程独立成库，流程单表 `flows` + 本层目标表 `flow_targets`
+/// + 回程表 `flow_returns`（返发起人的消息）。
 ///
-/// 字段顺序：`owner_id`（拥有人，置顶） / `id`（建单生成、自带创建时间 = 序号） /
-/// `type_id`（插件 id） / `to_id`（单子当前等待处理的对象，可为部门） / `payload`（关键内容）。
-/// 五字段与领域载体 [`crate::model::Flow`] 的线上形状一一对应；`id` 是完整
-/// Id（kind = Flow 0x0011），其余 id 亦为完整 Id，payload 为 UTF-8 文本。
-/// 流程单流转不留副本，无 state / seq / outcome / 时间轴表——闭环 = to_id 回到 owner，
-/// 终局 = 拥有人删单，回程 / 撤销都写进 payload。
+/// - `flows`：`owner_id + id` 才是完整流程 id（`id` 仅在 owner 域内编号，自带创建时间）；
+///   `type_id` 插件 id；`logic` 汇聚逻辑（`any` = 回 1 就过 / `all` = 都过才过）；
+///   `payload` 业务正文（服务器不解析）。
+/// - `flow_targets`：本层名单集合（一个目标一行，1 对 1 / 1 对多同表），过一个少一个；
+///   集合空即本层完。行随流程单一起删，不建时间轴、不留副本。
+/// - `flow_returns`：回程表（返发起人的消息独立成表），参考 `chain.deltas` 的全量包语义——
+///   每次变化写一份 0 全量包（`id='0'`、`next_id`=变化时刻 wire、`payload`=当前结果快照整包），
+///   同一流程只保留最新一份（`UNIQUE(owner_id, flow_id)`，旧稿直接替换，不留历史）。
+///   回程表不随流程单删除：流程闭环后终局快照仍留待发起人上线拉取，拉取后即消费清除。
 pub const FLOW_SCHEMA: &str = "
          CREATE TABLE IF NOT EXISTS flows (
-             owner_id INTEGER NOT NULL,         -- 拥有人（开单人，置顶）
-             id INTEGER PRIMARY KEY,            -- 建单生成（kind=Flow 0x0011），自带创建时间=序号
+             owner_id INTEGER NOT NULL,         -- 拥有人（开单人，完整流程 id 的组成部分）
+             id INTEGER NOT NULL,               -- 建单生成（kind=Flow 0x0011），owner 域内编号
              type_id INTEGER NOT NULL,          -- 插件 id（同资源类型作用）
-             to_id INTEGER NOT NULL,            -- 单子当前等待处理的对象（可为部门）
-             payload TEXT NOT NULL DEFAULT ''   -- 关键内容（UTF-8 文本）
+             logic TEXT NOT NULL DEFAULT 'all', -- 汇聚逻辑：any=回1就过，all=都过才过
+             payload TEXT NOT NULL DEFAULT '',  -- 业务正文（服务器不解析）
+             PRIMARY KEY (owner_id, id)
          );
-         CREATE INDEX IF NOT EXISTS idx_flows_to ON flows(to_id);
-         CREATE INDEX IF NOT EXISTS idx_flows_owner ON flows(owner_id);";
+         CREATE TABLE IF NOT EXISTS flow_targets (
+             owner_id INTEGER NOT NULL,         -- 所属流程单 owner_id
+             id INTEGER NOT NULL,               -- 所属流程单 id
+             to_id INTEGER NOT NULL,            -- 本层目标对象（一人一行；1 对 1 / 1 对多）
+             PRIMARY KEY (owner_id, id, to_id)
+         );
+         CREATE TABLE IF NOT EXISTS flow_returns (
+             seq INTEGER PRIMARY KEY AUTOINCREMENT, -- 链序（每次变化一份全量包）
+             owner_id INTEGER NOT NULL,         -- 回程收件人：发起人（流程 owner_id）
+             flow_id INTEGER NOT NULL,          -- 流程单 id（owner_id+flow_id = 完整流程 id）
+             id TEXT NOT NULL DEFAULT '0',      -- Delta 区间起点：全量包恒 '0'
+             next_id TEXT NOT NULL,             -- Delta 区间终点：变化时刻 wire
+             payload TEXT NOT NULL,             -- 当前结果快照整包（服务器不解析）
+             created_at INTEGER NOT NULL,
+             UNIQUE (owner_id, flow_id)
+         );
+         CREATE INDEX IF NOT EXISTS idx_flows_owner ON flows(owner_id);
+         CREATE INDEX IF NOT EXISTS idx_flows_type ON flows(type_id);
+         CREATE INDEX IF NOT EXISTS idx_flow_targets_to ON flow_targets(to_id);
+         CREATE INDEX IF NOT EXISTS idx_flow_returns_owner ON flow_returns(owner_id, seq);";
 
-/// 流程库建库 SQL（限定到 `flow` schema，单表 `flows`）。
+/// 流程库建库 SQL（限定到 `flow` schema，`flows` + `flow_targets` + `flow_returns`）。
 pub fn flow_schema() -> String {
     qualify_create(FLOW_SCHEMA, "flow")
 }

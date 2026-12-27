@@ -7,7 +7,7 @@
 //! - **内置 IdKind 不在此表**：User / Terminal / Resource / Server / Flow 等
 //!   完全集成在代码里，没有插件；本表只放"可插拔"的业务资源/流程类型。
 //! - **开天播种**：盘古建库时把标准类型写进 `main.resource_types`，用固定 id
-//!   （1/2/3…），与服务端 `flow_engine::type_id` 的 `INSERT OR IGNORE` 兼容——
+//!   （1/2/3…），与A11服务 `flow_engine::type_id` 的 `INSERT OR IGNORE` 兼容——
 //!   已有记录不会被覆盖。
 //!
 //! 存储策略：`storage_mode` 1=增量（过程物）/ 2=全量（结果物）。
@@ -19,7 +19,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 /// 标准资源类型：开天播种的固定清单。
 ///
 /// id 用固定小整数（非领域时间 id）：它们是类型模板，与实例 id 不同域；
-/// 服务端 `type_id` 按 code 查，命中即用这里的 id，不会重复播种。
+/// A11服务 `type_id` 按 code 查，命中即用这里的 id，不会重复播种。
 pub struct ResourceTypeSeed {
     pub id: i64,
     pub code: &'static str,
@@ -31,7 +31,7 @@ pub struct ResourceTypeSeed {
 ///
 /// 聊天正文以流程单 payload 在 flow 库在途缓存，网页端只读、投递到客户端即清
 /// （2026-12-18 定调）。取 5，接在四个资源大类 1/2/3/4 之后；消息流程单的
-/// `type_id` 恒为此号（服务端 `type_id()` 对 `chat` 特判，不走动态播种），网页端
+/// `type_id` 恒为此号（A11服务 `type_id()` 对 `chat` 特判，不走动态播种），网页端
 /// 据此只读 flow 库。与 IdKind 内置类型一样是代码常量，不占插件动态 id 空间。
 pub const RESOURCE_TYPE_CHAT: i64 = 5;
 
@@ -91,7 +91,7 @@ pub fn set_plugin_version(conn: &Connection, id: i64, version: u64) -> Result<()
     Ok(())
 }
 
-/// 列出全部资源类型（按 id 升序），供服务端下发清单、女娲按类型装载插件。
+/// 列出全部资源类型（按 id 升序），供A11服务下发清单、A11桌面按类型装载插件。
 pub fn list_resource_types(conn: &Connection) -> Result<Vec<(i64, String, String, i64, String)>> {
     let mut stmt = conn.prepare(
         "SELECT id, code, name, storage_mode, schema_json \

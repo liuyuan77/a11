@@ -13,7 +13,7 @@ const INTERNAL = typeof window !== 'undefined' && window.__A11_INTERNAL__ === tr
 
 /* ---------- A11 离线版：隐藏背景舞台的「配套工具」下载区 ----------
    外链网页版里这两个 chip 是浏览器用户获取客户端/采集器的有效入口，保留；
-   但 A11 离线版（内部页）用户已经在客户端内，「下载 A11 桌面 / 终端信息采集」
+   但 A11 离线版（内部页）用户已经在客户端内，「下载 A11桌面 / 终端信息采集」
    是摆设（点开只是本地副本下载），因此在内部页直接移除整块。 */
 if (INTERNAL && typeof document !== 'undefined') {
   const stageTools = document.querySelector('.stage-tools');
@@ -24,7 +24,7 @@ if (INTERNAL && typeof document !== 'undefined') {
    与 Rust 侧 `a11::system::SYSTEM_TZ_OFFSET_MS` 一个口径：北京时间 UTC+8。
    规则：**凡是对本机时间做格式化（toLocale*），必须显式带 timeZone**。
    不传 timeZone 就按浏览器所在时区显示——同一份数据换台机器就变成另一个时间，
-   这是最难排查的错。服务端下发的时间本身已是按系统时区格式化好的字符串，
+   这是最难排查的错。A11服务下发的时间本身已是按系统时区格式化好的字符串，
    前端直接显示即可，不要再用 Date 二次换算。 */
 const SYSTEM_TZ = 'Asia/Shanghai';
 const SYSTEM_TZ_LABEL = '北京时间（UTC+8）';
@@ -33,9 +33,9 @@ const SYSTEM_TZ_LABEL = '北京时间（UTC+8）';
    留空 = 与登录页同源（浏览器直连的默认方式）；
    填写完整地址（如 http://127.0.0.1:42024）= 所有 API 请求改走该实例。
    值持久化在 localStorage，刷新后仍有效；未来 Tauri 壳可复用同一入口。
-   重要：服务端目前未实装 CORS，跨源地址带 credentials 的请求会被浏览器拦截，
+   重要：A11服务目前未实装 CORS，跨源地址带 credentials 的请求会被浏览器拦截，
    因此 getApiBase() 会忽略一切与本页面不同源的历史值，强制回到同源直连。
-   待服务端支持 CORS 后，去掉同源校验即可恢复跨实例能力。 */
+   待A11服务支持 CORS 后，去掉同源校验即可恢复跨实例能力。 */
 const SERVER_KEY = 'a11_server_base';
 
 function getApiBase() {
@@ -106,14 +106,14 @@ async function probeServer(base) {
 }
 
 /**
- * 调用服务端命令：POST /api/cmd，请求体即一条 ClientMsg。
+ * 调用A11服务命令：POST /api/cmd，请求体即一条 ClientMsg。
  * 前端沿用 camelCase 参数名（userId / convId / memberIds），
  * 这里统一转为协议要求的 snake_case（user_id / conv_id / member_ids）。
  * 成功返回最后一条响应（可能为 null）；失败抛出错误消息字符串。
  */
 /** 把 /api/cmd 的响应统一分发：命令内事件（ready/messages/blocks/ok）不在
  *  /api/events 轮询队列里，必须在这里交给 handleEvent，否则登录态、历史消息、
- *  增量都到不了界面。广播类事件由服务端 send_to 单独投递，不在 responses 里。 */
+ *  增量都到不了界面。广播类事件由A11服务 send_to 单独投递，不在 responses 里。 */
 function dispatchResponses(data) {
   if (!data.ok) throw data.error || '请求失败';
   const list = Array.isArray(data.responses) ? data.responses : [];
@@ -147,7 +147,7 @@ async function invokeEvents(cmd, args = {}) {
   return invoke(cmd, args);
 }
 
-/** 轮询服务端事件：内部页面走桥，外链壳走 GET /api/events，返回 ServerMsg 数组 */
+/** 轮询A11服务事件：内部页面走桥，外链壳走 GET /api/events，返回 ServerMsg 数组 */
 async function takeEvents() {
   if (INTERNAL) {
     const raw = await window.__TAURI__.core.invoke('bridge_events');
@@ -210,8 +210,8 @@ async function hrSave() {
 
 /* ---------- IT 终端确认流程：上传 Delta（仅内部页面，本地命令） ----------
    这是 A11 本地 Tauri 命令（ResolveFlow），
-   不是服务端 /api/cmd 命令——必须直连 window.__TAURI__.core.invoke，
-   若走通用 invoke() 会被转发到服务端当成未知 cmd 报「协议格式错误」。 */
+   不是A11服务 /api/cmd 命令——必须直连 window.__TAURI__.core.invoke，
+   若走通用 invoke() 会被转发到A11服务当成未知 cmd 报「协议格式错误」。 */
 async function itFlowUpload(flowId, owner) {
   if (!INTERNAL || !window.__TAURI__) throw 'IT 流程上传仅在 A11 客户端内部页面可用';
   return window.__TAURI__.core.invoke('it_flow_upload', { flowId, owner });

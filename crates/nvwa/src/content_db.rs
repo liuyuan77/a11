@@ -9,11 +9,11 @@
 //! # 表与游标
 //!
 //! - `blocks`：原样存线上增量（resource_id 锚点 + 增量 id 主键），保留原文，投影可重建；
-//! - `cursors`：每个锚点资源的最后链序号。**定向增量会让序号跳号**，游标只能由服务端
+//! - `cursors`：每个锚点资源的最后链序号。**定向增量会让序号跳号**，游标只能由A11服务
 //!   回传（`HrDeltas.cursor`），不能自己数增量个数；
 //! - `hr_person` / `it_device`：投影表，界面直接读这两张，不解析 JSON。
 //!
-//! 去 scope 后分区键统一为广义资源锚点 i64（HR/IT），与服务端 `chain.deltas.resource_id`
+//! 去 scope 后分区键统一为广义资源锚点 i64（HR/IT），与A11服务 `chain.deltas.resource_id`
 //! 同一维度；scope 字符串彻底退场。
 //!
 //! # 落库节奏
@@ -98,7 +98,7 @@ pub fn cursor(resource_id: i64) -> Result<String, String> {
 
 /// 落一批增量：存原文 + 推进游标 + 重建投影（单事务，宁缺勿脏）。
 ///
-/// `cursor` 是服务端回传的本次最后链序号；为空表示这批没有新的增量，只更新投影。
+/// `cursor` 是A11服务回传的本次最后链序号；为空表示这批没有新的增量，只更新投影。
 pub fn save_blocks(resource_id: i64, blocks: &[Value], cursor: &str) -> Result<usize, String> {
     let mut conn = open()?;
     save_blocks_conn(&mut conn, resource_id, blocks, cursor)
@@ -343,7 +343,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["name"], "张三");
         assert_eq!(rows[0]["dept"], "IT部");
-        // 游标按服务端回传的序号记，不靠增量数
+        // 游标按A11服务回传的序号记，不靠增量数
         let cur: i64 = c
             .query_row(
                 "SELECT last_seq FROM cursors WHERE resource_id=?1",

@@ -2,7 +2,7 @@
 //!
 //! # 为什么需要它
 //!
-//! it_owner 是独立 exe，女娲不能（也不该）依赖它的重型语义栈（fastembed / calamine /
+//! it_owner 是独立 exe，A11桌面不能（也不该）依赖它的重型语义栈（fastembed / calamine /
 //! eframe）。宿主侧只持有一份"外挂描述"——实现同一个 [`Plugin`] trait，但内部记录的
 //! 是 exe 路径与受管启动方式，真正的计算在对面进程完成。
 //!

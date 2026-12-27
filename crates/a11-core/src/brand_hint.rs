@@ -3,7 +3,7 @@
 //! 设计约束（2026-12-20 用户定调）：
 //! - 品牌统一英文标准名（LENOVO / Dell / HP…），与 `a11-semantic::brand` 同源；
 //! - 预判 = 词典冷启动 + IT 确认判例反馈（k-NN 实例学习思想）；
-//! - 不依赖 ONNX / regex：女娲(nvwa) 不能背 a11-semantic 的模型依赖；品牌是短串，
+//! - 不依赖 ONNX / regex：A11桌面(nvwa) 不能背 a11-semantic 的模型依赖；品牌是短串，
 //!   字符 bigram 相似度足够，无需 embedding；
 //! - 三档背景色（2026-12-20 用户定调，色值取旧 pc_ledger 标记结构体）：
 //!   `safe`(绿，肯定/安全) / `caution`(黄，需复核) / `danger`(红，规则认不出的新写法)。

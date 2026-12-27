@@ -9,7 +9,7 @@
 //!   上传成功才清空队列；失败保留，下次可重试。
 //!
 //! 队列存 exe 同目录 `a11_hr_actions.db`（绿色便携，独立于通讯录副本库
-//! 与服务端资源调度中心）。写权设备 id 由调用方从本机指纹取 machine_guid 传入。
+//! 与A11服务资源调度中心）。写权设备 id 由调用方从本机指纹取 machine_guid 传入。
 
 use std::path::PathBuf;
 
@@ -109,7 +109,7 @@ pub fn compress_pending() -> Result<(a11::model::Delta, usize), String> {
         actions.push(HrAction { op: ChangeOp::from_u8(*op).unwrap(), resource: resource.clone(), fields: fmap });
     }
     // 区间坐标：start = 队列最小 seq 对应的时间不可得，这里用 "0" 保留给全量包；
-    // 增量 start 用当前时间，next_id 用 start 后 +1（增量坐标只作单调标识，链序另由服务端 seq 维护）。
+    // 增量 start 用当前时间，next_id 用 start 后 +1（增量坐标只作单调标识，链序另由A11服务 seq 维护）。
     let now = a11::util::datetime_i64();
     let start = now.to_string();
     let next_id = (now + 1).to_string();

@@ -1,4 +1,4 @@
-//! a11 共享库：客户端与服务端共用的领域模型与线路协议。
+//! a11 共享库：客户端与A11服务共用的领域模型与线路协议。
 //!
 //! 领域内核按 `D:\source\a11\src-tauri\bridge` 的既有设计移植到 `model/`。
 //! 内核内部沿用 `crate::id` / `crate::principal` / `crate::sync` 这类根级引用；
@@ -36,7 +36,7 @@ pub mod area_code;
 pub mod hr_views;
 pub mod hr_import;
 pub mod hr_sync;
-// IT 终端确认流程：FlowDraft 解析 / 24 列字段 / 保存与暂存（女娲网页版编辑器使用）
+// IT 终端确认流程：FlowDraft 解析 / 24 列字段 / 保存与暂存（A11桌面网页版编辑器使用）
 pub mod it_flow;
 // CPU 型号简化判例：动态适配 Intel 各代 / AMD 格式，规则保守兜底 + IT 反馈闭环
 pub mod cpu_hint;

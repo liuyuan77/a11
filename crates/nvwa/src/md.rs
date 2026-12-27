@@ -1,6 +1,6 @@
-//! 女娲 Markdown 编辑器：文件对话框 + 本地读写。
+//! A11桌面 Markdown 编辑器：文件对话框 + 本地读写。
 //!
-//! 渲染逻辑已下沉到共享内核 `a11::md`（服务端网页版复用同一套），
+//! 渲染逻辑已下沉到共享内核 `a11::md`（A11服务网页版复用同一套），
 //! 这里 re-export `Rendered` 供 Tauri 命令签名使用，`render_markdown` 由内核提供。
 
 pub use a11::md::{render_markdown, Rendered};

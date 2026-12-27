@@ -156,7 +156,7 @@ pub(crate) fn handle_msg(
         }
         ClientMsg::PullIdentityDelta {} => api_resource::pull_identity_block_for(state, session),
 
-        // 资源类型清单（女娲按 resource_types.id 装载插件；只读，无需写闸门）
+        // 资源类型清单（A11桌面按 resource_types.id 装载插件；只读，无需写闸门）
         ClientMsg::ListResourceTypes {} => api_resource::list_resource_types(state),
         // 插件全量修改包分发（按权限过滤 + 版本差量；供两阶段同步启用）
         ClientMsg::PullPluginPackages { local } => {
@@ -207,12 +207,13 @@ pub(crate) fn handle_msg(
             api_dispatch::ack_dispatch(state, session, &flow_id)
         }
         // 部门公告：一张流程单 + 同层级并行签收
-        ClientMsg::SendNotice { dept_id, content } => {
-            api_notice::send_notice(state, session, &dept_id, &content)
+        ClientMsg::SendNotice { dept_id, content, logic } => {
+            api_notice::send_notice(state, session, &dept_id, &content, &logic)
         }
         ClientMsg::AckNotice { message_id } => api_notice::ack_notice(state, session, &message_id),
         ClientMsg::CloseNotice { message_id } => api_notice::close_notice(state, session, &message_id),
         ClientMsg::PullNotices {} => api_notice::pull_notices(state, session),
+        ClientMsg::PullReturns {} => api_notice::pull_returns(state, session),
 
         // 服务器文档（md）：网页版查看/编辑，需登录
         ClientMsg::MdList {} => api_md::md_list(session),

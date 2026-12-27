@@ -59,7 +59,7 @@ pub(crate) struct Session {
     uid: Mutex<Option<String>>,
     /// 本次登录绑定的设备；1 号匿名通道（asset）没有设备
     device: Mutex<Option<DeviceCtx>>,
-    /// 未被轮询走的服务端事件
+    /// 未被轮询走的A11服务事件
     events: Mutex<Vec<ServerMsg>>,
     /// 最近一次活跃时间（用于空闲过期清理）
     last_active: Mutex<Instant>,

@@ -1,7 +1,7 @@
 //! 实体聚合与线上视图
 //!
 //! 领域实体（User / Group / Terminal / Relation）定义在 `principal`，
-//! 这里给出消息实体与「服务端 → 前端」的会话视图。
+//! 这里给出消息实体与「A11服务 → 前端」的会话视图。
 //!
 //! # 线上 id 为什么是字符串
 //!
@@ -55,7 +55,7 @@ pub fn block_id_to_wire(raw: i64) -> String {
 
 /// 裸字节 → base64 串（标准字母表带 padding）。
 ///
-/// **当前全仓无调用点**：女娲走 HTTPS + `ClientMsg` JSON（与 web 端同一协议），
+/// **当前全仓无调用点**：A11桌面走 HTTPS + `ClientMsg` JSON（与 web 端同一协议），
 /// payload 同样是 UTF-8 文本、不需要 base64，原样透传见 `sync::Delta`。
 /// 只有 `id`/`next_id`/`resource_id` 三个句柄走 base64（见 `block_id_to_wire`），
 /// 目的是绕开 JS `Number` 精度，与 payload 无关。
@@ -106,7 +106,7 @@ pub struct NoticeMeta {
     pub ack_done: bool,
 }
 
-/// 服务端下发的会话视图。
+/// A11服务下发的会话视图。
 ///
 /// 领域上会话就是 Group（id + name），成员由 Relation 表达；
 /// 这里把成员 id 一并下发，供前端展示会话名与成员数。

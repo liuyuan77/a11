@@ -2,7 +2,7 @@
 #
 # 单一 CLI 入口（it_owner.exe），核心链路在 lib.rs；
 # 独立 GUI（原 it_owner-gui）已于 2026-12-24 弃用并从代码/发版链移除，
-# 女娲内 IT 编辑改用网页三列表单（it_draft_load / it_draft_save，底层复用 a11::it_flow）。
+# A11桌面内 IT 编辑改用网页三列表单（it_draft_load / it_draft_save，底层复用 a11::it_flow）。
 # 与 collector（原 asset）完全隔离：不依赖 a11-terminal 采集、不上传、不碰 nvwa。
 #
 # 链路：读 Excel → 字段语义对齐 → 品牌型号归一 → 置信度标记 → 导出标准表 / 报告。

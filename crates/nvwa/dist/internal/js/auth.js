@@ -4,7 +4,7 @@
 
 /* ---------- 工号输入：4 位一组显示（借鉴手机号分段记忆规则） ----------
    纯数字内容自动按 4 位分组（8501 2345 6789），粘贴/输入均实时格式化；
-   提交前去掉全部分隔符，服务端只见纯数字。
+   提交前去掉全部分隔符，A11服务只见纯数字。
    登录标识已彻底单一化（2026-11-28 定稿）：仅认工号，姓名/邮箱/手机号/身份证
    旧标识已关闭。 */
 const GROUP_SEP = ' ';
@@ -28,8 +28,8 @@ $('btn-login').onclick = async () => {
   try {
     // 应用并持久化折叠区里的服务器地址；留空 = 同源直连当前服务器
     setApiBase($('server').value);
-    // 设备身份是登录的必要条件（用户 2026-12-07 定调）：女娲壳注入 MachineGuid，
-    // 浏览器直连没有这个值，服务端会拒绝登录。
+    // 设备身份是登录的必要条件（用户 2026-12-07 定调）：A11桌面壳注入 MachineGuid，
+    // 浏览器直连没有这个值，A11服务会拒绝登录。
     const dev = (typeof window !== 'undefined' && window.__A11_MACHINE_GUID__) || '';
     await invokeEvents('login', {
       id: $('user').value.replace(/[\s\-]/g, '').trim(),
@@ -50,7 +50,7 @@ $('pass').onkeydown = e => {
 };
 
 /* ---------- 忘记密码 ---------- */
-/* 当前无邮箱/短信渠道，找回流程需服务端支持；这里提供联系管理员的占位弹层 */
+/* 当前无邮箱/短信渠道，找回流程需A11服务支持；这里提供联系管理员的占位弹层 */
 $('btn-forgot').onclick = () => { $('forgot-mask').style.display = 'flex'; };
 $('forgot-ok').onclick = () => { $('forgot-mask').style.display = 'none'; };
 $('forgot-mask').onclick = e => {
@@ -59,7 +59,7 @@ $('forgot-mask').onclick = e => {
 
 /* ---------- 服务器地址：回填 / 连通性自检 / 恢复直连 ----------
    能力保留但默认折叠。历史残留的跨源或已关闭实例地址会让带 Cookie 的登录请求
-   被浏览器拦截（服务端当前未实装 CORS）：core.js 的 getApiBase() 已忽略跨源值，
+   被浏览器拦截（A11服务当前未实装 CORS）：core.js 的 getApiBase() 已忽略跨源值，
    index.html 的内联迁移脚本会清掉旧设置。这里补充自检与可操作的提示。 */
 (function initServerField() {
   const el = $('server');
@@ -87,7 +87,7 @@ $('forgot-mask').onclick = e => {
     setApiBase(raw);
     const applied = getApiBase();
     if (raw && !applied) {
-      render('', `已忽略 ${raw}：当前服务端未开启跨域，只能连接与本页面同源的服务器（${location.origin}）。`, 'warn');
+      render('', `已忽略 ${raw}：当前A11服务未开启跨域，只能连接与本页面同源的服务器（${location.origin}）。`, 'warn');
     } else {
       render(applied, '');
     }

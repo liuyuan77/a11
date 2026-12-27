@@ -13,7 +13,7 @@
 //! - 撤回 = 同一事项的第二次流程循环，回程终点同样设在默认终端，按窗口判定，
 //!   把 payload 内消息 state 标 2。
 //!
-//! 长期留存是女娲桌面落地时的客户端本地库（消息=发送者/流程 id/流程 payload），
+//! 长期留存是A11桌面落地时的客户端本地库（消息=发送者/流程 id/流程 payload），
 //! 服务器只在途保留、闭环即清。当前 demo 前端的历史/增量仍从流程单读取以维持可用。
 
 use std::sync::Arc;
@@ -43,7 +43,7 @@ const MSG_RECALLED: i64 = 2;
 ///
 /// 会话库 a11_message.db 已于 2026-12-18 废除：正文随流程单在途流转、闭环即清；
 /// 群=部门、好友=员工，principal 直接走中心库 departments/department_members/users，
-/// 不设独立组表。服务端不再 ALTER/CREATE，缺结构直接报错要求重建库。
+/// 不设独立组表。A11服务不再 ALTER/CREATE，缺结构直接报错要求重建库。
 pub(crate) fn ensure_chat_tables(state: &AppState) -> Result<()> {
     let mut ready = state.chat_ready.lock().unwrap();
     if *ready {
@@ -589,8 +589,12 @@ mod tests {
     /// 查某条流程单闭环后的 to_id（回程终点）。
     fn flow_to_id(state: &AppState, flow_id: i64) -> i64 {
         let db = state.db.lock().unwrap();
-        db.query_row("SELECT to_id FROM flow.flows WHERE id=?1", params![flow_id], |r| r.get(0))
-            .unwrap()
+        db.query_row(
+            "SELECT to_id FROM flow.flow_targets WHERE id=?1 ORDER BY to_id LIMIT 1",
+            params![flow_id],
+            |r| r.get(0),
+        )
+        .unwrap()
     }
 
     /// 守护（2026-12-19）：create_conversation 必须在同步响应里回传 ConversationCreated，
@@ -675,8 +679,10 @@ mod tests {
         let db = st.db.lock().unwrap();
         let (rid, to_id): (i64, i64) = db
             .query_row(
-                "SELECT f.id,f.to_id FROM flow.flows f JOIN main.resource_types t \
-                 ON t.id=f.type_id WHERE t.code='chat_recall' ORDER BY f.id DESC LIMIT 1",
+                "SELECT f.id,ft.to_id FROM flow.flows f \
+                 JOIN main.resource_types t ON t.id=f.type_id \
+                 JOIN flow.flow_targets ft ON ft.owner_id=f.owner_id AND ft.id=f.id \
+                 WHERE t.code='chat_recall' ORDER BY f.id DESC LIMIT 1",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )

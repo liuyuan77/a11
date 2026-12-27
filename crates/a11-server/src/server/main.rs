@@ -1,23 +1,23 @@
-//! a11 服务端（bin 入口）：登录认证、统一会话模型、消息持久化与离线缓存。
+//! a11 A11服务（bin 入口）：登录认证、统一会话模型、消息持久化与离线缓存。
 //!
 //! # 架构
 //!
-//! 服务端内置 HTTP(S) 服务，浏览器直接访问即用（无独立客户端）：
+//! A11服务内置 HTTP(S) 服务，浏览器直接访问即用（无独立客户端）：
 //!
 //! - `GET /`、`GET /css/*`、`GET /js/*` —— 静态网页（frontend/ 目录）
 //! - `POST /api/cmd` —— 命令：请求体即一条 `ClientMsg`（JSON），
 //!   响应为 `{"ok":true,"responses":[ServerMsg...]}` 或 `{"ok":false,"error":"..."}`
 //! - `GET /api/events` —— 事件轮询：返回该会话积压的 `[ServerMsg...]`
 //!
-//! 资源调度中心与花名册导入都不在服务端：库由 pangu 本地初始化工具创建
+//! 资源调度中心与花名册导入都不在A11服务：库由 pangu 本地初始化工具创建
 //! （`pangu.exe --init <库路径>`），Excel 解析/批量写入也只在 pangu；
-//! 服务端只打开既有库，不新建、不迁移、不注入创世账号——避免形成后门。
+//! A11服务只打开既有库，不新建、不迁移、不注入创世账号——避免形成后门。
 //!
 //! # 文件分工（按阅读次序）
 //!
 //! 1. [`main`]     —— 本文件：参数、打开既有库、绑端口并启动 axum 服务（HTTP / HTTPS）
 //! 2. [`state`]    —— 会话（cookie token → 用户）与全局状态、事件投递
-//! 3. [`db`]       —— 开库校验与工号登录查找（re-export 自 a11-core::db；建库能力不在服务端）
+//! 3. [`db`]       —— 开库校验与工号登录查找（re-export 自 a11-core::db；建库能力不在A11服务）
 //! 4. [`query`]    —— 用户/会话快照、建会话
 //! 5. [`api`]      —— 命令分发（ClientMsg → 各业务模块）
 //! 6. [`api_auth`] —— 登录 / 登出 / 主动改密
@@ -109,7 +109,7 @@ fn respawn_self() -> Result<()> {
     match cmd.spawn() {
         Ok(child) => {
             bootlog::log_line(&format!(
-                "[a11 服务端] 已拉起新进程（PID {}），本进程退出",
+                "[a11 A11服务] 已拉起新进程（PID {}），本进程退出",
                 child.id()
             ));
             Ok(())
@@ -159,7 +159,7 @@ fn open_manage_page(_manage_addr: &str, _scheme: &str) {}
 #[tokio::main]
 async fn main() {
     if let Err(e) = run().await {
-        bootlog::log_line(&format!("[a11 服务端] 启动失败：{e:#}"));
+        bootlog::log_line(&format!("[a11 A11服务] 启动失败：{e:#}"));
         std::process::exit(1);
     }
 }
@@ -184,7 +184,7 @@ async fn run() -> Result<()> {
     // 只打开盘古建好的库：库不存在 / 结构不符直接报错退出，不自建、不迁移。
     let conn = open_db()?;
     // 日志结构化入库：v3.7 起 app_log 归位资源调度中心，注册独立连接往盘古建好的
-    // main.app_log 填内容（续写盘古建库审计）。服务端不建表；失败只警告不中断。
+    // main.app_log 填内容（续写盘古建库审计）。A11服务不建表；失败只警告不中断。
     let id_path = a11::db::identity_db_path();
     bootlog::attach_log_db(std::path::Path::new(&id_path));
     let cfg = config::SecurityConfig::from_env();
@@ -198,7 +198,7 @@ async fn run() -> Result<()> {
     let state = AppState::new(conn, ids, cfg, audit);
 
     // 聊天侧表结构（messages.state 列 + 流程/资源登记表）启动即校验：
-    // 结构由盘古建好，服务端只确认，缺表直接在启动日志里可见。
+    // 结构由盘古建好，A11服务只确认，缺表直接在启动日志里可见。
     if let Err(e) = api_chat::ensure_chat_tables(&state) {
         bootlog::log_line(&format!("[警告] 聊天表结构校验失败：{e:#}"));
     }
@@ -212,7 +212,7 @@ async fn run() -> Result<()> {
 
     // 第一层移交（软件层面，2026-12-18 定调）：服务器启动 → 盘古放弃服务器职责，
     // 自持库（资源调度中心 + 信息中心）从 PANGU 归本机 Server:id（幂等）。
-    // IT / HR 属女娲侧：开天时 owner 已是 PANGU 用户、数据无需改；第二层权限移交
+    // IT / HR 属A11桌面侧：开天时 owner 已是 PANGU 用户、数据无需改；第二层权限移交
     // 由 PANGU 用户走正常双边确认（--transfer / 移交页）。见《资源移交规则.md》§2.7。
     match flow_engine::server_id(&state) {
         Ok(sid) => match a11::transfer::handover_server_part(&state.db.lock().unwrap(), sid) {
@@ -258,7 +258,7 @@ async fn run() -> Result<()> {
         let manage_tls_cfg = axum_server::tls_rustls::RustlsConfig::from_config(server_cfg);
         let addr: SocketAddr = addr.parse().context("地址格式错误")?;
         let manage_addr_sock: SocketAddr = manage_addr.parse().context("管理口地址格式错误")?;
-        bootlog::log_line(&format!("[a11 服务端] 已启动（HTTPS），浏览器访问 https://{addr}"));
+        bootlog::log_line(&format!("[a11 A11服务] 已启动（HTTPS），浏览器访问 https://{addr}"));
         bootlog::log_line("[提示] 自签证书首次访问会有“不安全”警告，选“高级 → 继续前往”即可");
         bootlog::log_line(&format!(
             "[a11 管理口] 已启动（局域网可访问 · HTTPS）：https://{manage_local}（管理口监听 {manage_addr}）"
@@ -298,7 +298,7 @@ async fn run() -> Result<()> {
         result?;
     } else {
         let listener = TcpListener::bind(&addr).await.context("绑定端口失败")?;
-        bootlog::log_line(&format!("[a11 服务端] 已启动，浏览器访问 http://{addr}"));
+        bootlog::log_line(&format!("[a11 A11服务] 已启动，浏览器访问 http://{addr}"));
         bootlog::log_line(&format!(
             "[a11 管理口] 已启动（局域网可访问）：http://{manage_local}（管理口监听 {manage_addr}）"
         ));
@@ -328,12 +328,12 @@ async fn run() -> Result<()> {
     if action == ShutdownAction::Restart {
         // 两个服务都已退出、端口已释放，此时拉起新进程接管。
         if let Err(e) = respawn_self() {
-            bootlog::log_line(&format!("[a11 服务端] 重启失败：{e}；请用 start-secure.bat 手动启动"));
+            bootlog::log_line(&format!("[a11 A11服务] 重启失败：{e}；请用 start-secure.bat 手动启动"));
             return Err(e);
         }
-        bootlog::log_line("[a11 服务端] 已交班给新进程");
+        bootlog::log_line("[a11 A11服务] 已交班给新进程");
     } else {
-        bootlog::log_line("[a11 服务端] 已优雅关停");
+        bootlog::log_line("[a11 A11服务] 已优雅关停");
     }
     Ok(())
 }

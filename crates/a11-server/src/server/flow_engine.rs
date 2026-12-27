@@ -23,7 +23,7 @@
 //! 服务器侧，且这些表是服务器自有登记表（不由人事/IT 源库投影而来）。
 
 // 本模块是通用原语：`move_flow`、资源状态常量等本轮只被聊天用上，
-// IT 流程与女娲审批接入后会用到。启用前显式允许 dead_code，避免散落属性。
+// IT 流程与A11桌面审批接入后会用到。启用前显式允许 dead_code，避免散落属性。
 #![allow(dead_code)]
 
 use anyhow::{anyhow, Result};
@@ -31,8 +31,159 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use a11::model::{IdKind, Message};
+use a11::util::{to_raw, to_wire};
 
 use crate::state::AppState;
+
+/// 流程汇聚逻辑（flows.logic）：`any` 回 1 就过（首份回单定局）/ `all` 都过才过。
+pub(crate) const LOGIC_ANY: &str = "any";
+pub(crate) const LOGIC_ALL: &str = "all";
+
+/// 完整流程 id 的线上形态：`owner_id:id`（owner_id 是流程 id 的组成部分）。
+pub(crate) fn full_flow_id(owner_raw: i64, flow_raw: i64) -> String {
+    format!("{}:{}", to_wire(owner_raw), to_wire(flow_raw))
+}
+
+/// 解析完整流程 id → `(owner_id, id)` raw。
+pub(crate) fn parse_full_flow_id(s: &str) -> Result<(i64, i64)> {
+    let (o, i) = s
+        .split_once(':')
+        .ok_or_else(|| anyhow!("完整流程 id 需为 owner_id:id：{s}"))?;
+    Ok((to_raw(o)?, to_raw(i)?))
+}
+
+/// 事务内改写流程单的本层目标集合（先清后插）。
+pub(crate) fn set_targets_in(
+    conn: &rusqlite::Connection,
+    owner_id: i64,
+    id: i64,
+    targets: &[i64],
+) -> Result<()> {
+    conn.execute(
+        "DELETE FROM flow.flow_targets WHERE owner_id=?1 AND id=?2",
+        params![owner_id, id],
+    )?;
+    for &t in targets {
+        conn.execute(
+            "INSERT OR IGNORE INTO flow.flow_targets (owner_id,id,to_id) VALUES (?1,?2,?3)",
+            params![owner_id, id, t],
+        )?;
+    }
+    Ok(())
+}
+
+/// 事务内读流程单的本层目标集合（升序）。
+pub(crate) fn targets_in(
+    conn: &rusqlite::Connection,
+    owner_id: i64,
+    id: i64,
+) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT to_id FROM flow.flow_targets WHERE owner_id=?1 AND id=?2 ORDER BY to_id",
+    )?;
+    Ok(stmt
+        .query_map(params![owner_id, id], |r| r.get::<_, i64>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+// ============================================================
+// 回程表（返发起人的消息独立成表，参考 Delta 全量包语义）
+// ============================================================
+//
+// `flow.flow_returns` 模仿 `chain.deltas` 的全量包规则：每次变化写一份 0 全量包
+// （`id='0'`、`next_id`=变化时刻 wire、`payload`=当前结果快照整包），同一流程只留
+// 最新一份（`UNIQUE(owner_id, flow_id)`，旧稿直接替换、不留历史）。
+// 回程不随流程单删除：单子闭环后终局快照仍在，等发起人上线拉取后消费清除。
+
+/// Delta 全量包起点：wire 字面量 `"0"`（与 `chain.deltas` 的 0 包同约定）。
+pub(crate) const FULL_PACKET_START: &str = "0";
+
+/// 回程表的一行（`flow.flow_returns`）。
+#[derive(Debug, Clone)]
+pub(crate) struct ReturnRow {
+    pub seq: i64,
+    pub owner_id: i64,
+    pub flow_id: i64,
+    /// Delta 区间起点（全量包恒 `"0"`）
+    pub id: String,
+    /// Delta 区间终点（变化时刻 wire）
+    pub next_id: String,
+    /// 当前结果快照整包（业务 JSON，引擎不解析）
+    pub payload: String,
+    pub created_at: i64,
+}
+
+/// 事务内把某流程的回程快照写成一份 0 全量包（旧快照先删后写，链上恒 1 份）。
+pub(crate) fn write_return_snapshot_in(
+    conn: &rusqlite::Connection,
+    owner_id: i64,
+    flow_id: i64,
+    payload: &str,
+    now: i64,
+) -> Result<()> {
+    let next_wire = a11::model::block_id_to_wire(now);
+    conn.execute(
+        "DELETE FROM flow.flow_returns WHERE owner_id=?1 AND flow_id=?2",
+        params![owner_id, flow_id],
+    )?;
+    conn.execute(
+        "INSERT INTO flow.flow_returns (owner_id,flow_id,id,next_id,payload,created_at) \
+         VALUES (?1,?2,?3,?4,?5,?6)",
+        params![owner_id, flow_id, FULL_PACKET_START, next_wire, payload, now],
+    )?;
+    Ok(())
+}
+
+/// 写一份回程快照（自取连接）。
+pub(crate) fn write_return_snapshot(
+    state: &AppState,
+    owner_id: i64,
+    flow_id: i64,
+    payload: &str,
+) -> Result<()> {
+    let now = a11::util::datetime_i64();
+    let db = state.db.lock().unwrap();
+    write_return_snapshot_in(&db, owner_id, flow_id, payload, now)
+}
+
+/// 按发起人拉取全部回程快照（每个流程当前一份，按链序升序）。
+pub(crate) fn return_snapshots_for_owner(
+    state: &AppState,
+    owner_id: i64,
+) -> Result<Vec<ReturnRow>> {
+    let db = state.db.lock().unwrap();
+    let mut stmt = db.prepare(
+        "SELECT seq, owner_id, flow_id, id, next_id, payload, created_at \
+         FROM flow.flow_returns WHERE owner_id=?1 ORDER BY seq",
+    )?;
+    Ok(stmt
+        .query_map(params![owner_id], |r| {
+            Ok(ReturnRow {
+                seq: r.get(0)?,
+                owner_id: r.get(1)?,
+                flow_id: r.get(2)?,
+                id: r.get(3)?,
+                next_id: r.get(4)?,
+                payload: r.get(5)?,
+                created_at: r.get(6)?,
+            })
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+/// 消费后清除某流程的回程快照（终局快照被发起人拉走即清）。
+pub(crate) fn delete_return_snapshot(
+    state: &AppState,
+    owner_id: i64,
+    flow_id: i64,
+) -> Result<()> {
+    let db = state.db.lock().unwrap();
+    db.execute(
+        "DELETE FROM flow.flow_returns WHERE owner_id=?1 AND flow_id=?2",
+        params![owner_id, flow_id],
+    )?;
+    Ok(())
+}
 
 // ============================================================
 // 状态常量（与库里存的整数一一对应；改值须同步前端语义）
@@ -173,12 +324,12 @@ impl FlowPayload {
     }
 }
 
-/// 校验资源模型表 + 独立流程库已由盘古建好（**服务端不再建表**）。
+/// 校验资源模型表 + 独立流程库已由盘古建好（**A11服务不再建表**）。
 ///
 /// `server_info` / `resource_types` / `resources` / `resource_migrations` 在 `main`；
 /// 流程单表 `flows` 已独立到 `flow`（§九·补二）。旧 `main.flows` / `flow_steps`
 /// 在批次2/3 过渡期仍可能物理存在，但引擎不再读写，故不在此校验。
-/// 结构定义权只在盘古，服务端只确认存在，缺表报「请用盘古重建库」。
+/// 结构定义权只在盘古，A11服务只确认存在，缺表报「请用盘古重建库」。
 pub(crate) fn ensure_tables(state: &AppState) -> Result<()> {
     let db = state.db.lock().unwrap();
     for table in [
@@ -198,13 +349,15 @@ pub(crate) fn ensure_tables(state: &AppState) -> Result<()> {
             ));
         }
     }
-    let n: i64 = db.query_row(
-        "SELECT COUNT(*) FROM flow.sqlite_master WHERE type='table' AND name='flows'",
-        [],
-        |r| r.get(0),
-    )?;
-    if n == 0 {
-        return Err(anyhow!("独立流程库缺少 flow.flows；请用盘古工具重建库"));
+    for table in ["flows", "flow_targets", "flow_returns"] {
+        let n: i64 = db.query_row(
+            "SELECT COUNT(*) FROM flow.sqlite_master WHERE type='table' AND name=?1",
+            params![table],
+            |r| r.get(0),
+        )?;
+        if n == 0 {
+            return Err(anyhow!("独立流程库缺少 flow.{table}；请用盘古工具重建库"));
+        }
     }
     Ok(())
 }
@@ -366,7 +519,7 @@ pub(crate) fn ensure_conv_resource(state: &AppState, group_id: i64, name: &str) 
 /// 同步会话资源的投递名单：own=服务器、read=该会话部门全体成员。
 /// 群=部门、好友=员工，成员真源是 `main.department_members`；每次发消息幂等重写。
 fn sync_conv_readers(state: &AppState, resource_id: i64, group_id: i64) -> Result<()> {
-    // 投递名单表在 res 库，服务端幂等追加（资源侧表建表权例外）。
+    // 投递名单表在 res 库，A11服务幂等追加（资源侧表建表权例外）。
     crate::api_resource::ensure_tables(state)?;
     // 群即部门：group_id 是部门 id，成员走 department_members(dept_id -> user_id)。
     let members: Vec<i64> = {
@@ -426,11 +579,21 @@ pub(crate) struct FlowSpec {
     pub note: String,
 }
 
-/// 开一条流程实例：写独立流程库 `flow.flows` 一行（5 列）。
+/// 开一条流程实例：写独立流程库 `flow.flows` 一行（5 列）+ `flow_targets` 本层目标。
 ///
 /// 旧 `resource_id` / `correlation_id` / `state` / `seq` / 首个处理环节时间轴全部编码进
 /// `payload`（兼容层，见 [`FlowPayload`]）。返回流程 id（`IdKind::Flow`）。
 pub(crate) fn open_flow(state: &AppState, spec: &FlowSpec) -> Result<i64> {
+    open_flow_ex(state, spec, LOGIC_ALL, &[spec.holder])
+}
+
+/// 开单并显式指定本层目标集合与汇聚逻辑（部门公告等一对多流程用）。
+pub(crate) fn open_flow_ex(
+    state: &AppState,
+    spec: &FlowSpec,
+    logic: &str,
+    targets: &[i64],
+) -> Result<i64> {
     // 冻结检查（资源移交第 1 步）：该资源正在移交时不再答复新流程。
     // **必须先于本函数的取锁**——检查自己会拿库锁，嵌在锁内会死锁。
     crate::api_migration::ensure_resource_sendable(state, spec.resource_id)?;
@@ -441,18 +604,26 @@ pub(crate) fn open_flow(state: &AppState, spec: &FlowSpec) -> Result<i64> {
     };
     let now = a11::util::datetime_i64();
     let payload = FlowPayload::new(spec, now).encode()?;
-    let db = state.db.lock().unwrap();
-    db.execute(
-        "INSERT INTO flow.flows (owner_id,id,type_id,to_id,payload) VALUES (?1,?2,?3,?4,?5)",
-        params![spec.initiator, flow_id, kind, spec.holder, payload],
+    let mut db = state.db.lock().unwrap();
+    let tx = db.transaction()?;
+    tx.execute(
+        "INSERT INTO flow.flows (owner_id,id,type_id,logic,payload) VALUES (?1,?2,?3,?4,?5)",
+        params![spec.initiator, flow_id, kind, logic, payload],
     )?;
+    for &t in targets {
+        tx.execute(
+            "INSERT OR IGNORE INTO flow.flow_targets (owner_id,id,to_id) VALUES (?1,?2,?3)",
+            params![spec.initiator, flow_id, t],
+        )?;
+    }
+    tx.commit()?;
     Ok(flow_id)
 }
 
 /// 当前处理方把单子送交下一位 principal（交出即失去这张单的处理权）。
 ///
-/// `to_id` 记单子当前等待处理的对象：判权 `to_id == from`，
-/// 转送即把 `to_id` 改写成 `to`。时间轴追加进 payload 兼容层。
+/// 本层目标由 `flow_targets` 表达：判权 `from` 在集合中，转送即把本层目标改写成 `to`。
+/// 时间轴追加进 payload 兼容层。
 pub(crate) fn move_flow(
     state: &AppState,
     flow_id: i64,
@@ -464,8 +635,12 @@ pub(crate) fn move_flow(
     let now = a11::util::datetime_i64();
     let mut db = state.db.lock().unwrap();
     let tx = db.transaction()?;
-    let raw: String = tx
-        .query_row("SELECT payload FROM flow.flows WHERE id=?1", params![flow_id], |r| r.get(0))
+    let (owner_id, raw): (i64, String) = tx
+        .query_row(
+            "SELECT owner_id, payload FROM flow.flows WHERE id=?1",
+            params![flow_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()?
         .ok_or_else(|| anyhow!("流程不存在"))?;
     let mut p = FlowPayload::decode(&raw)?;
@@ -477,9 +652,10 @@ pub(crate) fn move_flow(
     }
     p.push_step(from, to, action, note, now);
     tx.execute(
-        "UPDATE flow.flows SET to_id=?1, payload=?2 WHERE id=?3",
-        params![to, p.encode()?, flow_id],
+        "UPDATE flow.flows SET payload=?1 WHERE id=?2",
+        params![p.encode()?, flow_id],
     )?;
+    set_targets_in(&tx, owner_id, flow_id, &[to])?;
     tx.commit()?;
     Ok(())
 }
@@ -539,8 +715,12 @@ pub(crate) fn close_flow(
     let now = a11::util::datetime_i64();
     let mut db = state.db.lock().unwrap();
     let tx = db.transaction()?;
-    let raw: String = tx
-        .query_row("SELECT payload FROM flow.flows WHERE id=?1", params![flow_id], |r| r.get(0))
+    let (owner_id, raw): (i64, String) = tx
+        .query_row(
+            "SELECT owner_id, payload FROM flow.flows WHERE id=?1",
+            params![flow_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()?
         .ok_or_else(|| anyhow!("流程不存在"))?;
     let mut p = FlowPayload::decode(&raw)?;
@@ -549,9 +729,10 @@ pub(crate) fn close_flow(
     p.closed_at = now;
     p.push_step(from, to, action, note, now);
     tx.execute(
-        "UPDATE flow.flows SET to_id=?1, payload=?2 WHERE id=?3",
-        params![to, p.encode()?, flow_id],
+        "UPDATE flow.flows SET payload=?1 WHERE id=?2",
+        params![p.encode()?, flow_id],
     )?;
+    set_targets_in(&tx, owner_id, flow_id, &[to])?;
     tx.commit()?;
     Ok(())
 }
@@ -664,19 +845,30 @@ pub(crate) fn flow_active_count_for_resource(
     Ok(n)
 }
 
-/// 事务内查流程单元数据：返回 (to_id, state, owner_id, content)。
+/// 事务内查流程单元数据：返回 (本层首个 to_id, state, owner_id, content)。
 pub(crate) fn flow_meta_in(
     conn: &rusqlite::Connection,
     id: i64,
 ) -> Result<Option<(i64, i64, i64, String)>> {
-    let row: Option<(i64, i64, String)> = conn
+    let row: Option<(i64, String)> = conn
         .query_row(
-            "SELECT to_id, owner_id, payload FROM flow.flows WHERE id=?1",
+            "SELECT owner_id, payload FROM flow.flows WHERE id=?1",
             params![id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    Ok(row.and_then(|(to, owner, raw)| {
+    Ok(row.and_then(|(owner, raw)| {
+        let to: i64 = conn
+            .query_row(
+                "SELECT to_id FROM flow.flow_targets WHERE owner_id=?1 AND id=?2 \
+                 ORDER BY to_id LIMIT 1",
+                params![owner, id],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(0);
         FlowPayload::decode(&raw)
             .ok()
             .map(|p| (to, p.state, owner, p.content))
@@ -706,15 +898,24 @@ pub(crate) fn flow_close_with_to_in(
     note: &str,
     now: i64,
 ) -> Result<()> {
+    let owner_id: i64 = conn
+        .query_row(
+            "SELECT owner_id FROM flow.flows WHERE id=?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| anyhow!("流程不存在（id={id}）"))?;
     let (_, mut p) = load_payload(conn, id)?;
     p.state = state_val;
     p.outcome = outcome.to_string();
     p.closed_at = now;
     p.push_step(from, to, action, note, now);
     conn.execute(
-        "UPDATE flow.flows SET to_id=?1, payload=?2 WHERE id=?3",
-        params![to, p.encode()?, id],
+        "UPDATE flow.flows SET payload=?1 WHERE id=?2",
+        params![p.encode()?, id],
     )?;
+    set_targets_in(conn, owner_id, id, &[to])?;
     Ok(())
 }
 
@@ -778,8 +979,9 @@ pub(crate) fn flow_pull(
     let db = state.db.lock().unwrap();
     let rows: Vec<(i64, i64, String)> = {
         let mut stmt = db.prepare(
-            "SELECT id, owner_id, payload FROM flow.flows \
-             WHERE type_id=?1 AND to_id=?2 AND id>?3",
+            "SELECT f.id, f.owner_id, f.payload FROM flow.flows f \
+             JOIN flow.flow_targets t ON t.owner_id=f.owner_id AND t.id=f.id \
+             WHERE f.type_id=?1 AND t.to_id=?2 AND f.id>?3",
         )?;
         stmt.query_map(params![kind, holder, since_id], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -841,7 +1043,9 @@ pub(crate) fn flow_list_for_holder(
     let db = state.db.lock().unwrap();
     let rows: Vec<(i64, i64, i64, String)> = {
         let mut stmt = db.prepare(
-            "SELECT id, owner_id, to_id, payload FROM flow.flows WHERE type_id=?1 AND to_id=?2",
+            "SELECT f.id, f.owner_id, t.to_id, f.payload FROM flow.flows f \
+             JOIN flow.flow_targets t ON t.owner_id=f.owner_id AND t.id=f.id \
+             WHERE f.type_id=?1 AND t.to_id=?2",
         )?;
         stmt.query_map(params![kind, holder], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
@@ -871,15 +1075,28 @@ pub(crate) fn flow_list_for_holder(
 /// 返回 (to_id, state, owner_id)。
 pub(crate) fn flow_meta(state: &AppState, id: i64) -> Result<Option<(i64, i64, i64)>> {
     let db = state.db.lock().unwrap();
-    let row: Option<(i64, i64, String)> = db
+    let row: Option<(i64, String)> = db
         .query_row(
-            "SELECT to_id, owner_id, payload FROM flow.flows WHERE id=?1",
+            "SELECT owner_id, payload FROM flow.flows WHERE id=?1",
             params![id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    Ok(row.and_then(|(to, owner, raw)| {
-        FlowPayload::decode(&raw).ok().map(|p| (to, p.state, owner))
+    Ok(row.and_then(|(owner, raw)| {
+        let to: i64 = db
+            .query_row(
+                "SELECT to_id FROM flow.flow_targets WHERE owner_id=?1 AND id=?2 \
+                 ORDER BY to_id LIMIT 1",
+                params![owner, id],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        FlowPayload::decode(&raw)
+            .ok()
+            .map(|p| (to, p.state, owner))
     }))
 }
 
@@ -890,7 +1107,7 @@ pub(crate) fn flow_meta(state: &AppState, id: i64) -> Result<Option<(i64, i64, i
 // 定调（§三·补二 / §八）：服务器无聊天库——正文随流程单在途流转、闭环即清，
 // 不设独立 messages 表。聊天正文就是 `chat_message` 流程单 payload 里的 content，
 // 消息三要素全部复用流程单字段：发送者=owner_id、id=Message.id、内容=payload。
-// 历史检索从流程单还原；女娲桌面落地后，长期留存再落到客户端本地库。
+// 历史检索从流程单还原；A11桌面落地后，长期留存再落到客户端本地库。
 //
 // 消息 id 仍用 `IdKind::Resource`（前端协议不变），与流程单 id（IdKind::Flow）
 // 分离：FlowSpec.correlation_id 存 message id，用于把撤回单与上行单关联。
@@ -1065,86 +1282,32 @@ pub(crate) fn mark_chat_message_recalled(state: &AppState, msg_raw: i64) -> Resu
     Ok(())
 }
 
-/// 部门公告运行态读写：共用同一张 `flow.flows`，只操作 payload.content。
-/// 返回 (owner_id, to_id, state, content)。
-pub(crate) fn load_flow_content(
-    state: &AppState,
-    id: i64,
-) -> Result<Option<(i64, i64, i64, String)>> {
+/// 流程单是否还在（按完整 id：owner_id + id）。
+pub(crate) fn flow_exists(state: &AppState, owner_id: i64, id: i64) -> Result<bool> {
     ensure_tables(state)?;
-    let row: Option<(i64, i64, String)> = {
-        let db = state.db.lock().unwrap();
-        db.query_row(
-            "SELECT owner_id, to_id, payload FROM flow.flows WHERE id=?1",
-            params![id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?
-    };
-    let Some((owner_id, to_id, raw)) = row else {
-        return Ok(None);
-    };
-    let p = FlowPayload::decode(&raw)?;
-    Ok(Some((owner_id, to_id, p.state, p.content)))
-}
-
-/// 更新部门公告的 payload.content / state / to_id（回起点时改 `to_id`）。
-pub(crate) fn save_flow_content(
-    state: &AppState,
-    id: i64,
-    to_id: i64,
-    state_val: i64,
-    content: &str,
-) -> Result<()> {
     let db = state.db.lock().unwrap();
-    let raw: String = db.query_row(
-        "SELECT payload FROM flow.flows WHERE id=?1",
-        params![id],
+    let n: i64 = db.query_row(
+        "SELECT COUNT(*) FROM flow.flows WHERE owner_id=?1 AND id=?2",
+        params![owner_id, id],
         |r| r.get(0),
     )?;
-    let mut p = FlowPayload::decode(&raw)?;
-    p.state = state_val;
-    p.content = content.to_string();
-    db.execute(
-        "UPDATE flow.flows SET to_id=?1, payload=?2 WHERE id=?3",
-        params![to_id, p.encode()?, id],
+    Ok(n > 0)
+}
+
+/// 拥有人删单：唯一终局动作。按完整 id（owner_id + id）删流程单行与本层目标行。
+pub(crate) fn delete_flow(state: &AppState, owner_id: i64, id: i64) -> Result<()> {
+    let mut db = state.db.lock().unwrap();
+    let tx = db.transaction()?;
+    tx.execute(
+        "DELETE FROM flow.flow_targets WHERE owner_id=?1 AND id=?2",
+        params![owner_id, id],
     )?;
+    tx.execute(
+        "DELETE FROM flow.flows WHERE owner_id=?1 AND id=?2",
+        params![owner_id, id],
+    )?;
+    tx.commit()?;
     Ok(())
-}
-
-/// 拥有人删单：唯一终局动作。
-pub(crate) fn delete_flow(state: &AppState, id: i64) -> Result<()> {
-    let db = state.db.lock().unwrap();
-    db.execute("DELETE FROM flow.flows WHERE id=?1", params![id])?;
-    Ok(())
-}
-
-/// 列出某类型全部在途单：(id, owner_id, to_id, content)。
-pub(crate) fn active_flow_contents(
-    state: &AppState,
-    type_code: &str,
-) -> Result<Vec<(i64, i64, i64, String)>> {
-    ensure_tables(state)?;
-    let kind = type_id(state, type_code, type_code, STORAGE_FULL)?;
-    let rows: Vec<(i64, i64, i64, String)> = {
-        let db = state.db.lock().unwrap();
-        let mut stmt = db.prepare(
-            "SELECT id, owner_id, to_id, payload FROM flow.flows WHERE type_id=?1",
-        )?;
-        stmt.query_map(params![kind], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?
-    };
-    Ok(rows
-        .into_iter()
-        .filter_map(|(id, owner, to, raw)| {
-            FlowPayload::decode(&raw)
-                .ok()
-                .filter(|p| p.state == FLOW_ACTIVE)
-                .map(|p| (id, owner, to, p.content))
-        })
-        .collect())
 }
 
 #[cfg(test)]
@@ -1152,7 +1315,7 @@ mod tests {
     use super::*;
     use a11::rusqlite::Connection;
 
-    /// 守护：服务端不得读写独立组表 groups / msg.relations；
+    /// 守护：A11服务不得读写独立组表 groups / msg.relations；
     /// 群即部门、好友即员工，组织非主关系统一由 main.relations 表达。
     /// needle 带 SQL 动词并拼接构造，避免命中说明性注释与自身 include_str 匹配。
     #[test]
@@ -1176,7 +1339,7 @@ mod tests {
         }
     }
 
-    /// 守护：流程单只在独立流程库 flow.flows，服务端不得读写调度库
+    /// 守护：流程单只在独立流程库 flow.flows，A11服务不得读写调度库
     /// main.flows / main.flow_steps。needle 带 SQL 动词并拼接构造，
     /// 避免命中说明性注释与自身 include_str 匹配。
     #[test]

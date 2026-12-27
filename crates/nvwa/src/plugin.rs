@@ -1,14 +1,14 @@
-//! 女娲资源类型插件宿主（骨架）。
+//! A11桌面资源类型插件宿主（骨架）。
 //!
 //! # 口径（2026-12-11 定稿）
 //!
-//! - 女娲按 `resource_types.id` 装载插件；内置 `IdKind` 完全集成在代码里，无插件。
-//! - 网页版走 `Delta` 定制解码、用不了插件；只有女娲桌面这一侧走插件。
-//! - 服务端下发的资源类型清单（`ServerMsg::ResourceTypes`）就是装载依据。
+//! - A11桌面按 `resource_types.id` 装载插件；内置 `IdKind` 完全集成在代码里，无插件。
+//! - 网页版走 `Delta` 定制解码、用不了插件；只有A11桌面这一侧走插件。
+//! - A11服务下发的资源类型清单（`ServerMsg::ResourceTypes`）就是装载依据。
 //! - 本阶段是骨架：注册表 + 清单匹配 + 已装载查询；外挂进程 IPC 留下一阶段，
 //!   现有两个窗口外挂仍可独立双击运行。
 //!
-//! 插件只提供"能做什么"（Capability），不含权限；写权仍由服务端按资源 owner +
+//! 插件只提供"能做什么"（Capability），不含权限；写权仍由A11服务按资源 owner +
 //! 设备确权判定，插件自身不写库、AI 只提示不越权、确认权在 IT 人员。
 
 use a11::model::ResourceTypeView;
@@ -26,7 +26,7 @@ pub struct LoadedPluginView {
     pub capabilities: Vec<Capability>,
 }
 
-/// 插件宿主：持有服务端下发的资源类型清单 + 静态插件注册表。
+/// 插件宿主：持有A11服务下发的资源类型清单 + 静态插件注册表。
 ///
 /// `Mutex` 仅保护清单快照（一次命令写入、多次查询读取），不持锁做网络或重计算。
 pub struct PluginHost {
@@ -57,7 +57,7 @@ impl PluginHost {
         self.status.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
-    /// 服务端下发清单后调用：保存快照。
+    /// A11服务下发清单后调用：保存快照。
     pub fn set_types(&self, types: Vec<ResourceTypeView>) {
         if let Ok(mut guard) = self.types.lock() {
             *guard = types;
@@ -74,7 +74,7 @@ impl PluginHost {
             .register(plugin)
     }
 
-    /// 按资源类型 id 取插件（女娲装配的核心入口）。
+    /// 按资源类型 id 取插件（A11桌面装配的核心入口）。
     /// 骨架阶段无主程序调用，保留接缝供下一阶段外挂装配。
     #[allow(dead_code)]
     pub fn plugin_for_type(&self, type_id: i64) -> Option<std::sync::Arc<dyn Plugin>> {

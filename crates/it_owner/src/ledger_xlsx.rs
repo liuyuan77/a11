@@ -1,4 +1,4 @@
-//! 设备信息登记表.xlsx 写出：IT 资源插件 it_owner 专用，供女娲「IT 本地库 → 显示全部设备 →
+//! 设备信息登记表.xlsx 写出：IT 资源插件 it_owner 专用，供A11桌面「IT 本地库 → 显示全部设备 →
 //! 导出信息设备」调用的 21 列台账与配色（归属遵循「一资源一插件」，不放采集库 a11-terminal）。
 //! collector 采集导出已改为 14 键 JSON（见 `CollectedData::asset_payload`），不再使用本模块。
 //!

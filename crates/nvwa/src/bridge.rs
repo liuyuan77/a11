@@ -32,7 +32,7 @@ pub struct DeviceVerdict {
     pub status: String,
     /// 服务器认定的设备 id（兜底 Terminal:0）。
     pub terminal_id: String,
-    /// 服务端是否允许离线。
+    /// A11服务是否允许离线。
     pub offline_allowed: bool,
     /// 同机待核实（MachineGuid 变了但硬件锚点吻合）。
     pub review: bool,
@@ -134,7 +134,7 @@ impl Bridge {
         self.get("/api/events")
     }
 
-    /// 拉取服务端资源类型清单（女娲据此按 resource_types.id 装载插件）。
+    /// 拉取A11服务资源类型清单（A11桌面据此按 resource_types.id 装载插件）。
     ///
     /// 走登录态会话（cookie jar）；返回响应里的 `resource_types` 事件负载。
     pub fn list_resource_types(&self) -> Result<Vec<a11::model::ResourceTypeView>, String> {
@@ -167,7 +167,7 @@ impl Bridge {
 
     /// 拉取需更新的插件包（按登录态权限过滤，只回本地版本落后的）。
     ///
-    /// `local` 为各插件号当前已激活版本；首次为空时服务端下发全部可见包。
+    /// `local` 为各插件号当前已激活版本；首次为空时A11服务下发全部可见包。
     /// 返回 `PluginPackages` 事件里的 items。
     pub fn pull_plugin_packages(
         &self,

@@ -1,8 +1,8 @@
-//! 女娲侧 collector 流程 → IT 编辑插件 → 本地 24 列库 → 延迟上传 的本地接缝。
+//! A11桌面侧 collector 流程 → IT 编辑插件 → 本地 24 列库 → 延迟上传 的本地接缝。
 //!
 //! 资源目录口径（2026-12-19）：IT 是可移交资源，独立放在安装目录同级的
 //! `<安装目录名>-resources/it/`。盘古开天时把 IT 编辑插件释放到这里；
-//! 女娲从自己的安装目录反推该路径，不写死 D 盘。
+//! A11桌面从自己的安装目录反推该路径，不写死 D 盘。
 
 use std::path::PathBuf;
 
@@ -13,7 +13,7 @@ const PRECEDENTS_FILE: &str = "a11_brand_precedents.json";
 const CPU_PRECEDENTS_FILE: &str = "a11_cpu_precedents.json";
 const GPU_PRECEDENTS_FILE: &str = "a11_gpu_precedents.json";
 
-/// nvwa.exe 所在目录（资源目录体系的根，与 exe 同级）。
+/// a11.exe 所在目录（资源目录体系的根，与 exe 同级）。
 pub fn install_dir() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| format!("无法定位 A11 目录：{e}"))?;
     exe.parent()
@@ -21,7 +21,7 @@ pub fn install_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "无法定位安装目录".to_string())
 }
 
-/// 资源目录：`<nvwa 目录>/<资源 ID 十进制>/`（见《女娲资源目录与装机定调.md》）。
+/// 资源目录：`<nvwa 目录>/<资源 ID 十进制>/`（见《A11桌面资源目录与装机定调.md》）。
 /// HR id=3 → 562949953421315；IT id=4 → 562949953421316。
 pub fn resource_dir(resource_id: i64) -> Result<PathBuf, String> {
     Ok(install_dir()?.join(resource_id.to_string()))

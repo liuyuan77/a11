@@ -485,7 +485,7 @@ impl CollectedData {
     /// 与 `submit_flow` 发给服务器的采集增量逐字段、逐编码一致：
     /// 只含机器采集字段（14 键：11 个标量 + `macs` / `disks` / `monitors` 三个集合），
     /// 人工资产字段（序号 / 资产编号 / 密级 / 用途 / 放置地点 / 使用情况 / 购机日期）
-    /// 不由采集口填写，由 IT 在女娲 IT 表单补录；导出与发送共用这一份，杜绝两处漂移。
+    /// 不由采集口填写，由 IT 在A11桌面 IT 表单补录；导出与发送共用这一份，杜绝两处漂移。
     /// `__rid` 不在采集 payload 重复——行归属由 `terminal_id` 表达，
     /// 协议层 `ROW_ID_KEY` 仍供 IT 0 包 / 增量链使用。
     /// （`terminal_id` 仅作台账行归属，导出时以 0 占位，见 [`Self::export_data_json`]。）
@@ -577,7 +577,7 @@ pub fn list_terminals(conn: &Connection) -> Result<Vec<TerminalBrief>> {
     Ok(rows)
 }
 
-/// 往 `terminals.audit` 追加事件（JSON 数组，保留最近 50 条），与服务端握手保持一致。
+/// 往 `terminals.audit` 追加事件（JSON 数组，保留最近 50 条），与A11服务握手保持一致。
 fn push_audit(existing: &str, event: serde_json::Value) -> String {
     let mut list: Vec<serde_json::Value> = serde_json::from_str(existing).unwrap_or_default();
     list.push(event);
@@ -590,7 +590,7 @@ fn push_audit(existing: &str, event: serde_json::Value) -> String {
 /// 把本机这一台补入或刷新到 `terminals`，返回一句可直接展示的结果。
 /// `source` 只写进审计（如 `pangu` / `pangu-cli-device`），便于追溯是谁补录的。
 ///
-/// 规则与服务端 `terminal_hello` 一致、异常不自动断权：
+/// 规则与A11服务 `terminal_hello` 一致、异常不自动断权：
 /// - 同 MachineGuid：刷新核对字段与显示器；主锚点变化只置 `review=1` 并记审计，
 ///   **不覆盖旧锚点**（留给 IT 实地核实）；没有变化则只更新刷新时间。
 /// - MachineGuid 变了但其它锚点吻合（重装）：沿用原记录、更新 GUID 与锚点、
@@ -785,7 +785,7 @@ pub fn seed_local_terminal_with(
             0i64,    // state（?12）：新设备无异常位
             at_i64,  // last_hello（?13）
             audit,   // ?14
-            // 开天期拥有者显式绑定 PANGU（id=11）：设备是女娲离线认可的信任根，
+            // 开天期拥有者显式绑定 PANGU（id=11）：设备是A11桌面离线认可的信任根，
             // owner 决定写权归属，不能只靠 DEFAULT 隐式落 0（0 现为无资源哨兵）。
             a11::db::PANGU_ID as i64, // ?15
         ],
@@ -1084,7 +1084,7 @@ mod tests {
         assert!(seed_local_terminal_with(&c, &mut ids, "test", &d)
             .unwrap()
             .is_some());
-        // 开天期设备拥有者显式绑定 PANGU（id=11），为女娲离线写权铺路。
+        // 开天期设备拥有者显式绑定 PANGU（id=11），为A11桌面离线写权铺路。
         let owner: i64 = c.query_row("SELECT owner FROM terminals", [], |r| r.get(0)).unwrap();
         assert_eq!(owner, a11::db::PANGU_ID, "本机设备 owner 必须绑定 PANGU");
         let mut d2 = d.clone();

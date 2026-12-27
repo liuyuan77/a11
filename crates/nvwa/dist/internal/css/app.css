@@ -458,7 +458,7 @@
 .cc-actions { display: flex; flex-direction: column; gap: 8px; }
 .contact-card .cc-actions .btn { width: 100%; }
 
-/* ---------- 人事增量编辑面板（女娲内部页面） ---------- */
+/* ---------- 人事增量编辑面板（A11桌面内部页面） ---------- */
 .hr-pending { font-size: 12px; color: var(--muted); }
 .hr-pending.has { color: var(--brand); font-weight: 600; }
 .hr-form {

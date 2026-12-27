@@ -1,7 +1,7 @@
 //! 盘古：a11 本地初始化工具（egui GUI + 无界面 CLI）。
 //!
-//! 唯一建库入口：花名册解析、批量写库、设备补录、移交只在这里做；服务端只打开
-//! 既有库，不建库、不迁移、不注入种子（避免服务端自动生成身份的后门）。
+//! 唯一建库入口：花名册解析、批量写库、设备补录、移交只在这里做；A11服务只打开
+//! 既有库，不建库、不迁移、不注入种子（避免A11服务自动生成身份的后门）。
 //! 设备采集由 `collector.exe`（原 asset.exe）承接：导出资产表 / 采集数据 JSON，或以 1 号匿名用户发终端确认流程；开天时只顺手补录本机设备。
 //!
 //! 保留号：0 = 无资源哨兵，1 = 资产匿名用户，11 = 创世账号 PANGU。
@@ -12,13 +12,13 @@
 //! 以及增量链 `a11_chain.db`、会话库 `a11_message.db`、独立流程库 `a11_flow.db`。
 //!
 //! GUI 三页签：
-//! - 开天：选花名册 → 预览 → 选库位置 → 建库 → 起服务器 → 注入通讯录 → 盘古发首次全量包 → 起 A11 桌面 → 提示保留/删除盘古；
+//! - 开天：选花名册 → 预览 → 选库位置 → 建库 → 起服务器 → 注入通讯录 → 盘古发首次全量包 → 起 A11桌面 → 提示保留/删除盘古；
 //! - 分发：勾选人事/设备 → 填目标工号 → 上传挂流程，等设备上线再下发；
 //! - 移交：中心库交本机服务器（自持），HR/IT 交具体人（对方在 A11 确认）。
 //!
 //! 装机顺序（12-18 定调，CLI 与 GUI 一致）：建库（含双写/锚点绑机）→ 起服务器 →
 //! 注入通讯录（花名册 Excel）→ 盘古带设备发 start=0 全量包（按普通判权、无特殊通道）→
-//! 起 A11 桌面 → 完成后提示保留/删除盘古 exe。口令取建库 seed 同一常量。
+//! 起 A11桌面 → 完成后提示保留/删除盘古 exe。口令取建库 seed 同一常量。
 //!
 //! CLI（供 e2e 等自动化使用，不开窗口）：
 //! - `--init <库路径> [--roster <花名册.xlsx>]`    完整建库 + 上述装机链路；
@@ -35,7 +35,7 @@ use std::thread;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
-// 无窗口启动服务端/A11 客户端：GUI 工具双击时不闪控制台。
+// 无窗口启动A11服务/A11 客户端：GUI 工具双击时不闪控制台。
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -58,7 +58,7 @@ mod embedded_runtime {
     include!(concat!(env!("OUT_DIR"), "/embedded_runtime.rs"));
 }
 
-/// 默认服务端配置：让开天目录拷到服务端后可直接启动（阈值/端口走内置默认）。
+/// 默认A11服务配置：让开天目录拷到A11服务后可直接启动（阈值/端口走内置默认）。
 const DEFAULT_SERVER_JSON: &str = "{\n  \"addr\": \"0.0.0.0:42024\",\n  \"manage_port\": 42025\n}\n";
 
 /// 安装目录 = 中心库所在目录。相对路径（如 a11_center.db）取当前工作目录。
@@ -74,7 +74,7 @@ fn install_dir_of(db_path: &str) -> std::path::PathBuf {
 /// 旧默认 C:\Program Files\a11 在普通用户下无写权限（create_dir_all 报 os error 5），
 /// 改为 %LOCALAPPDATA%\a11（当前用户 FullControl，任何 Windows 机器都存在）。
 /// 两者默认相同即合并部署；分开时：
-/// - 服务目录：server.exe + 中心库/链库/流程库/info + HR 源库（服务端 open_db 强制 ATTACH）+ server.json/tls/日志；
+/// - 服务目录：server.exe + 中心库/链库/流程库/info + HR 源库（A11服务 open_db 强制 ATTACH）+ server.json/tls/日志；
 /// - 终端目录：a11.exe + collector.exe + it_owner×2 + IT 源库 + HR/IT 图标 + 设备 id。
 /// pangu.exe 所在的发布包子目录只作为散装源，不决定安装目标。
 static DEFAULT_INSTALL_DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -107,7 +107,7 @@ fn default_terminal_dir() -> String {
     default_install_dir().to_string()
 }
 
-/// GUI 默认中心库路径 = 服务目录\a11_center.db（中心库归服务端）。
+/// GUI 默认中心库路径 = 服务目录\a11_center.db（中心库归A11服务）。
 fn default_db_path() -> String {
     std::path::Path::new(&default_service_dir())
         .join("a11_center.db")
@@ -190,7 +190,7 @@ fn bootstrap_center_via_chain(
         &it_path.to_string_lossy(), now,
     ).context("铺路构造 IT 全量包失败")?;
 
-    // 链库留痕按服务端正常上传同口径：device_id=本机 MachineGuid，uploader=盘古工号 wire。
+    // 链库留痕按A11服务正常上传同口径：device_id=本机 MachineGuid，uploader=盘古工号 wire。
     // 与后续盘古普通登录上传的两条正式包保持一致，历史里不留占位串。
     let device_id = a11_terminal::collect().machine_guid.to_wire();
     let uploader = a11::util::to_wire(a11::db::PANGU_ID);
@@ -251,20 +251,20 @@ fn bind_anchor_resources_to_terminal(conn: &a11::rusqlite::Connection, log: impl
     }
 }
 
-/// 停掉正在运行的服务端（建库前必须先停，否则库文件被占用/覆盖）。
+/// 停掉正在运行的A11服务（建库前必须先停，否则库文件被占用/覆盖）。
 /// 探测业务口/管理口，在监听则用 taskkill 结束 server.exe；返回是否实际停了。
 fn stop_server_if_running(log: &impl Fn(String)) -> bool {
     if !port_listening(42024) && !port_listening(42025) {
         return false;
     }
-    log("[检查] 检测到服务端正在运行，先停服再建库…".to_string());
+    log("[检查] 检测到A11服务正在运行，先停服再建库…".to_string());
     #[cfg(windows)]
     {
         match std::process::Command::new("taskkill")
             .args(["/F", "/IM", "server.exe"])
             .output()
         {
-            Ok(o) if o.status.success() => log("[检查] 服务端已停止".to_string()),
+            Ok(o) if o.status.success() => log("[检查] A11服务已停止".to_string()),
             Ok(o) => log(format!(
                 "[检查] 停服命令未成功：{}",
                 String::from_utf8_lossy(&o.stderr).trim()
@@ -466,7 +466,7 @@ fn release_runtime_from(
     }
 
     // 插件图标：与 a11.exe 同级的「资源 ID 十进制」目录下，统一文件名 icon.svg。
-    // 目录口径见《女娲资源目录与装机定调.md》：HR id=3 → 562949953421315，
+    // 目录口径见《A11桌面资源目录与装机定调.md》：HR id=3 → 562949953421315，
     // IT id=4 → 562949953421316；前端「有就显示、没有就不显示」。
     // 两套都放图标，保证各自完整（A11 实际读终端目录那份）。
     for (area, rid, bytes) in [
@@ -528,7 +528,7 @@ fn release_runtime_from(
         notes.push(format!("[安装] 已补复制下载程序 {name} → {}", to.display()));
     }
 
-    // server.json 不覆盖用户已有配置（拷到服务端后可能已按现场改过）。两套都写。
+    // server.json 不覆盖用户已有配置（拷到A11服务后可能已按现场改过）。两套都写。
     for (label, dir) in [("服务", service_dir), ("终端", terminal_dir)] {
         let cfg = dir.join("server.json");
         if !cfg.exists() {
@@ -552,7 +552,7 @@ fn port_listening(port: u16) -> bool {
     }
 }
 
-/// 一键拉起服务端：设好库/证书环境变量，无窗口脱离启动 server.exe。
+/// 一键拉起A11服务：设好库/证书环境变量，无窗口脱离启动 server.exe。
 ///
 /// 业务口 42024 已监听（服务在跑）则跳过，避免与登录自启计划任务双开抢端口。
 /// 返回一句说明供 GUI 日志 / CLI 输出。
@@ -593,7 +593,7 @@ fn launch_server(dir: &std::path::Path, center_db: &str) -> anyhow::Result<Strin
     Ok(format!("[服务] server.exe 已拉起（PID {}），监听 0.0.0.0:42024", child.id()))
 }
 
-/// 启动安装目录里的 A11 桌面（工作目录设为安装目录，它据此找中心库与设置）。
+/// 启动安装目录里的 A11桌面（工作目录设为安装目录，它据此找中心库与设置）。
 fn launch_nvwa(dir: &std::path::Path) -> anyhow::Result<()> {
     let exe = dir.join("a11.exe");
     if !exe.is_file() {
@@ -606,7 +606,7 @@ fn launch_nvwa(dir: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 等待服务端业务口就绪：`launch_server` 是异步拉起，上传前要等端口真正监听。
+/// 等待A11服务业务口就绪：`launch_server` 是异步拉起，上传前要等端口真正监听。
 /// 端口本已在监听（服务在跑）则立即返回 true。超时只警告不致命。
 fn wait_for_server_ready(log: &impl Fn(String)) -> bool {
     for _ in 0..30 {
@@ -620,7 +620,7 @@ fn wait_for_server_ready(log: &impl Fn(String)) -> bool {
 }
 
 /// 装机后半段（12-18 定调顺序）：等服务器就绪 → 盘古带设备登录发首次全量包 →
-/// 启动 A11 桌面。口令取建库 seed 同一初始口令（`PANGU_INITIAL_PASSWORD`），
+/// 启动 A11桌面。口令取建库 seed 同一初始口令（`PANGU_INITIAL_PASSWORD`），
 /// 设备取本机 MachineGuid（与双写/锚点补绑同一台），全部按普通客户端规则、无特殊通道。
 fn upload_full_and_launch_nvwa(
     _db_path: &str,
@@ -637,7 +637,7 @@ fn upload_full_and_launch_nvwa(
     } else {
         let now = a11::util::datetime_i64();
         // 铁律：服务与用户是两个独立单元、库不公用。HR / IT 源库都跟终端目录
-        // （用户侧可移交资源，A11 按自身目录反推资源区）；服务端只从 chain 投影，不读源库。
+        // （用户侧可移交资源，A11 按自身目录反推资源区）；A11服务只从 chain 投影，不读源库。
         let hr_db = a11::db::hr_db_path_of_dir(terminal_dir).to_string_lossy().into_owned();
         let it_db = a11::db::resource_db_path_of_dir(terminal_dir).to_string_lossy().into_owned();
         let hr_block = dispatch::build_hr_full(&hr_db, now)?;
@@ -652,7 +652,7 @@ fn upload_full_and_launch_nvwa(
     }
     let _ = service_dir; // A11 从终端目录启动；服务目录仅用于上面的库路径口径说明
     match launch_nvwa(terminal_dir) {
-        Ok(()) => log("[安装] A11 桌面已启动".to_string()),
+        Ok(()) => log("[安装] A11桌面已启动".to_string()),
         Err(e) => log(format!("[安装] 启动 A11 失败（可手动运行 a11.exe）：{e:#}")),
     }
     Ok(())
@@ -845,12 +845,12 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         Ok(notes) => for n in notes { println!("[pangu] {n}"); },
         Err(e) => eprintln!("[pangu] 释放运行时程序失败（不影响建库）：{e:#}"),
     }
-    // ④ 一键拉起服务端（端口已监听则跳过）。
+    // ④ 一键拉起A11服务（端口已监听则跳过）。
     match launch_server(&install_dir, db_path) {
         Ok(msg) => println!("[pangu] {msg}"),
-        Err(e) => eprintln!("[pangu] 拉起服务端失败（可双击 _run_server_hidden.vbs 手动起）：{e:#}"),
+        Err(e) => eprintln!("[pangu] 拉起A11服务失败（可双击 _run_server_hidden.vbs 手动起）：{e:#}"),
     }
-    // ⑤ 盘古发首次全量包（start=0，带设备、普通判权）→ 启动 A11 桌面。
+    // ⑤ 盘古发首次全量包（start=0，带设备、普通判权）→ 启动 A11桌面。
     let log = |s: String| println!("[pangu] {s}");
     upload_full_and_launch_nvwa(db_path, &install_dir, &install_dir, &log)?;
     println!("[pangu] 安装目录已就绪。");
@@ -928,7 +928,7 @@ fn cli_transfer(args: &[String]) -> anyhow::Result<()> {
         "[pangu] 移交完成（传承万物）：资源调度中心→Server:{}，HR→{}，IT→{}",
         rep.server_id, rep.hr_owner, rep.it_owner
     );
-    println!("[pangu] 审计已写 main.app_log（source=transfer）；请重启服务端使新写权校验生效。");
+    println!("[pangu] 审计已写 main.app_log（source=transfer）；请重启A11服务使新写权校验生效。");
     Ok(())
 }
 
@@ -1174,7 +1174,7 @@ impl DispatchUi {
 struct PanguApp {
     /// 服务目录（默认 C:\Program Files\a11）：server + 中心库/链库/流程库/info + HR 源库
     service_dir: String,
-    /// 终端目录（默认 C:\Program Files\a11）：A11 桌面 + collector + it_owner + IT 源库/图标
+    /// 终端目录（默认 C:\Program Files\a11）：A11桌面 + collector + it_owner + IT 源库/图标
     terminal_dir: String,
     /// 中心库路径（= 服务目录\a11_center.db，随服务目录派生）
     db_path: String,
@@ -1295,14 +1295,14 @@ impl PanguApp {
     }
 
     fn pick_service_dir(&mut self) {
-        if let Some(dir) = Self::pick_folder("选择服务目录（服务端程序 + 中心库）", &self.service_dir) {
+        if let Some(dir) = Self::pick_folder("选择服务目录（A11服务 + 中心库）", &self.service_dir) {
             self.set_service_dir(dir);
             self.log(format!("[安装] 服务目录设为：{}", self.service_dir));
         }
     }
 
     fn pick_terminal_dir(&mut self) {
-        if let Some(dir) = Self::pick_folder("选择终端目录（A11 桌面 + IT/HR 资源）", &self.terminal_dir) {
+        if let Some(dir) = Self::pick_folder("选择终端目录（A11桌面 + IT/HR 资源）", &self.terminal_dir) {
             self.set_terminal_dir(dir);
             self.log(format!("[安装] 终端目录设为：{}", self.terminal_dir));
         }
@@ -1441,12 +1441,12 @@ impl PanguApp {
                         "[安装] 释放运行时程序失败（不影响建库）：{e:#}"
                     ))),
                 }
-                // ④ 一键拉起服务端（从服务目录，端口已监听则跳过）。
+                // ④ 一键拉起A11服务（从服务目录，端口已监听则跳过）。
                 match launch_server(&service_path, &db_path) {
                     Ok(msg) => send(Progress::Log(msg)),
                     Err(e) => send(Progress::Log(format!("[服务] 拉起失败：{e:#}"))),
                 }
-                // ⑤ 盘古发首次全量包（start=0，带设备、普通判权）→ 从终端目录启动 A11 桌面。
+                // ⑤ 盘古发首次全量包（start=0，带设备、普通判权）→ 从终端目录启动 A11桌面。
                 upload_full_and_launch_nvwa(&db_path, &service_path, &terminal_path, &|s| send(Progress::Log(s)))?;
                 send(Progress::Log("[安装] 服务目录/终端目录已就绪（含首次全量包上传 + A11 启动）。".to_string()));
                 Ok((created, skipped.len(), csv, service_dir.clone()))
@@ -1805,7 +1805,7 @@ impl PanguApp {
         std::thread::spawn(move || {
             let msg = match migration::propose(&server, &password, res, &target, &note) {
                 Ok(id) if to_server => {
-                    format!("[完成] 资源调度中心已交服务器，单号 {id}（归属即服务端，无需他人确认）")
+                    format!("[完成] 资源调度中心已交服务器，单号 {id}（归属即A11服务，无需他人确认）")
                 }
                 Ok(id) => format!("[完成] 已提出移交，单号 {id}；等接收人在 A11 确认接收"),
                 Err(e) => format!("[失败] 提出移交失败：{e:#}"),
@@ -2102,7 +2102,7 @@ impl eframe::App for PanguApp {
             });
             ui.add_space(8.0);
             // 第 2 步：服务目录 / 终端目录（一般安装程序惯例，默认均 C:\Program Files\a11）。
-            // 中心库路径由服务目录派生；两目录相同即合并部署，不同则服务端/终端分离部署。
+            // 中心库路径由服务目录派生；两目录相同即合并部署，不同则A11服务/终端分离部署。
             ui.group(|ui| {
                 ui.horizontal(|ui| {
                     ui.label("② 服务目录：");
@@ -2121,7 +2121,7 @@ impl eframe::App for PanguApp {
                     }
                 });
                 ui.label(
-                    egui::RichText::new("    服务端程序 + 中心库 / 链库 / 流程库 / info + HR 源库").weak().small(),
+                    egui::RichText::new("    A11服务 + 中心库 / 链库 / 流程库 / info + HR 源库").weak().small(),
                 );
                 ui.horizontal(|ui| {
                     ui.label(
@@ -2149,7 +2149,7 @@ impl eframe::App for PanguApp {
                     }
                 });
                 ui.label(
-                    egui::RichText::new("    A11 桌面 + collector + it_owner + IT 源库 / 图标 + 设备 id").weak().small(),
+                    egui::RichText::new("    A11桌面 + collector + it_owner + IT 源库 / 图标 + 设备 id").weak().small(),
                 );
             });
             ui.add_space(12.0);
@@ -2195,7 +2195,7 @@ impl eframe::App for PanguApp {
                 }
                 ui.label(format!("📦 安装目录：{install_dir}（含资源调度中心 + server / a11 / collector.exe + server.json）"));
                 ui.label(
-                    "已完成：起服务器 → 注入通讯录 → 盘古首次全量包 → 启动 A11 桌面。整目录可拷到服务端部署。",
+                    "已完成：起服务器 → 注入通讯录 → 盘古首次全量包 → 启动 A11桌面。整目录可拷到A11服务部署。",
                 );
                 ui.horizontal(|ui| {
                     if ui.button("🚀 重新启动 A11").clicked() {

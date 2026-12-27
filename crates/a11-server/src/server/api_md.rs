@@ -1,10 +1,10 @@
 //! 服务器文档（md）：网页版查看/编辑服务器保存的 .md 文件。
 //!
-//! 分工：网页版（偏手机浏览）只操作服务端固定目录下的 md；PC 以女娲本地编辑器为主。
+//! 分工：网页版（偏手机浏览）只操作A11服务固定目录下的 md；PC 以A11桌面本地编辑器为主。
 //! 存储目录 = exe 同目录 `server_md/`（绿色便携，与三库同处）。
 //! 安全：所有命令要求已登录；文件名经白名单校验，杜绝 `..` / 路径分隔符 / 绝对路径穿越；
 //! 写入为「写临时文件 + 原子改名」，避免中途失败留下半个文件。
-//! 渲染复用 a11::md（与女娲本地编辑器同一套 XSS 清洗）。
+//! 渲染复用 a11::md（与A11桌面本地编辑器同一套 XSS 清洗）。
 
 use std::fs;
 use std::io::Write;
@@ -109,7 +109,7 @@ pub(crate) fn md_list(session: &Arc<Session>) -> Result<Vec<ServerMsg>> {
     Ok(vec![ServerMsg::MdFiles { files }])
 }
 
-/// 读取一个 md：返回原文 + 服务端渲染后的 html。
+/// 读取一个 md：返回原文 + A11服务渲染后的 html。
 pub(crate) fn md_read(session: &Arc<Session>, path: &str) -> Result<Vec<ServerMsg>> {
     require_login(session)?;
     let name = safe_name(path)?;

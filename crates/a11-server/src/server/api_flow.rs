@@ -1,10 +1,10 @@
-//! 终端确认流程（女娲 / collector 共用）：**走通用流程引擎，一套实现**。
+//! 终端确认流程（A11桌面 / collector 共用）：**走通用流程引擎，一套实现**。
 //!
 //! # 定位（2026-12-06 人性化定调）
 //!
 //! 一道流程把三件事串起来：**谁用这台机器 → IT 认不认 → 认了归谁**。
 //!
-//! - **发起人 = 第一登录人**（不是 1 号匿名）：用户在女娲登录后，壳在后台采集
+//! - **发起人 = 第一登录人**（不是 1 号匿名）：用户在A11桌面登录后，壳在后台采集
 //!   本机指纹并以该登录身份提交。payload 里的 `submitter` 就是「提交人自荐的
 //!   拥有者」，IT 确认时默认沿用它，可改。
 //! - **首个处理方 = IT 资源拥有人**（`receiver_of` 读 `resources.owner_id`）：只有他能拉、能确认；
@@ -12,7 +12,7 @@
 //! - **确认即入库**（`resolve_flow`）：IT 确认前设备只在 `terminal_requests`
 //!   暂存（握手不写台账，见 `api_terminal`）；确认时同一事务把行搬进 10 列
 //!   `main.terminals`，资产增量随 0 包进 `chain.deltas`（IT 资产关系副本已废除），然后关单。
-//! - **确认后可离线**：设备入库后握手返回 `confirmed`，女娲才签发离线凭据。
+//! - **确认后可离线**：设备入库后握手返回 `confirmed`，A11桌面才签发离线凭据。
 //!
 //! 旧实现在 `res.flow_cache` 里存「增量原文 + 基线游标」，状态机只有 1/2，
 //! id 还借用 `IdKind::Resource`（0x0002）——同一个 kind 既是资源实例又是流程实例，
@@ -61,7 +61,7 @@ impl ConfirmPayload {
 
 /// 流程接收人 = IT 资源的拥有人（`resources.owner_id` 唯一真源）。
 ///
-/// 建议修改方（collector / 女娲）只把流程发给 **IT 资源本身**，收件人就是该资源的
+/// 建议修改方（collector / A11桌面）只把流程发给 **IT 资源本身**，收件人就是该资源的
 /// owner：开天期是 PANGU(11)，移交后是谁就发给谁（如果恰好是 IT管理员，也是
 /// 因为他是 owner，**不按 `users.name='IT管理员'` 查找**）。没有 owner 则拒绝
 /// 发流程，避免发进无人认领的黑洞。
@@ -101,7 +101,7 @@ fn device_state(state: &AppState, machine_guid: &a11::I128) -> Result<(i64, bool
     match pending {
         Some(id) => Ok((id, false)),
         None => Err(anyhow!(
-            "设备尚未握手登记（未确认也不在暂存），请让女娲先完成设备握手再提交"
+            "设备尚未握手登记（未确认也不在暂存），请让A11桌面先完成设备握手再提交"
         )),
     }
 }
@@ -159,7 +159,7 @@ fn supersede_others(state: &AppState, machine_guid: &a11::I128, by: i64, keep: i
     Ok(n)
 }
 
-/// 提交终端确认流程（女娲登录后在后台自动发；collector 应急通道同接口）。
+/// 提交终端确认流程（A11桌面登录后在后台自动发；collector 应急通道同接口）。
 pub(crate) fn submit_flow(
     state: &AppState,
     session: &Arc<Session>,

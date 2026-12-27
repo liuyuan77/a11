@@ -20,7 +20,7 @@
 //!   collector --push <地址> [--id <工号> --pw <密码>]
 //!                                发终端确认流程：hello→login(1号)→submit_flow→logout。
 //!                                默认 1/1（采集工具专用匿名用户，只发流程不写资源）；
-//!                                服务端缓存后由 IT 拥有者做 Git 式三方合并；
+//!                                A11服务缓存后由 IT 拥有者做 Git 式三方合并；
 //!                                网络不可达用 --out 导出采集数据 JSON 人工报送。
 //!                                密码缺省读环境变量 A11_COLLECTOR_PW（避免留在命令行历史）。
 
@@ -52,7 +52,7 @@ fn usage() {
            collector --hello        打印 terminal_hello 报文（POST /api/cmd 的请求体）\n\
            collector --out <文件>   把采集数据 JSON 写到文件\n\
            collector --push <地址> [--id <工号> --pw <密码>]\n\
-                                    发终端确认流程（默认 1/1 匿名用户，服务端缓存，\n\
+                                    发终端确认流程（默认 1/1 匿名用户，A11服务缓存，\n\
                                     待 IT 拥有者合并）；网络不可达用 --out 导出采集数据 JSON\n\
            collector --help         显示本帮助"
     );
@@ -212,7 +212,7 @@ struct CollectorApp {
     server_addr: Arc<Mutex<String>>,
     logs: Vec<String>,
     last_json: Option<String>,
-    /// 直传服务端（女娲补充通道）表单状态。
+    /// 直传A11服务（A11桌面补充通道）表单状态。
     up_server: String,
     up_login_id: String,
     up_password: String,
@@ -256,7 +256,7 @@ impl CollectorApp {
         app.start_collect(ctx.clone());
 
         // 定期只读网络检查（全程常驻，不因选择、确认或执行结束而停止）：
-        // GET 根路径判连通，不写服务端、不发 terminal_hello。
+        // GET 根路径判连通，不写A11服务、不发 terminal_hello。
         let repaint = ctx;
         std::thread::spawn(move || loop {
             let server = server_addr.lock().unwrap().clone();
@@ -417,7 +417,7 @@ impl eframe::App for CollectorApp {
         if let Some(line) = just_settled {
             self.log(line);
         }
-        // 网络状态发生切换时记一条，便于直观确认定期网络检查全程常驻（不写服务端审计）。
+        // 网络状态发生切换时记一条，便于直观确认定期网络检查全程常驻（不写A11服务审计）。
         if probe_before.online != self.last_online {
             self.last_online = probe_before.online;
             self.log(if probe_before.online {
@@ -478,7 +478,7 @@ impl eframe::App for CollectorApp {
                                 actions.push(Action::Refresh);
                             }
                         });
-                        ui.label("与服务端共用采集规则；品牌型号需人工确认，不参与指纹认定。");
+                        ui.label("与A11服务共用采集规则；品牌型号需人工确认，不参与指纹认定。");
                         ui.separator();
                         if self_collecting {
                             ui.colored_label(egui::Color32::LIGHT_BLUE, "采集中…（窗口不阻塞，可先在右栏选择报送方式）");
@@ -507,7 +507,7 @@ impl eframe::App for CollectorApp {
 
                     // ---- 右栏：两个单选按钮 + 一个确认按钮 ----
                     cols[1].group(|ui| {
-                        ui.heading("报送方式（单选 + 确认，与女娲同一服务端接口）");
+                        ui.heading("报送方式（单选 + 确认，与A11桌面同一A11服务接口）");
                         ui.label("启动即后台采集并开始 60 秒倒计时；先单选报送方式，再点「确认」才执行\
                                  （采集完成后落地）。未确认则 60 秒到按默认「采集并上传」自动执行一次，\
                                  之后单选与确认按钮恢复可用，可继续操作。定期只读检查网络状态全程常驻，\
@@ -706,7 +706,7 @@ fn main() -> Result<()> {
         "--push" => {
             let server = args
                 .next()
-                .context(format!("--push 缺少服务端地址（如 {}）", a11::DEFAULT_SERVER_URL))?;
+                .context(format!("--push 缺少A11服务地址（如 {}）", a11::DEFAULT_SERVER_URL))?;
             // 默认 1 号匿名用户 1/1（GUI 同口径）；--id/--pw 仅用于覆盖。
             let mut login_id = "1".to_string();
             let mut password = std::env::var("A11_COLLECTOR_PW").unwrap_or_else(|_| "1".to_string());

@@ -3,7 +3,7 @@
 //! # 定位
 //!
 //! 通讯录（users / departments / department_members）默认全员可读、无需权限控制，
-//! 是「断网也能查看」的第一批数据。本模块维护一份**独立于服务端资源调度中心**的只读副本：
+//! 是「断网也能查看」的第一批数据。本模块维护一份**独立于A11服务资源调度中心**的只读副本：
 //!
 //! - 在线时：`bridge_cmd` 转发 `login` / `resume` 的响应里带 `ready` 事件，
 //!   由 [`cache_response`] 嗅探并把 me/users/departments 整份替换进本地库；
@@ -13,7 +13,7 @@
 //! 副本库用 exe 同目录的 `a11_contacts.db`，绿色便携，与 `nvwa_settings.json`
 //! / `nvwa_grant.json` 同策略。换服务器时 server_url 不匹配则副本作废，需重新在线登录。
 //!
-//! 这里只存通讯录，不碰 `a11_center.db`（服务端资源调度中心由盘古建、服务端读写）。
+//! 这里只存通讯录，不碰 `a11_center.db`（A11服务资源调度中心由盘古建、A11服务读写）。
 
 use a11::rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};

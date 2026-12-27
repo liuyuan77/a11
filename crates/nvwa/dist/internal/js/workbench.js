@@ -156,7 +156,7 @@ const Workbench = {
     this.updateBadge();
   },
 
-  /** 服务端推来新消息：不在通讯录(聊天)页时点亮红点并记录跳转目标 */
+  /** A11服务推来新消息：不在通讯录(聊天)页时点亮红点并记录跳转目标 */
   onMessage(m) {
     if (this.tool === 'contacts') return;   // 已在聊天页，仅靠会话未读数提示
     this.pending = true;
@@ -431,14 +431,14 @@ const Workbench = {
     }
   },
 
-  /** 找已有私聊 → 打开；没有则复用服务端「单人私聊自动复用」能力新建 */
+  /** 找已有私聊 → 打开；没有则复用A11服务「单人私聊自动复用」能力新建 */
   async startChatWith(uid) {
     const mine = S.me && S.me.id;
     const exists = S.convs.find(c => c.members && c.members.length === 2
       && c.members.includes(uid) && c.members.includes(mine));
     if (exists) { this.focusChat(exists.id); return; }
     try {
-      // create_conversation 由服务端 send_to 广播 conversation_created，
+      // create_conversation 由A11服务 send_to 广播 conversation_created，
       // app.js 的 handleEvent 会自动 openConv。
       // 聊天已并入通讯录：只需收起可能正显示的资料卡，回到聊天视图。
       this.pending = false;

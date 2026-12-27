@@ -6,7 +6,7 @@
 //!   storage_mode / schema_json）。新增一种资源类型 = 插一行，不改代码不重编译。
 //! - **内置 `IdKind`（0x0000~0x0012）不是插件**：User / Terminal / Resource /
 //!   Department / Server / Flow / Group 等完全集成在代码里，没有插件、不进注册表。
-//! - **网页版**走 `Delta` 定制解码，用不了插件；**女娲桌面**按
+//! - **网页版**走 `Delta` 定制解码，用不了插件；**A11桌面**按
 //!   `resource_types.id` 装载插件。
 //! - **Delta 是统一通信底座**，`Delta.id == 0` 即全量包，无需其它标记。
 //!
@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// 资源类型清单项：对应 `main.resource_types` 一行，供服务端下发给女娲装载插件。
+/// 资源类型清单项：对应 `main.resource_types` 一行，供A11服务下发给A11桌面装载插件。
 ///
 /// `id` 即插件号（`resource_types.id`），用十进制串承载避免前端精度丢失（与
 /// 项目其它 id 线路口径一致）。`code` 是稳定类型代号（res_it / res_hr / …）。
@@ -52,13 +52,13 @@ pub struct ResourceTypeView {
     /// 结构 schema（JSON 串，可空）。
     #[serde(default)]
     pub schema_json: String,
-    /// 规则包版本（越大越高，缺省 = `id` 的数字部分）。女娲据此判断是否需要
+    /// 规则包版本（越大越高，缺省 = `id` 的数字部分）。A11桌面据此判断是否需要
     /// 重新分发；版本变化走两阶段同步启用（见 `crate::sync`）。
     #[serde(default)]
     pub version: u64,
 }
 
-/// 客户端持有的插件版本（按插件号上报，服务端据此算差量分发）。
+/// 客户端持有的插件版本（按插件号上报，A11服务据此算差量分发）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginVersion {
     /// 插件号 = `resource_types.id`。
@@ -67,7 +67,7 @@ pub struct PluginVersion {
     pub version: u64,
 }
 
-/// 服务端下发的插件全量修改包（按拥有者 / 读者权限过滤后可见）。
+/// A11服务下发的插件全量修改包（按拥有者 / 读者权限过滤后可见）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginPackageView {
     /// 插件号 = `resource_types.id`。
@@ -83,9 +83,9 @@ pub struct PluginPackageView {
     pub payload: String,
 }
 
-/// 插件提供的一组能力（女娲据此决定菜单 / 面板 / 按钮是否可见）。
+/// 插件提供的一组能力（A11桌面据此决定菜单 / 面板 / 按钮是否可见）。
 ///
-/// 只描述"能做什么"，不含权限；权限仍由资源 owner + 设备确权在服务端判定。
+/// 只描述"能做什么"，不含权限；权限仍由资源 owner + 设备确权在A11服务判定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
@@ -97,13 +97,13 @@ pub enum Capability {
     Align,
     /// 生成待 IT 确认的提示项（确认权在人）。
     Review,
-    /// 上传资源增量（受服务端写权校验，插件自身不写库）。
+    /// 上传资源增量（受A11服务写权校验，插件自身不写库）。
     Upload,
 }
 
 /// 资源类型插件契约（编译期 trait）。
 ///
-/// 女娲核心只认这个 trait，不关心插件内部实现。静态实现与未来的 IPC 代理
+/// A11桌面核心只认这个 trait，不关心插件内部实现。静态实现与未来的 IPC 代理
 /// 都实现同一 trait——换装载方式不动核心。
 pub trait Plugin: Send + Sync + 'static {
     /// 插件号 = `resource_types.id`（十进制 i64，与库内主键一致）。

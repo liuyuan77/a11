@@ -1,6 +1,6 @@
 //! 设备握手（设备线①）：`terminal_hello` 资产指纹认定状态机。
 //!
-//! nvwa Rust 直连上报指纹（免登录、免 Cookie），服务端按三层资产核对模型
+//! nvwa Rust 直连上报指纹（免登录、免 Cookie），A11服务按三层资产核对模型
 //! （见 `a11::terminal`）处理：
 //! - MachineGuid 命中 = 正常：核对字段变化只记审计；主锚点变化置 review=1（待核实）
 //! - MachineGuid 不中但锚点吻合 = 同机待核实（重装系统）：沿用原记录、权限不衰减
@@ -351,7 +351,7 @@ fn terminal_hello_inner(
     }
 
     // ---------- 路径三：新设备 → 只进「待确认」暂存，不进设备台账 ----------
-    // 用户 2026-12-06 定调：**IT 不确认，设备不能入库**；确认前女娲始终网页版。
+    // 用户 2026-12-06 定调：**IT 不确认，设备不能入库**；确认前A11桌面始终网页版。
     // id 预分配（便于流程/前端引用），但 terminals / main.it_terminals 一行都不写。
     let tid_new = to_raw_id(&state.new_id(a11::model::IdKind::Terminal))?;
     // 同 machine_guid 已有暂存行 → 复用 id（避免每次握手换 id，也保住 IT 已看到的单子）。
@@ -447,7 +447,7 @@ fn terminal_hello_inner(
         terminal_id: to_wire(tid),
         status: STATUS_PENDING.to_string(),
         review: false,
-        // 未确认 → 不允许离线（女娲只能走网页版）。
+        // 未确认 → 不允许离线（A11桌面只能走网页版）。
         offline_allowed: false,
     }])
 }
@@ -526,7 +526,7 @@ mod tests {
             _ => panic!("期望 TerminalAck"),
         };
         assert_eq!(status, STATUS_PENDING);
-        assert!(!offline, "未确认设备不得离线（女娲只能走网页版）");
+        assert!(!offline, "未确认设备不得离线（A11桌面只能走网页版）");
         {
             let db = state.db.lock().unwrap();
             let n: i64 = db

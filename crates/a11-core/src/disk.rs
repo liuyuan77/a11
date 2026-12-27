@@ -6,7 +6,7 @@
 //!   `disk_type INTEGER`（枚举：0=机械，1=固态）；本模块是这三列的 Rust 强类型对应。
 //! - 线上采集 JSON `disks` 为对象数组 `{"serial", "capacity", "disk_type"}`，
 //!   与 `terminal_hello` 的并行数组 `disk_serials` / `disk_capacity` 同信息量；
-//!   服务端握手入口由 [`disk_entries_from_hello`] 归一成同一结构，协议形状不变。
+//!   A11服务握手入口由 [`disk_entries_from_hello`] 归一成同一结构，协议形状不变。
 //! - 排序口径沿用既有规则：先固态后机械，同类容量从大到小（见 `replace_terminal_disks`）。
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

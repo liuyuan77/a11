@@ -6,7 +6,7 @@
 
    前端先做与后端 a11::enroll 完全一致的严格校验（姓名 / 手机号 11 位 /
    企业邮箱小写完整地址 / 身份证 GB11643 校验码），给出即时可读反馈；
-   真正的入库校验 + 库内查重仍由服务端 create_user 再做一遍（宁少勿错）。
+   真正的入库校验 + 库内查重仍由A11服务 create_user 再做一遍（宁少勿错）。
    ============================================================ */
 
 const Enroll = { busy: false };
@@ -105,7 +105,7 @@ $('enroll-submit').onclick = async () => {
       name: name.trim(), phone, email: email.trim(), idCard: idcard.trim()
     });
     const user = ev && ev.user;
-    if (!user || !user.id) throw '服务端未返回新建用户';
+    if (!user || !user.id) throw 'A11服务未返回新建用户';
     // 成功后展示工号 + 初始密码，供线下转交本人
     $('er-name').textContent = user.name || name.trim();
     $('er-id').textContent = groupId(user.id);

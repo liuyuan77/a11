@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>A11 服务端 · 管理口</title>
+<title>A11 A11服务 · 管理口</title>
 <style>
   :root{
     --bg:#f5f6f8;--panel:#fff;--ink:#1f2430;--muted:#8a93a5;--line:#e7e9ef;
@@ -101,7 +101,7 @@
   <div class="head">
     <div class="logo">A11</div>
     <div>
-      <h1>服务端管理口</h1>
+      <h1>A11服务管理口</h1>
       <div class="sub">局域网可访问 · 须 PANGU 工号+密码登录 · 配置与关停</div>
     </div>
   </div>
@@ -190,13 +190,13 @@
         <div class="msg" id="id-msg"></div>
         <div class="btn-row"><button class="btn btn-ghost" id="btn-id-refresh">刷新总览</button></div>
         <div class="id-grid" id="id-overview" style="margin-top:14px"></div>
-        <div class="note">这里展示的是服务端<b>实际打开</b>的资源调度中心 / 会话库 / 人事源 / IT 源 / 信息中心 / 增量链库 / 独立流程库文件与运行状态，任何视图均<b>不含密码哈希</b>。仅本机回环可读，每次阅读都写审计日志。</div>
+        <div class="note">这里展示的是A11服务<b>实际打开</b>的资源调度中心 / 会话库 / 人事源 / IT 源 / 信息中心 / 增量链库 / 独立流程库文件与运行状态，任何视图均<b>不含密码哈希</b>。仅本机回环可读，每次阅读都写审计日志。</div>
       </div>
 
       <div class="card">
         <h2><span class="dot"></span>结构核对（实行情况）</h2>
         <div id="id-schema"></div>
-        <div class="note">打勾表示表存在、必需列齐全且无废弃列；这与服务端开库校验用的是同一套清单。会话库 a11_message.db 已废除（2026-12-18）：聊天群即部门（departments.kind=1）、好友即员工（users），组织关系走 users.primary_dept / departments.parent_id 与 relations 表，不设独立 groups 表；正文改由流程库在途流转、闭环即清，服务器不留聊天正文；运行日志真源在信息中心 a11_info.db 的 app_log（启动诊断 + 业务审计），资源调度中心 main.app_log 为运行副本。</div>
+        <div class="note">打勾表示表存在、必需列齐全且无废弃列；这与A11服务开库校验用的是同一套清单。会话库 a11_message.db 已废除（2026-12-18）：聊天群即部门（departments.kind=1）、好友即员工（users），组织关系走 users.primary_dept / departments.parent_id 与 relations 表，不设独立 groups 表；正文改由流程库在途流转、闭环即清，服务器不留聊天正文；运行日志真源在信息中心 a11_info.db 的 app_log（启动诊断 + 业务审计），资源调度中心 main.app_log 为运行副本。</div>
       </div>
 
       <div class="card">
@@ -222,7 +222,7 @@
       </div>
     </div>
 
-    <div class="foot">a11 · 服务端管理口 · 回环专用</div>
+    <div class="foot">a11 · A11服务管理口 · 回环专用</div>
   </div>
 </div>
 
@@ -331,7 +331,7 @@ $('btn-save').onclick = async () => {
 $('btn-reset').onclick = loadStatus;
 
 $('btn-shutdown').onclick = async () => {
-  if (!confirm('确定要关停服务端吗？\n\n会先在途请求收尾后退出，关停后本页将不可访问，需用 start.bat 重新启动。')) return;
+  if (!confirm('确定要关停A11服务吗？\n\n会先在途请求收尾后退出，关停后本页将不可访问，需用 start.bat 重新启动。')) return;
   try {
     const d = await api('/api/shutdown', {method:'POST'});
     alert(d.message + '\n\n服务将稍后退出。');
@@ -339,7 +339,7 @@ $('btn-shutdown').onclick = async () => {
 };
 
 $('btn-restart').onclick = async () => {
-  if (!confirm('确定要重启服务端吗？\n\n会在途请求收尾后退出并由新进程接管同一端口；\n重启后管理会话失效，需重新登录（约几秒钟）。')) return;
+  if (!confirm('确定要重启A11服务吗？\n\n会在途请求收尾后退出并由新进程接管同一端口；\n重启后管理会话失效，需重新登录（约几秒钟）。')) return;
   try {
     const d = await api('/api/restart', {method:'POST'});
     alert(d.message + '\n\n服务将稍后重启。');

@@ -30,7 +30,7 @@ fn main() {
     );
     for (const_name, file) in [
         // 人事 / IT 插件图标：开天释放到对应资源区的统一文件名 icon.svg。
-        // 前端按「有就显示、没有就不显示」读取，不内嵌进女娲页面。
+        // 前端按「有就显示、没有就不显示」读取，不内嵌进A11桌面页面。
         ("HR_ICON_SVG", "plugin-icons/hr/icon.svg"),
         ("IT_ICON_SVG", "plugin-icons/it/icon.svg"),
     ] {

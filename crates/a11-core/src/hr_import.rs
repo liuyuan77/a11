@@ -7,7 +7,7 @@
 //! - sheet6 合同 + sheet7 协议 → `hr_contract`；sheet8 证书 → `hr_certificate`
 //! - sheet2 分布 → 派生视图，不导入
 //!
-//! 归责：**导入是盘古的事**（开天期 HR = 盘古）；女娲只在导入好的表上录入。
+//! 归责：**导入是盘古的事**（开天期 HR = 盘古）；A11桌面只在导入好的表上录入。
 //! 日期四种格式统一用 const-time 归一为 i64 毫秒；身份证压 62 位；籍贯走国标码。
 
 use crate::model::IdCard;

@@ -2,7 +2,7 @@
 //!
 //! 严格保持既有 JSON 行协议：请求带 `cmd`，响应带 `evt`，字段名 snake_case。
 //! 身份字段（id / user_id / member_ids / conv_id）在线上用十进制字符串承载，
-//! 在服务端收发边界转换为领域 `Id`（见 entities::parse_id）。
+//! 在A11服务收发边界转换为领域 `Id`（见 entities::parse_id）。
 
 use serde::{Deserialize, Serialize};
 
@@ -68,7 +68,7 @@ pub struct ImportUser {
     pub phone: String,
     pub id_card: String,
     pub dept: String,
-    /// 花名册 K 列：企业邮箱完整地址（服务端按规则规范化后入库）
+    /// 花名册 K 列：企业邮箱完整地址（A11服务按规则规范化后入库）
     #[serde(default)]
     pub email: String,
     /// 推导出的初始密码
@@ -90,7 +90,7 @@ pub struct ImportSkipped {
     pub reason: String,
 }
 
-/// 客户端 -> 服务端
+/// 客户端 -> A11服务
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum ClientMsg {
@@ -150,10 +150,10 @@ pub enum ClientMsg {
         #[serde(default)]
         id_card: String,
     },
-    /// 人事增量上传（拥有者 HR 用女娲，内部页面）：上传一个压缩后的增量。
-    /// `start=0` 是全量包（服务端清当前链转历史、以此为新起点）；
-    /// 日常增量只传变化行，服务端以链表逐包保存、不合并（§0A）。
-    /// `machine_guid` 为写权凭据（写权绑唯一设备 id），服务端校验其为拥有者设备。
+    /// 人事增量上传（拥有者 HR 用A11桌面，内部页面）：上传一个压缩后的增量。
+    /// `start=0` 是全量包（A11服务清当前链转历史、以此为新起点）；
+    /// 日常增量只传变化行，A11服务以链表逐包保存、不合并（§0A）。
+    /// `machine_guid` 为写权凭据（写权绑唯一设备 id），A11服务校验其为拥有者设备。
     PushHrDelta {
         #[serde(default)]
         machine_guid: I128,
@@ -318,34 +318,41 @@ pub enum ClientMsg {
     AckDispatch { flow_id: String },
     /// ===== 部门公告（一张流程单 + 同层级并行签收）=====
     /// 拥有者（实际流程发起人）向部门发公告：`dept_id` 为组织部门 id，
-    /// 服务器展开本层 `department_members` 为 pending，对组成员统一下发同一份消息；
-    /// 拥有者是否在组内不重要，不额外并入下发名单。
-    SendNotice { dept_id: String, content: String },
-    /// 名单内成员签收：从 pending 删一个，倒数减一。
+    /// 服务器把本层 `department_members` 解出写入 `flow_targets`（一人一行，过一个少一个），
+    /// 对组成员统一下发同一份消息；`logic` 为汇聚逻辑（`any` 回 1 就过 / `all` 都过才过，缺省 `all`）。
+    SendNotice {
+        dept_id: String,
+        content: String,
+        #[serde(default)]
+        logic: String,
+    },
+    /// 名单内成员签收：`message_id` 为完整流程 id（`owner_id:id`），从本层集合删掉自己这一行。
     AckNotice { message_id: String },
     /// 拥有者提前终结公告（离线挂单出口）：清正文并把未签名单回给拥有者。
     CloseNotice { message_id: String },
     /// 登录后拉取在途公告（离线成员上线也能看到并签收）。
     PullNotices {},
-    /// ===== 服务器文档（md）：网页版查看/编辑，PC 以女娲本地编辑器为主 =====
+    /// 发起人上线拉取回程快照（`flow_returns`：返发起人的消息独立成表，参考 Delta 全量包）。
+    PullReturns {},
+    /// ===== 服务器文档（md）：网页版查看/编辑，PC 以A11桌面本地编辑器为主 =====
     /// 列出服务器 md 文件（登录可用）。
     MdList {},
     /// 读取一个 md 文件：path 为文件名（仅根目录，防穿越）。
     MdRead { path: String },
-    /// 即时预览：把当前编辑内容交服务端渲染，不落盘。
+    /// 即时预览：把当前编辑内容交A11服务渲染，不落盘。
     MdRender { text: String },
     /// 保存 md 文件：path 为空表示新建；返回最终文件名。
     MdWrite { path: String, content: String },
     /// 删除 md 文件（登录可用）。
     MdDelete { path: String },
-    /// ===== 资源类型清单（女娲按 resource_types.id 装载插件）=====
-    /// 拉取服务端全部资源类型。资源类型是数据（id 即插件号），不是内置 IdKind；
+    /// ===== 资源类型清单（A11桌面按 resource_types.id 装载插件）=====
+    /// 拉取A11服务全部资源类型。资源类型是数据（id 即插件号），不是内置 IdKind；
     /// 内置类型完全集成在代码里、不在此清单。登录可用。
     ListResourceTypes {},
     /// 拉取需更新的插件全量修改包（按拥有者 / 读者权限过滤）。
-    /// `local` 是客户端各插件号当前版本；服务端只回版本更高的包，供两阶段同步启用。
+    /// `local` 是客户端各插件号当前版本；A11服务只回版本更高的包，供两阶段同步启用。
     PullPluginPackages { local: Vec<PluginVersion> },
-    /// 设备握手（nvwa Rust 直连，设备线①）：上报资产指纹，服务端跑认定状态机。
+    /// 设备握手（nvwa Rust 直连，设备线①）：上报资产指纹，A11服务跑认定状态机。
     /// 免登录、免 Cookie；machine_guid 为空或 nil 时回落兜底设备 Terminal:0。
     /// 锚点：machine_guid / system_uuid / cpu / macs / disk_serials；设备 SN 已取消。
     /// 核对字段与显示器（monitors）只记审计与统计，不参与认定（用户 2026-11-28 定调）。
@@ -387,7 +394,7 @@ pub enum ClientMsg {
     },
 }
 
-/// 服务端 -> 客户端
+/// A11服务 -> 客户端
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "evt", rename_all = "snake_case")]
 pub enum ServerMsg {
@@ -439,11 +446,11 @@ pub enum ServerMsg {
         deltas: Vec<Delta>,
         has_more: bool,
         /// 本次最后一条增量的链序号（客户端落库后用它当游标）。
-        /// 定向分发会跳过别人的增量，序号不连续——必须由服务端回传，不能自己数。
+        /// 定向分发会跳过别人的增量，序号不连续——必须由A11服务回传，不能自己数。
         #[serde(default)]
         cursor: String,
     },
-    /// 人事增量上传回执：服务端已追加到链、未合并。
+    /// 人事增量上传回执：A11服务已追加到链、未合并。
     HrDeltaPushed {
         start: String,
         next_id: String,
@@ -471,7 +478,7 @@ pub enum ServerMsg {
     MdFiles {
         files: Vec<MdFileView>,
     },
-    /// 一个 md 文件的内容：content 原文，html 为服务端渲染并清洗后的预览。
+    /// 一个 md 文件的内容：content 原文，html 为A11服务渲染并清洗后的预览。
     MdDoc {
         path: String,
         content: String,
@@ -518,7 +525,7 @@ pub enum ServerMsg {
     },
     /// 流程已由拥有者合并回写、关单。
     FlowResolved { flow_id: String },
-    /// 资源类型清单（响应 ListResourceTypes）。id 即插件号，女娲据此装载对应插件。
+    /// 资源类型清单（响应 ListResourceTypes）。id 即插件号，A11桌面据此装载对应插件。
     ResourceTypes { items: Vec<ResourceTypeView> },
     /// 需更新的插件包（响应 PullPluginPackages）。只含本地版本落后的包。
     PluginPackages { items: Vec<PluginPackageView> },
@@ -562,22 +569,35 @@ pub enum ServerMsg {
     DispatchState { items: Vec<DispatchView> },
     /// 目标设备已落本地，流程办结。
     DispatchAcked { flow_id: String },
-    /// 部门公告签收进度：每次 ack 递减后推给在线成员与拥有者。
+    /// 部门公告签收进度：每次 ack 递减后推给在线成员。`message_id` 为完整流程 id。
     NoticeAck {
         message_id: String,
-        ack_total: usize,
         ack_pending: usize,
         ack_done: bool,
     },
-    /// 部门公告终局结果：回给拥有者（归零或提前终结，正文已清）。
-    NoticeResult {
-        message_id: String,
-        ack_total: usize,
-        ack_signed: usize,
-        /// 提前终结时仍未签收的人（归零时为空）
-        unread_ids: Vec<String>,
-        closed_by_owner: bool,
+    /// 回程快照批次（响应 `PullReturns`）：返发起人的消息，每个流程一条当前结果快照。
+    /// 取代逐份 `NoticeReply` / `NoticeResult` 推送——发起人上线拉一份当前快照即回程。
+    Returns {
+        items: Vec<FlowReturnView>,
     },
+}
+
+/// 流程回程快照（`flow.flow_returns` 一行，参考 Delta 全量包）：
+/// 全量包 `id='0'`、`next_id`=变化时刻 wire、`payload`=当前结果快照整包（业务 JSON）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlowReturnView {
+    /// 链序（十进制，每次变化新全量包递增）
+    pub seq: i64,
+    /// 完整流程 id（`owner_id:flow_id`）
+    pub flow_id: String,
+    /// Delta 区间起点（全量包恒 `"0"`）
+    pub id: String,
+    /// Delta 区间终点（变化时刻 wire）
+    pub next_id: String,
+    /// 当前结果快照整包（业务 JSON，服务器不解析）
+    pub payload: String,
+    /// 生成时间（Unix 毫秒）
+    pub created_at: i64,
 }
 
 /// 设备使用授权的一行（被授权人视角：我能只读用这台机器）。

@@ -4,14 +4,14 @@
 //!
 //! - **消息是枚举，不用字符串命令**：编译期穷尽，加字段不会漏改；serde 序列化，
 //!   走 stdio 换行分隔的 JSON（Windows named pipe 可后续接入，不换消息类型）。
-//! - **外挂不自己写库**：数据库写操作只发 `WriteRequest`，由宿主 / 服务端按 kind 与设备
-//!   确权判定。这与"插件不含权限、服务端守设备边界"的口径一致。
+//! - **外挂不自己写库**：数据库写操作只发 `WriteRequest`，由宿主 / A11服务按 kind 与设备
+//!   确权判定。这与"插件不含权限、A11服务守设备边界"的口径一致。
 //!   例外：`ExportLedger` 只写用户经宿主保存框选定的本地 xlsx 文件（纯文件写出，不碰
 //!   任何数据库、不联网），业务计算与写表全在插件进程内完成，实现进程隔离。
 //! - **版本在 Prepare / Ack 协商**：`Ready(version)` 带回实际版本，宿主确认一致
 //!   才发 `Activate(epoch)`；本阶段只定义消息、不实现完整两阶段同步启用。
 //!
-//! 一个 exe 两种模式：`--standalone`（双击独立运行）与 `--managed`（被女娲拉起，
+//! 一个 exe 两种模式：`--standalone`（双击独立运行）与 `--managed`（被A11桌面拉起，
 //! 走本协议循环）。共用同一套核心逻辑，只是权限来源不同。
 
 use serde::{Deserialize, Serialize};
@@ -66,7 +66,7 @@ pub enum PluginMsg {
         #[serde(default)]
         pending_version: Option<u64>,
     },
-    /// 写请求：只请求，不自己写库（权限由服务端判）。
+    /// 写请求：只请求，不自己写库（权限由A11服务判）。
     WriteRequest {
         resource_type: i64,
         payload: String,

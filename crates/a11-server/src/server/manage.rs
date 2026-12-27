@@ -159,7 +159,7 @@ async fn security_mw(req: axum::extract::Request, next: axum::middleware::Next) 
 // ============================================================
 
 async fn index() -> Html<String> {
-    // 与女娲前端共用同一份 I64 / I128 显示格式工具（单一真源，不各写一套）。
+    // 与A11桌面前端共用同一份 I64 / I128 显示格式工具（单一真源，不各写一套）。
     let helper64 = include_str!("../../../../frontend/js/displayI64.js");
     let helper128 = include_str!("../../../../frontend/js/displayI128.js");
     Html(include_str!("manage.html").replace(
@@ -468,6 +468,8 @@ const READABLE_TABLE_NAMES: &[&str] = &[
     "resources",
     "resource_migrations",
     "flows",
+    "flow_targets",
+    "flow_returns",
     "app_log",
 ];
 
@@ -479,7 +481,7 @@ fn table_group(name: &str) -> &'static str {
         | "terminal_disks" => "主体",
         "device_users" | "terminal_requests" => "授权",
         "resource_types" | "resources" => "客体",
-        "resource_migrations" | "flows" => "过程",
+        "resource_migrations" | "flows" | "flow_targets" | "flow_returns" => "过程",
         _ => "审计",
     }
 }
@@ -668,18 +670,47 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
             mac_cols: &[],
             guid_cols: &[],
         },
-        // 流程单：独立流程库 flow.flows 一张表 5 列（owner/id/type/to/payload）。
-        // 旧 holder/resource/correlation/state/seq/时间轴都编码在 payload 的兼容 JSON 里。
+        // 流程单：独立流程库 flow.flows 5 列（owner_id+id 完整 id，logic=any/all，payload 不透明）。
         "flows" => IdentityTable {
-            label: "流程单（独立流程库）：owner_id=拥有人，to_id=单子当前等待处理的对象；回程与状态编码在 payload",
-            headers: &["流程 id", "类型", "拥有人 owner_id", "当前处理方 to_id", "payload 字节"],
-            sql: "SELECT f.id, COALESCE(t.code, ''), f.owner_id, f.to_id, length(f.payload) \
+            label: "流程单（独立流程库）：完整 id = owner_id + id；logic = any（回1就过）/ all（都过才过）；本层名单在 flow_targets；payload 服务器不解析",
+            headers: &["流程 id", "类型", "拥有人 owner_id", "logic", "本层目标 to_id 集合", "payload 字节"],
+            sql: "SELECT f.id, COALESCE(t.code, ''), f.owner_id, f.logic, \
+                         COALESCE((SELECT group_concat(ft.to_id, ',') FROM flow.flow_targets ft \
+                                   WHERE ft.owner_id=f.owner_id AND ft.id=f.id), ''), \
+                         length(f.payload) \
                   FROM flow.flows f LEFT JOIN main.resource_types t ON t.id = f.type_id \
                   ORDER BY f.id DESC",
             decode_card_col: None,
             time_cols: &[],
             id_time_cols: &[],
-            wire_cols: &[0, 2, 3],
+            wire_cols: &[0, 2],
+            cpu_cols: &[],
+            mac_cols: &[],
+            guid_cols: &[],
+        },
+        // 本层名单集合：一个目标一行（1 对 1 / 1 对多同表），过一个少一个。
+        "flow_targets" => IdentityTable {
+            label: "流程本层目标（flow_targets）：owner_id+id 定单，一行一个目标；过一个少一个，集合空本层完",
+            headers: &["拥有人 owner_id", "流程 id", "目标 to_id"],
+            sql: "SELECT owner_id, id, to_id FROM flow.flow_targets ORDER BY owner_id, id, to_id",
+            decode_card_col: None,
+            time_cols: &[],
+            id_time_cols: &[],
+            wire_cols: &[0, 1, 2],
+            cpu_cols: &[],
+            mac_cols: &[],
+            guid_cols: &[],
+        },
+        // 回程表（返发起人的消息）：参考 Delta 全量包，每次变化覆盖最新一份。
+        "flow_returns" => IdentityTable {
+            label: "流程回程（flow_returns）：返发起人的消息独立成表，参考 Delta 全量包（id=0 全量包、next_id=变化时刻）；同一流程只留最新快照，流程闭环后留待发起人拉取",
+            headers: &["链序 seq", "发起人 owner_id", "流程 id", "Delta 起点 id", "Delta 终点 next_id", "快照字节", "生成时间"],
+            sql: "SELECT seq, owner_id, flow_id, id, next_id, length(payload), created_at \
+                  FROM flow.flow_returns ORDER BY seq DESC",
+            decode_card_col: None,
+            time_cols: &[6],
+            id_time_cols: &[],
+            wire_cols: &[1, 2],
             cpu_cols: &[],
             mac_cols: &[],
             guid_cols: &[],
@@ -712,7 +743,7 @@ fn identity_table_spec(name: &str) -> Option<IdentityTable> {
     })
 }
 
-/// 期望结构：服务端开库时校验的就是这些表/列，页面把校验结果直接展示出来。
+/// 期望结构：A11服务开库时校验的就是这些表/列，页面把校验结果直接展示出来。
 const EXPECTED_IDENTITY_SCHEMA: &[(&str, &[&str])] = &[
     ("users", &["id", "password", "name", "phone", "email", "primary_dept"]),
     ("departments", &["id", "name", "parent_id", "kind"]),
@@ -749,14 +780,23 @@ const EXPECTED_IDENTITY_SCHEMA: &[(&str, &[&str])] = &[
         "resource_migrations",
         &["id", "resource_id", "from_owner", "to_owner", "stage", "sealed_until"],
     ),
-    // 流程单：独立流程库 flow.flows（5 列），校验时按表名选 flow 库而非 main。
+    // 流程单：独立流程库 flow.flows（5 列）+ 本层目标 flow_targets，校验时按表名选 flow 库。
     (
         "flows",
-        &["owner_id", "id", "type_id", "to_id", "payload"],
+        &["owner_id", "id", "type_id", "logic", "payload"],
+    ),
+    (
+        "flow_targets",
+        &["owner_id", "id", "to_id"],
+    ),
+    // 回程表（返发起人的消息，参考 Delta 全量包）：与流程单同库 flow。
+    (
+        "flow_returns",
+        &["seq", "owner_id", "flow_id", "id", "next_id", "payload", "created_at"],
     ),
 ];
 
-/// 已废弃列：服务端开库时会拒绝它们，页面也标红便于核对。
+/// 已废弃列：A11服务开库时会拒绝它们，页面也标红便于核对。
 const LEGACY_USER_COLS: &[&str] = &[
     "username", "role", "created_at", "must_change_pwd", "id_card_i64", "password_hash", "dept",
 ];
@@ -813,7 +853,7 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
     let mut schema_view = Vec::new();
     for (table, expected) in EXPECTED_IDENTITY_SCHEMA {
         // 流程单在独立流程库 flow.flows（批次3），其余表在中心库 main。
-        let schema = if *table == "flows" { "flow" } else { "main" };
+        let schema = if matches!(*table, "flows" | "flow_targets" | "flow_returns") { "flow" } else { "main" };
         let actual: Vec<String> = {
             let mut stmt = db.prepare(&format!("PRAGMA {schema}.table_info({table})"))?;
             stmt.query_map([], |r| r.get::<_, String>(1))?
@@ -838,7 +878,7 @@ fn identity_overview_data(st: &ManageState) -> Result<Value> {
         let rows: i64 = db
             .query_row(&format!("SELECT COUNT(*) FROM {schema}.{table}"), [], |r| r.get(0))
             .unwrap_or(0);
-        let present = if *table == "flows" {
+        let present = if matches!(*table, "flows" | "flow_targets" | "flow_returns") {
             flow_tables.iter().any(|t| t == *table)
         } else {
             main_tables.iter().any(|t| t == *table)
@@ -1158,7 +1198,7 @@ mod tests {
         }
         // 结构核对清单也必须与实库一致（否则总览会一直标红）。
         for (table, expected) in EXPECTED_IDENTITY_SCHEMA {
-            let schema = if *table == "flows" { "flow" } else { "main" };
+            let schema = if matches!(*table, "flows" | "flow_targets" | "flow_returns") { "flow" } else { "main" };
             let actual: Vec<String> = conn
                 .prepare(&format!("PRAGMA {schema}.table_info({table})"))
                 .unwrap()

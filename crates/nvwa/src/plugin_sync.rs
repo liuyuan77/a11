@@ -1,8 +1,8 @@
-//! 女娲侧插件两阶段同步驱动（J1）。
+//! A11桌面侧插件两阶段同步驱动（J1）。
 //!
 //! # 职责
 //!
-//! 服务端的插件包（`PluginPackages`）到达后，把"拉起外挂 → Prepare → 统一 Activate →
+//! A11服务的插件包（`PluginPackages`）到达后，把"拉起外挂 → Prepare → 统一 Activate →
 //! 收状态 → 关外挂"串成一次同步。对应决策（12-19 拍板）：
 //!
 //! - **触发**：登录后随资源类型刷新自动同步（用户无感）。
@@ -39,12 +39,12 @@ pub struct PluginStatusView {
     pub stale: bool,
 }
 
-/// 一次同步的输入：服务端下发的待更新包 + 模型目录。
+/// 一次同步的输入：A11服务下发的待更新包 + 模型目录。
 #[derive(Debug, Clone)]
 pub struct SyncInput {
-    /// 服务端下发的插件全量修改包（只含本地版本落后的）。
+    /// A11服务下发的插件全量修改包（只含本地版本落后的）。
     pub packages: Vec<PluginPackageView>,
-    /// 下发给插件的模型目录（绝对路径，女娲同目录 model/）。
+    /// 下发给插件的模型目录（绝对路径，A11桌面同目录 model/）。
     pub model_dir: String,
 }
 

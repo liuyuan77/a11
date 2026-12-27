@@ -167,7 +167,7 @@ fn open_main_url(app: &AppHandle, s: &Settings) -> Result<(), String> {
     let url = Url::parse(&s.server_url)
         .map_err(|e| format!("设置的地址无效（{}）：{e}", s.server_url))?;
     // 网页版也要有设备身份：每次页面加载/导航都补注入（eval 不跨导航保留），
-    // 否则登录会被服务端当成「浏览器直连」直接拒绝。
+    // 否则登录会被A11服务当成「浏览器直连」直接拒绝。
     let guid = local_terminal().machine_guid.clone();
     let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         .title("A11 合一")
@@ -198,7 +198,7 @@ fn enter_internal_mode(app: &AppHandle) -> Result<(), String> {
         let s = Settings::load();
         // 注入标记 + 本机 MachineGuid：前端 core.js 据此切代码端通道，
         // 登录、设备确认与资源绑定都用同一个 machine_guid（浏览器直连没有这个值，
-        // 服务端会直接拒绝登录）。
+        // A11服务会直接拒绝登录）。
         let dev = local_terminal().machine_guid.clone();
         let init = format!(
             "window.__A11_INTERNAL__ = true; window.__A11_MACHINE_GUID__ = {};",
@@ -328,7 +328,7 @@ fn show_render_error_dialog() {}
 /// 1. `terminal_hello` —— 未确认时服务器只把本机放进待确认暂存并回 `pending`；
 /// 2. 未确认就把采集增量**从页面里发出去**（`fetch` 由 webview 执行，自带登录
 ///    cookie）——等价于「第一登录人在后台提交终端数据给 IT 拥有者」。
-///    未登录时服务端拒绝，脚本静默，下一轮再试；登录后自然成功。
+///    未登录时A11服务拒绝，脚本静默，下一轮再试；登录后自然成功。
 ///
 /// 一旦拿到 `confirmed`（IT 确认入库）→ 签发离线凭据（约定时长来自设置页）
 /// → 切到离线版（APP 端）并启动心跳。约定时间过了仍会退回网页版重新认证。
@@ -343,7 +343,7 @@ fn spawn_device_check(app: AppHandle, s: Settings) {
                 "MachineGuid 已就绪"
             }
         );
-        // 提交节奏：首次立即，其后每 6 轮（约 60s）重提一次——换人登录后服务端
+        // 提交节奏：首次立即，其后每 6 轮（约 60s）重提一次——换人登录后A11服务
         // 会把「提交人」更新成新的第一登录人，IT 看到的默认归属跟着变。
         let mut tick: u32 = 0;
         loop {
@@ -383,7 +383,7 @@ fn spawn_device_check(app: AppHandle, s: Settings) {
             // 网页版里也要知道本机设备 id：IT 在网页版确认设备、用户勾选资源绑定
             // 都要用它（页面导航会丢全局变量，所以每轮补一次）。
             inject_machine_guid(&app, &fp.machine_guid.to_wire());
-            // 未确认：后台提交（pending / builtin 都提交，兜底设备服务端会拒）。
+            // 未确认：后台提交（pending / builtin 都提交，兜底设备A11服务会拒）。
             if tick == 1 || tick % 6 == 0 {
                 submit_device_via_page(&app, fp, &verdict.terminal_id);
             }
@@ -822,7 +822,7 @@ fn bridge_events(app: AppHandle) -> Result<String, String> {
 
 // ---- 资源类型插件（A11 客户端按 resource_types.id 装载，内置 kind 无插件） ----
 
-/// 刷新资源类型清单：从服务端拉取，存进插件宿主，返回已装载插件列表。
+/// 刷新资源类型清单：从A11服务拉取，存进插件宿主，返回已装载插件列表。
 /// 资源类型是数据（id 即插件号），内置 IdKind 不在此清单、无插件。
 #[tauri::command]
 fn refresh_resource_types(app: AppHandle) -> Result<Vec<plugin::LoadedPluginView>, String> {
@@ -837,7 +837,7 @@ fn refresh_resource_types(app: AppHandle) -> Result<Vec<plugin::LoadedPluginView
     Ok(rt.plugin_host().loaded_plugins())
 }
 
-/// 跑一次插件同步：拉服务端差量包 → spawn 外挂 → Prepare/Activate → 存状态 → 关外挂。
+/// 跑一次插件同步：拉A11服务差量包 → spawn 外挂 → Prepare/Activate → 存状态 → 关外挂。
 ///
 /// 完全不抛错（决策 3A：不阻断登录）；任一步失败由 plugin_sync 标 stale。
 fn sync_plugins_once(rt: &AppRuntime) {
@@ -895,7 +895,7 @@ fn plugin_status(app: AppHandle) -> Vec<plugin_sync::PluginStatusView> {
 
 /// 读取资源 id 目录下的插件图标（统一文件名 icon.svg）。
 /// 只在本机文件存在时返回内容；不存在返回 None —— 前端「有就显示、没有就不显示」。
-/// 这是本地命令，不走服务端桥；HR id=3 / IT id=4 十进制目录由前端按锚点传入。
+/// 这是本地命令，不走A11服务桥；HR id=3 / IT id=4 十进制目录由前端按锚点传入。
 #[tauri::command]
 fn plugin_icon(resource_id: i64) -> Option<String> {
     it_flow::plugin_icon(resource_id)

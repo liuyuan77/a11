@@ -392,7 +392,7 @@ pub fn upload_dispatch(
 /// 装机上传固定打本机回环：服务器就是本次 `launch_server` 刚在本机拉起的那个。
 pub const LOCAL_SERVER: &str = "https://127.0.0.1:42024";
 
-/// 全量包（start=0）：`id=0` 哨兵，服务端据此把旧链整表转历史、以此为新起点。
+/// 全量包（start=0）：`id=0` 哨兵，A11服务据此把旧链整表转历史、以此为新起点。
 /// `next_id` 取当前时间（>0），满足 `Delta` 的 `next_id > id` 不变量。
 fn full_block_of(resource_id: a11::DefaultId, changes: Vec<RawChange>, now: i64) -> Delta {
     Delta::from_value(
@@ -465,7 +465,7 @@ pub fn build_it_full(it_db: &str, now: i64) -> Result<Delta> {
 /// 安装态首次全量上传（12-18 定调）：PANGU **带本机设备**登录（与普通客户端
 /// 同一套 `check_write_auth` 判权，**无特殊通道**），依次发人事 / IT 全量包
 /// （`start=0`）。服务器把旧链整表转历史、以此为新起点；同时完成首次数据落地，
-/// 女娲起来即可直接增量拉取。口令用建库 seed 的同一初始口令（`PANGU_INITIAL_PASSWORD`）。
+/// A11桌面起来即可直接增量拉取。口令用建库 seed 的同一初始口令（`PANGU_INITIAL_PASSWORD`）。
 pub fn upload_full_blocks(
     machine_guid: &str,
     password: &str,
@@ -523,13 +523,13 @@ pub fn upload_full_blocks(
     Ok(())
 }
 
-/// `ok=false` 时把服务端的 error 原样抛出来（GUI 直接显示）。
+/// `ok=false` 时把A11服务的 error 原样抛出来（GUI 直接显示）。
 fn ensure_ok(v: &serde_json::Value) -> Result<()> {
     if v.get("ok") == Some(&serde_json::Value::Bool(false)) {
         let msg = v
             .get("error")
             .and_then(|e| e.as_str())
-            .unwrap_or("服务端返回失败（无 error 字段）");
+            .unwrap_or("A11服务返回失败（无 error 字段）");
         return Err(anyhow!("{msg}"));
     }
     Ok(())
@@ -600,7 +600,7 @@ mod tests {
     fn hr_full_block_uses_zero_start_and_carries_all() {
         let (db, dir) = temp_hr("full");
         let b = build_hr_full(&db, 1_700_000_000_000).unwrap();
-        // 全量包哨兵：id 裸时间为 0，服务端据此把旧链转历史。
+        // 全量包哨兵：id 裸时间为 0，A11服务据此把旧链转历史。
         assert_eq!(b.id.time_bits(), 0);
         assert_eq!(b.next_id.time_bits(), 1_700_000_000_000);
         assert_eq!(b.resource_id, RESOURCE_ID_HR);

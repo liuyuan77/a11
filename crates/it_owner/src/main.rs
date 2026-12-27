@@ -26,7 +26,7 @@ struct Args {
     header_row: Option<usize>,
     dry_run: bool,
     list_fields: bool,
-    /// 受管模式：被女娲拉起，走 stdio 换行 JSON 协议循环（版本协商 / 两阶段同步）。
+    /// 受管模式：被A11桌面拉起，走 stdio 换行 JSON 协议循环（版本协商 / 两阶段同步）。
     managed: bool,
 }
 
@@ -75,15 +75,15 @@ fn print_help() {
            --header-row <N>    表头所在行（1 起），默认自动探测\n\
            --dry-run           只打印结果，不写文件\n\
            --list-fields       打印内置标准字段词典（无需模型）\n\
-           --managed           受管模式：被女娲拉起，走 stdio 协议循环\n\n\
-         注：独立 GUI 已弃用，女娲内 IT 编辑走网页表单（it_draft_load / it_draft_save）"
+           --managed           受管模式：被A11桌面拉起，走 stdio 协议循环\n\n\
+         注：独立 GUI 已弃用，A11桌面内 IT 编辑走网页表单（it_draft_load / it_draft_save）"
     );
 }
 
 fn main() -> Result<()> {
     let args = parse_args()?;
 
-    // 受管模式：被女娲宿主拉起，走 stdio 换行 JSON 协议循环。
+    // 受管模式：被A11桌面宿主拉起，走 stdio 换行 JSON 协议循环。
     // 独立 GUI 已弃用，收到 OpenWindow 时只记审计、不往 stdout 写任何内容
     // （stdout 是协议通道）；ExportLedger 在本进程内读 IT 库并写 21 列 xlsx。
     if args.managed {

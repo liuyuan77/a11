@@ -2,7 +2,7 @@
    collector 流程 — IT 资源拥有人（开天期 PANGU 11）拉取「轮到我」的采集建议
    ------------------------------------------------------------
    1) collector 采集 → 流程发给 IT 资源拥有人（receiver_of 只读 resources.owner_id）；
-   2) 女娲在该身份下收到流程，点「编辑并保存」交给 IT 编辑插件；
+   2) A11桌面在该身份下收到流程，点「编辑并保存」交给 IT 编辑插件；
    3) 插件把修改写入 IT 资源目录的 25 列 a11_it.db，Delta 只暂存；
    4) 点「上传 Delta」才经 ResolveFlow 入链、设备入库并关单。
    拥有者默认取提交人；1 号匿名报送必须显式选真实用户。
@@ -41,7 +41,7 @@ function closeFlowPanel() {
   if (m) m.remove();
 }
 
-/** 拉取待确认流程（IT 资源拥有人可见；非拥有人服务端返回空）。失败返回 null。 */
+/** 拉取待确认流程（IT 资源拥有人可见；非拥有人A11服务返回空）。失败返回 null。 */
 async function pullItFlows() {
   try {
     const r = await invoke('pull_flows', { since: '', limit: 50 });
@@ -67,10 +67,10 @@ async function maybePromptFlows() {
 }
 
 /**
- * 持续监听新到的终端确认流程。collector 发流程时女娲往往早已登录，
+ * 持续监听新到的终端确认流程。collector 发流程时A11桌面往往早已登录，
  * 只在登录那一刻拉一次会漏掉后来新发的单——这里低频轮询，发现没见过的
- * 流程就弹面板 + toast，保证「点了发送，女娲有反应」。
- * 非拥有人服务端返回空列表，全程无感。登录后才启动（由 handleEvent('ready') 调）。
+ * 流程就弹面板 + toast，保证「点了发送，A11桌面有反应」。
+ * 非拥有人A11服务返回空列表，全程无感。登录后才启动（由 handleEvent('ready') 调）。
  */
 function startFlowWatcher() {
   if (flowWatcherStarted) return;

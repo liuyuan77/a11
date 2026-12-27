@@ -1,5 +1,5 @@
 /* ============================================================
-   应用入口 — 服务端事件分发与轮询
+   应用入口 — A11服务事件分发与轮询
    新增业务模块（流程 / 计划 / 文档）时，在 handleEvent 中
    增加对应 case，并把渲染交给该模块自己的函数。
    ============================================================ */
@@ -56,7 +56,7 @@ function handleEvent(e) {
       if (typeof maybePromptFlows === 'function') {
         setTimeout(maybePromptFlows, 200);
       }
-      // 持续监听新到的终端确认流程：collector 发流程时女娲往往早已登录，
+      // 持续监听新到的终端确认流程：collector 发流程时A11桌面往往早已登录，
       // 只在登录那一刻拉一次会漏掉后来新发的单。带去重，不反复弹。
       if (typeof startFlowWatcher === 'function') {
         startFlowWatcher();
@@ -70,6 +70,8 @@ function handleEvent(e) {
       }
       // 部门公告：补发在途公告（离线成员上线后也能看到并签收）。
       invoke('pull_notices').catch(() => {});
+      // 部门公告回程：发起人上线拉一份当前结果快照（flow_returns）。
+      invoke('pull_returns').catch(() => {});
       // 非拥有人：把「为什么只能看」说清楚，避免以为系统坏了。
       if (S.device && S.device.read_only) {
         const tip = S.device.role === 'pending'
@@ -114,7 +116,7 @@ function handleEvent(e) {
         const hit = arr.find(m => m.id === e.message_id);
         if (hit) {
           hit.notice = {
-            ack_total: e.ack_total,
+            ack_total: (hit.notice && hit.notice.ack_total) || e.ack_pending,
             ack_pending: e.ack_pending,
             ack_done: e.ack_done
           };
@@ -123,19 +125,28 @@ function handleEvent(e) {
       if (S.active) renderMsgs();
       break;
     }
-    case 'notice_result': {
-      const n = e.unread_ids ? e.unread_ids.length : 0;
-      toast(e.closed_by_owner
-        ? `公告已结束：${e.ack_signed}/${e.ack_total} 人签收，${n} 人未读`
-        : `公告已全员签收：${e.ack_signed}/${e.ack_total}`, 'ok');
-      for (const arr of Object.values(S.msgs)) {
-        const hit = arr.find(m => m.id === e.message_id);
-        if (hit) {
-          hit.notice = {
-            ack_total: e.ack_total,
-            ack_pending: n,
-            ack_done: true
-          };
+    case 'returns': {
+      // 回程快照（flow_returns，参考 Delta 0 全量包）：发起人上线拉一份当前结果；
+      // 每个流程一条，payload 为整包 JSON（业务类型自己解释）。
+      for (const it of (e.items || [])) {
+        let snap = null;
+        try { snap = JSON.parse(it.payload || '{}'); } catch (_) { snap = null; }
+        if (!snap || !snap.message_id) continue;
+        const n = Number(snap.ack_pending || 0);
+        if (snap.ack_done) {
+          toast(snap.closed_by_owner
+            ? `公告已结束：${n} 人未回`
+            : `公告已完成：${n} 人未回`, 'ok');
+        }
+        for (const arr of Object.values(S.msgs)) {
+          const hit = arr.find(m => m.id === snap.message_id);
+          if (hit) {
+            hit.notice = {
+              ack_total: (hit.notice && hit.notice.ack_total) || Number(snap.ack_total || n),
+              ack_pending: n,
+              ack_done: !!snap.ack_done
+            };
+          }
         }
       }
       if (S.active) renderMsgs();
@@ -200,7 +211,7 @@ function handleEvent(e) {
       if (e.count > 0) toast(`已接收 ${e.count} 条离线消息`, 'ok');
       break;
     case 'disconnected':
-      toast('与服务端断开连接', 'err');
+      toast('与A11服务断开连接', 'err');
       break;
   }
 }
@@ -277,9 +288,9 @@ function hideBoot() {
 }
 
 /* ---------- 页面刷新后的会话恢复 ----------
-   服务端会话仍在 Cookie 中有效，但 ready 事件只在登录那一刻产生一次；
+   A11服务会话仍在 Cookie 中有效，但 ready 事件只在登录那一刻产生一次；
    刷新后前端状态清零，若不自举就会停在登录页。启动时调用 resume，
-   由服务端凭会话判定：已登录 → 重发 ready（自动进入 handleEvent 恢复工作台）；
+   由A11服务凭会话判定：已登录 → 重发 ready（自动进入 handleEvent 恢复工作台）；
    未登录 → 显示登录页。启动遮罩盖住整个过程，避免登录页一闪而过的痕迹。 */
 (async function resumeSession() {
   // 超时兜底：即使 resume 请求异常卡住，也不能让用户永远停在遮罩上。

@@ -3,7 +3,7 @@
 //! # 规则
 //!
 //! 1. **设备身份是登录的必要条件**：`Login.machine_guid` 携带机器 MachineGuid，
-//!    浏览器直连拿不到设备指纹 → 拒绝登录，必须在女娲内。
+//!    浏览器直连拿不到设备指纹 → 拒绝登录，必须在A11桌面内。
 //! 2. **写权唯一属设备拥有人**（`terminals.owner`）。非拥有人要在这台机器上登录，
 //!    必须由拥有人授权；授权只给「读」，写权不随授权转移（与人的读范围无关）。
 //! 3. **设备未确认（暂存 `terminal_requests`）可以登录**，否则新机永远无法提交
@@ -47,7 +47,7 @@ pub(crate) fn resolve_device(
             // （用户 2026-12-07 定调）。只用来发起定向分发等起源动作。
             return Ok(None);
         }
-        bail!("请在女娲客户端内登录：浏览器直连没有设备身份，登录被拒绝");
+        bail!("请在A11桌面内登录：浏览器直连没有设备身份，登录被拒绝");
     }
     if me == ASSET_ANON_ID {
         bail!("1 号是系统占位账号，没有客户端登录权；资产报送请使用 collector 工具");
@@ -113,7 +113,7 @@ pub(crate) fn resolve_device(
         }));
     }
 
-    bail!("这台设备尚未登记：请先启动女娲完成设备采集，再由 IT 确认入库")
+    bail!("这台设备尚未登记：请先启动A11桌面完成设备采集，再由 IT 确认入库")
 }
 
 /// 设备上下文 → 下发给前端的 `DeviceInfo`（带拥有人姓名）。
@@ -417,7 +417,7 @@ mod tests {
         let (st, dir) = test_state("anon");
         // 1 号仅剩 asset 匿名通道（无设备）
         assert!(resolve_device(&st, a11::db::ASSET_ANON_ID, &a11::I128::ZERO).unwrap().is_none());
-        // 一旦带设备身份，就是「在女娲里登录」，一律拒绝
+        // 一旦带设备身份，就是「在A11桌面里登录」，一律拒绝
         let e = resolve_device(&st, a11::db::ASSET_ANON_ID, &a11::I128::from_hex("11111111-2222-3333-4444-555555555555"))
             .unwrap_err();
         assert!(e.to_string().contains("占位"), "{e}");
@@ -429,7 +429,7 @@ mod tests {
         let (st, dir) = test_state("req");
         add_user(&st, 100, "张三");
         let e = resolve_device(&st, 100, &a11::I128::ZERO).unwrap_err();
-        assert!(e.to_string().contains("女娲"), "{e}");
+        assert!(e.to_string().contains("A11桌面"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

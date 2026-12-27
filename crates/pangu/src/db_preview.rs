@@ -9,7 +9,7 @@
 //!   但表内容**永不展示 password 哈希**；
 //! - 领域 id 转线上字符串、身份证解压、UUID / ProcessorId / 时间列解码后展示，
 //!   与管理页看到的内容一致。
-//! - 全程只读打开，不写库、不写审计（本地建库工具，服务端才写审计）。
+//! - 全程只读打开，不写库、不写审计（本地建库工具，A11服务才写审计）。
 
 use a11::rusqlite::types::Value;
 use a11::rusqlite::{Connection, OpenFlags};

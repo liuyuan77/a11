@@ -105,7 +105,7 @@ function renderMsgs() {
   }
   box.innerHTML = list.map(m => {
     const mine = m.sender_id === S.me.id;
-    // 服务端 sender_name 存的是登录名（手机号），优先按 id 查通讯录真实姓名
+    // A11服务 sender_name 存的是登录名（手机号），优先按 id 查通讯录真实姓名
     const u = userById(m.sender_id);
     const sender = u ? displayName(u) : (m.sender_name || '?');
     // state=2 表示已撤回：增量不可变，正文不再展示，只留作废痕迹
@@ -115,7 +115,7 @@ function renderMsgs() {
     const bubble = recalled
       ? '<div class="bubble recalled">已撤回</div>'
       : `<div class="bubble md-msg" data-md="${esc(m.id)}">${mdMsgCache.has(m.id) ? mdMsgCache.get(m.id) : esc(m.content)}</div>`;
-    // 只能撤自己的、且未撤回的；窗口判定在服务端（三种结局都会回执）
+    // 只能撤自己的、且未撤回的；窗口判定在A11服务（三种结局都会回执）
     const btn = (mine && !recalled)
       ? `<button class="recall" data-mid="${m.id}" title="撤回（短时间窗口内）">撤回</button>` : '';
     // 部门公告：消息旁显示未读倒计数；名单内成员可签收，拥有者可提前终结。
@@ -123,8 +123,10 @@ function renderMsgs() {
     if (m.notice && !recalled) {
       const n = m.notice;
       const count = n.ack_done
-        ? '<span class="ack-count done">全员已签收</span>'
-        : `<span class="ack-count">${Number(n.ack_pending || 0)} 人未读</span>`;
+        ? (Number(n.ack_pending || 0) > 0
+            ? `<span class="ack-count done">已完成（${Number(n.ack_pending)} 人未回）</span>`
+            : '<span class="ack-count done">全员已签收</span>')
+        : `<span class="ack-count">${Number(n.ack_pending || 0)} 人未回</span>`;
       const ackBtn = !n.ack_done
         ? `<button class="ack-btn" data-mid="${esc(m.id)}">签收</button>` : '';
       const closeBtn = (!n.ack_done && mine)
@@ -156,7 +158,7 @@ function renderMsgs() {
 }
 
 /** 撤回：第二轮流程（拥有人开单 → 服务器处理与判定 → 回起点）。
- *  结局由服务端给出（recalled / partial / rejected），界面统一在
+ *  结局由A11服务给出（recalled / partial / rejected），界面统一在
  *  message_recalled 事件里处理，这里只负责发命令。 */
 async function recall(mid) {
   if (!S.active || !mid) return;
@@ -172,19 +174,21 @@ async function ackNotice(mid) {
   catch (e) { toast(e, 'err'); }
 }
 
-/** 拥有者提前终结公告：清正文并回收执（附未签名单）。 */
+/** 拥有者提前终结公告：删单并写终局回程快照（拉取即见未签名单）。 */
 async function closeNotice(mid) {
   if (!mid) return;
-  try { await invoke('close_notice', { messageId: mid }); }
-  catch (e) { toast(e, 'err'); }
+  try {
+    await invoke('close_notice', { messageId: mid });
+    await invoke('pull_returns');
+  } catch (e) { toast(e, 'err'); }
 }
 
 /* ---------- 交互 ----------
    工具列 / 面板列 / 对话列的切换由 workbench.js 统一管理，
    这里只保留聊天自身的发送、翻页、退出与新建会话交互。 */
 /* ---------- 输入框 Markdown 预览：固定 2窗口（上预览 + 下源码） ----------
-   预览优先走女娲本地 md_render Tauri 命令（参数 src，Rust 原生渲染 + 清洗，
-   免登录、无网络）；外链网页壳无 Tauri 环境时回退服务端命令。前端不引 markdown 库。
+   预览优先走A11桌面本地 md_render Tauri 命令（参数 src，Rust 原生渲染 + 清洗，
+   免登录、无网络）；外链网页壳无 Tauri 环境时回退A11服务命令。前端不引 markdown 库。
    规范：有内容才显示预览窗；回车发送后清空预览与暂存序列。 */
 const inputMd = {
   seq: 0,           // 丢弃过期渲染响应，防乱序
@@ -265,5 +269,5 @@ $('btn-logout').onclick = async () => {
 };
 
 /* 会话不再手动新建：点通讯录成员即"我和他聊"。
-   私聊载体（两人部门）由服务端 create_conversation 自动复用/创建，
+   私聊载体（两人部门）由A11服务 create_conversation 自动复用/创建，
    前端只在 startChatWith 里按人调用，不提供勾选建群入口。 */

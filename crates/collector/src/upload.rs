@@ -1,13 +1,13 @@
-//! 发终端确认流程（女娲补充通道）：hello → login(1号) → submit_flow → logout。
+//! 发终端确认流程（A11桌面补充通道）：hello → login(1号) → submit_flow → logout。
 //!
-//! 定位（2026-12-06 用户定调）：**资产工具是女娲的补充**——网络可达时把本机
+//! 定位（2026-12-06 用户定调）：**资产工具是A11桌面的补充**——网络可达时把本机
 //! 采集数据以"终端确认流程"发给 IT 汇总；服务器只缓存转发不合并，
 //! IT 资源拥有者上线后拉取并在其设备做 Git 式三方合并写回资源。
 //! 网络不可达时退回采集数据 JSON 导出（人工通道，原有能力不动）。
 //!
 //! 登录语义（2026-12-06 修正）：1 号是资产工具**专用匿名用户账号**（初始密码 1，
 //! 预填在 GUI 主窗口），**不是资源 owner、没有写权**——只发流程。
-//! collector / nvwa 服务端接口相同，只是 GUI 不同。
+//! collector / nvwa A11服务接口相同，只是 GUI 不同。
 //!
 //! 后台四步（GUI 采集完成后走 [`push_collected`]；网络状态由 [`probe_server`] 定期检查）：
 //! ① `terminal_hello`（免登录，设备线①，认定/登记设备）→ 回执带本机终端 id；
@@ -22,7 +22,7 @@ use a11_terminal::CollectedData;
 /// 上传参数（GUI 表单 / CLI 参数）。
 #[derive(Debug, Clone)]
 pub struct UploadParams {
-    /// 服务端根地址，默认 `a11::DEFAULT_SERVER_URL`（自签证书自动接受）。
+    /// A11服务根地址，默认 `a11::DEFAULT_SERVER_URL`（自签证书自动接受）。
     pub server: String,
     /// 登录工号（十进制串，默认 "1" = 资产工具匿名用户）。
     pub login_id: String,
@@ -47,7 +47,7 @@ fn ensure_ok(v: &serde_json::Value) -> Result<()> {
         Ok(())
     } else {
         Err(anyhow!(
-            "服务端拒绝：{}",
+            "A11服务拒绝：{}",
             v.get("error").and_then(|e| e.as_str()).unwrap_or("未知错误")
         ))
     }
@@ -64,7 +64,7 @@ fn first_response_field(v: &serde_json::Value, key: &str) -> Option<String> {
         })
 }
 
-/// 只读网络检查（GUI 定期调用）：GET 服务端根路径，仅判断 TCP/TLS/HTTP 可达。
+/// 只读网络检查（GUI 定期调用）：GET A11服务根路径，仅判断 TCP/TLS/HTTP 可达。
 /// 不写库、不发 `terminal_hello`、不写 `terminals.audit`——设备认定只在真正上传时发生一次。
 /// 任何失败（连接拒绝、超时、TLS 握手失败、非 2xx）都归为「网络不通」。
 pub fn probe_server(server: &str, timeout: std::time::Duration) -> Result<()> {
@@ -80,9 +80,9 @@ pub fn probe_server(server: &str, timeout: std::time::Duration) -> Result<()> {
     client
         .get(url)
         .send()
-        .with_context(|| format!("连接服务端失败：{url}"))?
+        .with_context(|| format!("连接A11服务失败：{url}"))?
         .error_for_status()
-        .with_context(|| format!("服务端响应异常：{url}"))?;
+        .with_context(|| format!("A11服务响应异常：{url}"))?;
     Ok(())
 }
 
@@ -114,7 +114,7 @@ pub fn push_collected(d: &CollectedData, p: &UploadParams) -> Result<String> {
         .post(&url)
         .json(&hello_body)
         .send()
-        .with_context(|| format!("连接服务端失败：{}（网络不可达请改用 --out 导出采集数据 JSON）", p.server))?
+        .with_context(|| format!("连接A11服务失败：{}（网络不可达请改用 --out 导出采集数据 JSON）", p.server))?
         .error_for_status()?
         .json()?;
     ensure_ok(&v)?;
@@ -122,7 +122,7 @@ pub fn push_collected(d: &CollectedData, p: &UploadParams) -> Result<String> {
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| anyhow!("hello 回执缺少 terminal_id：{}", v))?;
 
-    // ② login：1 号匿名用户（GUI 预填 1/1；服务端接口与 nvwa 相同）。
+    // ② login：1 号匿名用户（GUI 预填 1/1；A11服务接口与 nvwa 相同）。
     let v: serde_json::Value = client
         .post(&url)
         .json(&serde_json::json!({

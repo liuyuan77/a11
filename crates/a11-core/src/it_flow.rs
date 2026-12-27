@@ -1,13 +1,13 @@
 //! IT 终端确认流程：流程草稿解析 → 24 列字段 → 保存本机 IT 库 → 暂存上传 Delta。
-//! 从 it_owner 下沉到 a11-core，女娲网页版编辑器（第三列表单）独占使用同一份实现。
+//! 从 it_owner 下沉到 a11-core，A11桌面网页版编辑器（第三列表单）独占使用同一份实现。
 //!
 //! IT 网页版编辑：处理 collector 流程单 → 修改并保存到本地 24 列 IT 源库 → 生成待上传 Delta。
 //!
 //! 定位（2026-12-19 定调，2026-12-24 独立 GUI 弃用后口径）：
 //! - collector 只采集并把流程发给 **IT 资源拥有人**；开天期 owner = PANGU(11)。
-//! - 女娲在该 owner 下用网页表单编辑流程单；IT 人员是"修改并保存"的执行者。
+//! - A11桌面在该 owner 下用网页表单编辑流程单；IT 人员是"修改并保存"的执行者。
 //! - 保存落在 IT 资源目录 `a11_it.db`（完整 24 列 terminals），**不立即联网**。
-//! - Delta 先暂存为 `a11_it_flow_pending.json`，女娲点"上传"时才发给服务器。
+//! - Delta 先暂存为 `a11_it_flow_pending.json`，A11桌面点"上传"时才发给服务器。
 
 use anyhow::{anyhow, Context, Result};
 use crate::model::{ChangeOp, Delta, RawChange};
@@ -275,7 +275,7 @@ fn db_value(key: &str, text: &str) -> crate::rusqlite::types::Value {
     }
 }
 
-/// 暂存 Delta：女娲点"上传"时才把它交给服务器。
+/// 暂存 Delta：A11桌面点"上传"时才把它交给服务器。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingItFlow {
     pub flow_id: String,
@@ -346,7 +346,7 @@ pub fn save(draft: &FlowDraft, dir: &std::path::Path) -> Result<String> {
     std::fs::write(&path, serde_json::to_string_pretty(&pending)?)
         .with_context(|| format!("写待上传 Delta 失败：{}", path.display()))?;
     Ok(format!(
-        "已保存到本地 IT 源库（id={rid}，24 列），Delta 暂存于 {}，等待女娲点上传",
+        "已保存到本地 IT 源库（id={rid}，24 列），Delta 暂存于 {}，等待A11桌面点上传",
         path.display()
     ))
 }
@@ -454,7 +454,7 @@ fn anchor_texts(conn: &Connection, tid: i64) -> (String, String, String) {
     (macs, serials, caps)
 }
 
-/// 女娲上传前读取暂存 Delta（只读）。
+/// A11桌面上传前读取暂存 Delta（只读）。
 pub fn load_pending(dir: &std::path::Path) -> Result<PendingItFlow> {
     let path = pending_path(dir);
     let text = std::fs::read_to_string(&path)

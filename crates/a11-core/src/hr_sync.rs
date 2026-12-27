@@ -12,7 +12,7 @@
 //!   按建表列顺序固定（§4 待定项 9）。
 //!
 //! 写权 / 会话 / 存储不在这里：本模块只做「动作怎么变成增量」的纯领域逻辑，
-//! 便于单测，客户端与服务端共用。
+//! 便于单测，客户端与A11服务共用。
 
 use serde_json::{Map, Value};
 
@@ -152,7 +152,7 @@ pub fn compress_actions(actions: &[HrAction]) -> Result<Vec<RawChange>, String> 
 ///
 /// `start` / `next_id` 是区间坐标（十进制串，单调）：`start == "0"` 为全量包哨兵（§0A）。
 /// 函数把裸时间编成 `Id`（kind = Delta），再由 `Delta` 自定义 serde 输出 base64 句柄；
-/// 服务端按 `id.time_bits() == 0` 识别全量包，游标仍透传裸时间。
+/// A11服务按 `id.time_bits() == 0` 识别全量包，游标仍透传裸时间。
 /// 包级 `resource_id` 固定为人事资源锚点（这些增量来自人事库）；
 /// 行资源 id 内嵌在 `RawChange.payload` 的 `__rid`，wire 不单列字段。
 pub fn to_wire_changes(changes: Vec<RawChange>, start: &str, next_id: &str) -> Delta {

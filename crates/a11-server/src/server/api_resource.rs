@@ -207,7 +207,7 @@ pub(crate) fn emit_identity_snapshot(state: &AppState) -> Result<()> {
     Ok(())
 }
 
-/// 拉取当前资源调度中心全量副本增量（读者=全体；网页/女娲本地副本）。
+/// 拉取当前资源调度中心全量副本增量（读者=全体；网页/A11桌面本地副本）。
 ///
 /// 身份链恒 1 增量，无需 since 分页；payload 直接是 `{"users","departments"}` 快照文本，
 /// 收方整份替换（通讯录全增量，不带修改标记）。
@@ -233,7 +233,7 @@ pub(crate) fn pull_identity_block(state: &AppState) -> Result<Vec<ServerMsg>> {
 /// 列出全部资源类型（响应 ClientMsg::ListResourceTypes）。
 ///
 /// 资源类型是数据、id 即插件号；内置 IdKind 不在此表。任何登录用户可读
-/// （清单只用于女娲按类型装载插件、决定界面入口，不含权限——写权仍服务端判）。
+/// （清单只用于A11桌面按类型装载插件、决定界面入口，不含权限——写权仍A11服务判）。
 pub(crate) fn list_resource_types(state: &AppState) -> Result<Vec<ServerMsg>> {
     let db = state.db.lock().unwrap();
     let rows = a11::resource_types::list_resource_types(&db)?;
@@ -363,7 +363,7 @@ fn resource_code(resource_id: i64) -> Option<&'static str> {
 /// 确保锚点资源行存在（兼容老库：开天已播种则命中即返回，缺失则补种 owner=0）。
 ///
 /// 去 scope 后 `resources.id` 即锚点 i64，不再发号建行。新库由盘古建库时播种，
-/// 这里只做兜底幂等补种，避免服务端打开老库时查不到锚点行。
+/// 这里只做兜底幂等补种，避免A11服务打开老库时查不到锚点行。
 fn ensure_anchor_resource(state: &AppState, resource_id: i64) -> Result<()> {
     ensure_tables(state)?;
     let exists: i64 = {
@@ -829,7 +829,7 @@ mod tests {
     #[test]
     fn plugin_updates_include_lower_local_version_when_server_bumped() {
         use std::collections::BTreeMap;
-        // 服务端把 res_it 版本抬到 12（server_info 覆盖），本地停在 9 → 回 12。
+        // A11服务把 res_it 版本抬到 12（server_info 覆盖），本地停在 9 → 回 12。
         let candidates = vec![(2, "res_it".into(), "IT资源".into(), "p".into(), 12u64)];
         let mut local = BTreeMap::new();
         local.insert(2i64, 9u64);

@@ -3,7 +3,7 @@
 //! # 定位
 //!
 //! 0 号（PANGU）是万物起源——启动万物、并传承（移交）万物：
-//! - **启动**：三类资源（hr / it / identity）初始 own 全挂 0 号（服务端
+//! - **启动**：三类资源（hr / it / identity）初始 own 全挂 0 号（A11服务
 //!   `api_resource::ensure_tables` / 本模块 [`ensure_block_readers`] 播种）；
 //! - **传承**：移交模块把 own 从 0 号改到真实拥有人——
 //!   资源调度中心 → 保存它的服务器（`Server:id`，[`IdKind::Server`] + time-id 生成）、
@@ -48,7 +48,7 @@ pub struct TransferReport {
     pub it_owner: i64,
 }
 
-/// 幂等建读者表（盘古建表权；服务端 `api_resource` 有同构实现）。
+/// 幂等建读者表（盘古建表权；A11服务 `api_resource` 有同构实现）。
 ///
 /// 去 scope 后 `block_readers` 只表达**投递名单**（read 行），主键
 /// `(resource_id, principal_id)`；resource_id 为包级锚点完整 i64。
@@ -174,7 +174,7 @@ pub struct HandoverReport {
 
 /// 服务器启动时的第一层移交（软件层面，2026-12-18 定调）。
 ///
-/// 把「归服务器程序管」的自持库（资源调度中心 `RESOURCE_ID_SCHEDULE`、信息中心
+/// 把「归A11服务管」的自持库（资源调度中心 `RESOURCE_ID_SCHEDULE`、信息中心
 /// `RESOURCE_ID_INFO`）从 PANGU(11) 归到本机 `Server:id`。这是**盘古多重身份的
 /// 简化版移交**：随 server 启动发生，不套完整六步/双边确认，目标为服务器故免受理
 /// （见《资源移交规则.md》§2.5 / §2.7）。
@@ -303,7 +303,7 @@ mod tests {
         let tmp = TempDb::new("all");
         let conn = crate::db::open_db_at(&tmp.path()).unwrap();
         // a11_it.db 是盘古本地 IT 源库（抓本机设备），会建；但不移交服务器，
-        // 故服务端 open_db_at 不挂 res，transfer 也只在中心库 main 上改归属。
+        // 故A11服务 open_db_at 不挂 res，transfer 也只在中心库 main 上改归属。
         assert!(resource_db_path(&tmp.path()).exists(), "盘古应建 a11_it.db");
 
         let mut ids = SystemTimeId::new(0);
@@ -402,12 +402,12 @@ mod tests {
         assert_eq!(
             current_owner(&conn, RESOURCE_ID_HR.as_i64()).unwrap(),
             PANGU_ID,
-            "HR 属女娲侧，第一层不得改"
+            "HR 属A11桌面侧，第一层不得改"
         );
         assert_eq!(
             current_owner(&conn, RESOURCE_ID_IT.as_i64()).unwrap(),
             PANGU_ID,
-            "IT 属女娲侧，第一层不得改"
+            "IT 属A11桌面侧，第一层不得改"
         );
 
         // 二次启动：幂等，无改动。

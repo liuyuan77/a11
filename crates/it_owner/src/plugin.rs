@@ -3,13 +3,13 @@
 //! # 入口形态
 //!
 //! - 普通 CLI：读 Excel → 字段对齐 → 品牌归一 → 导出标准表 / 报告；
-//! - `--managed`（被女娲拉起）：从 stdin 逐行读 [`HostMsg`]，从 stdout 回 [`PluginMsg`]；
+//! - `--managed`（被A11桌面拉起）：从 stdin 逐行读 [`HostMsg`]，从 stdout 回 [`PluginMsg`]；
 //!   独立 GUI 已弃用移除，收到 `OpenWindow` 时仅按回调记审计、不开窗口；
 //!   `ExportLedger` 则在插件进程内读 IT 库并写用户选定的 21 列登记表。
 //!
 //! # 权限边界（红线）
 //!
-//! 插件不自己写库：`WriteRequest` 只是把请求回给宿主，由服务端按资源 owner +
+//! 插件不自己写库：`WriteRequest` 只是把请求回给宿主，由A11服务按资源 owner +
 //! 设备确权判定。`ExportLedger` 是明确例外——只按宿主下发的路径写出本地 xlsx 文件，
 //! 不碰任何数据库；读 IT 本地库 → 21 列映射 → 写表均在插件进程内完成。
 //! AI 只做语义对齐与提示，确认权在 IT 人员。

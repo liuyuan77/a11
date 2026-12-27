@@ -16,7 +16,7 @@
 use crate::{I128, I64};
 
 /// 兜底设备 id（IdKind::Terminal = 0x0001 + time 位全 0），协议内置哨兵：
-/// MachineGuid 缺失时服务端直接回这个 id + `status=builtin` + 拒绝离线，
+/// MachineGuid 缺失时A11服务直接回这个 id + `status=builtin` + 拒绝离线，
 /// **不落库、不属于任何人**，终端表只存真实设备。
 pub const TERMINAL_FALLBACK_ID: i64 = 1i64 << 48; // 281474976710656
 
@@ -37,7 +37,7 @@ pub const EDIT_OS_VERSION: i64 = 1 << 3;    // os_version
 pub const EDIT_OS_INSTALL_TIME: i64 = 1 << 4; // os_install_time
 pub const EDIT_BRAND_MODEL: i64 = 1 << 5;   // brand_model
 
-// ---- 协议兼容常量（TerminalAck.status 仍用字符串，服务端按新逻辑填值）----
+// ---- 协议兼容常量（TerminalAck.status 仍用字符串，A11服务按新逻辑填值）----
 /// 兜底记录（Terminal:0，无真实终端 ID）——离线拦截。
 pub const STATUS_BUILTIN: &str = "builtin";
 /// 已认定真实终端（有 id）——可离线。新设备登记即分配 id，故直接为该状态。

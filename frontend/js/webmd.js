@@ -1,8 +1,8 @@
 /* ============================================================
    文档工具 — 服务器 md 文件的查看 / 编辑（偏手机网页浏览）
    所有读写走 invoke('md_list'/'md_read'/'md_write'/'md_delete')，
-   由 core.js 统一分发：网页版 → /api/cmd，女娲内部页 → Tauri 桥 → /api/cmd。
-   预览 html 由服务端 a11::md 渲染并清洗，前端不引任何 JS markdown 库。
+   由 core.js 统一分发：网页版 → /api/cmd，A11桌面内部页 → Tauri 桥 → /api/cmd。
+   预览 html 由A11服务 a11::md 渲染并清洗，前端不引任何 JS markdown 库。
    ============================================================ */
 
 const WebMd = {
@@ -153,7 +153,7 @@ const WebMd = {
     this.timer = setTimeout(() => this.previewNow(), 200);
   },
 
-  /** 编辑中的即时预览：走服务端 md_render 渲染，不落盘。
+  /** 编辑中的即时预览：走A11服务 md_render 渲染，不落盘。
    *  invoke 返回最后一个响应（即 MdHtml），用序号丢弃过期响应防乱序。 */
   previewNow() {
     const ed = $('md-editor');

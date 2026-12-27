@@ -39,7 +39,7 @@ pub(crate) const DISPATCH_TYPE: &str = "content_dispatch";
 /// 盘古通道：仅 PANGU（11 号）、且会话没有设备上下文。
 ///
 /// 无设备是刻意的——盘古跑在服务器本机，本来就不该被「设备归属」绑住；
-/// 有设备的 PANGU 是「在女娲里登录」，那是普通用户身份，不能发分发。
+/// 有设备的 PANGU 是「在A11桌面里登录」，那是普通用户身份，不能发分发。
 pub(crate) fn require_pangu_channel(_state: &AppState, session: &Session) -> Result<i64> {
     let me = to_raw(&session.current_uid()?)?;
     if me != a11::db::PANGU_ID {
@@ -384,7 +384,7 @@ mod tests {
         assert!(dispatch_content(&st, &session(&st, "11"), RES_HR, "1", "", &b).is_err());
         assert!(dispatch_content(&st, &session(&st, "11"), RES_HR, "999", "", &b).is_err());
 
-        // PANGU 带设备 = 在女娲里登录，不是盘古通道
+        // PANGU 带设备 = 在A11桌面里登录，不是盘古通道
         let s0 = session(&st, "11");
         s0.bind_device(crate::state::DeviceCtx {
             guid: a11::I128::from_hex("11111111-2222-3333-4444-555555555555"),

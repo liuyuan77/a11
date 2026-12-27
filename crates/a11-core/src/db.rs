@@ -1,18 +1,18 @@
-//! 数据库层：资源调度中心/消息库/资源库结构、建库（仅盘古）、开库校验（服务端）、工号登录查找。
+//! 数据库层：资源调度中心/消息库/资源库结构、建库（仅盘古）、开库校验（A11服务）、工号登录查找。
 //!
 //! - 所有主键都是领域 `Id`（kind + time 位编码），数据库以 INTEGER 存储。
 //! - **建库能力只在盘古工具**（[`create_db_at`]：建表 + 注入 PANGU；终端表只存真实设备）；
-//!   服务端只调 [`open_db`]（打开既有库并校验结构，不新建、不迁移、不注入），
-//!   避免任何"服务端自动生成身份"的逻辑形成后门（2026-11-29 定调）。
+//!   A11服务只调 [`open_db`]（打开既有库并校验结构，不新建、不迁移、不注入），
+//!   避免任何"A11服务自动生成身份"的逻辑形成后门（2026-11-29 定调）。
 //! - 盘古建库单连接 ATTACH：`main` = 资源调度中心（人/部门/设备 + app_log + 资源模型），
 //!   `hr` = 人事源库，`info` = 信息中心，`chain` = 增量链，`flow` = 独立流程库，
 //!   `res` = IT 源库 a11_it.db（完整 terminals + macs/disks，盘古抓本机设备写这里）。
 //!   会话库 `msg`（a11_message.db）已于 2026-12-18 废除：正文改由流程库在途流转；
 //!   聊天群即部门（`departments` + `department_members`）、好友即员工（`users`），
 //!   不设独立 principal 表（groups/relations 一并废除）。
-//!   `hr` / `res` 只在盘古建库时挂；服务端 `open_db_at` 两者都不挂——铁律：服务与用户是两个
-//!   独立单元、库不公用，HR/IT 源库属用户侧可移交资源，服务端只从 chain 投影，不读本地源库。
-//!   服务端日志接续盘古的第一条审计，共用 main.app_log；app_log SQL 一律显式 `main.` 限定。
+//!   `hr` / `res` 只在盘古建库时挂；A11服务 `open_db_at` 两者都不挂——铁律：服务与用户是两个
+//!   独立单元、库不公用，HR/IT 源库属用户侧可移交资源，A11服务只从 chain 投影，不读本地源库。
+//!   A11服务日志接续盘古的第一条审计，共用 main.app_log；app_log SQL 一律显式 `main.` 限定。
 //! - 所有建表 SQL 的唯一真源在 [`crate::schema`]；本模块只负责建库/开库/校验/查询逻辑。
 //! - 开发初期无历史包袱：不做旧库迁移/补列，结构不符直接报错，由盘古重建。
 
@@ -33,10 +33,10 @@ use crate::util::{hash_password, to_wire};
 /// 常量名 DB_PATH 保留兼容（全代码库唯一引用入口），文件名改为 a11_center.db。
 pub const DB_PATH: &str = "a11_center.db";
 /// 人事源库（拥有者=人事，本地保存）：花名册人员/组织 + hr_* 档案表 + 派生视图。
-/// 服务端 `hr` 别名只读投影；写权在人事本地，改保存产出增量上传服务器。
+/// A11服务 `hr` 别名只读投影；写权在人事本地，改保存产出增量上传服务器。
 pub const HR_DB_FILE: &str = "a11_hr.db";
 /// IT 源库（拥有者=IT，本地保存）：完整 terminals + 资产附表 + 增量链/读者表。
-/// 服务端 `res` 别名指向本文件，资源侧既有 SQL（`res.*`）无需改写。
+/// A11服务 `res` 别名指向本文件，资源侧既有 SQL（`res.*`）无需改写。
 pub const IT_DB_FILE: &str = "a11_it.db";
 /// 兼容旧常量名（源码内多处引用）；文件名已改为 IT 库。
 pub const RESOURCE_DB_FILE: &str = IT_DB_FILE;
@@ -51,8 +51,9 @@ pub const LOG_DB_FILE: &str = INFO_DB_FILE;
 /// 增量链库（服务器拥有，别名 `chain`）：单表 deltas（resource_id 锚点分区），
 /// 从 0 id 到现在的全部增量；既是同步通道也是服务器备份数据（不另做备份）。
 pub const CHAIN_DB_FILE: &str = "a11_chain.db";
-/// 流程库（服务器拥有，别名 `flow`）：12-17 定调流程独立成库，且只一张 `flows` 表
-/// （5 列，见 [`crate::model::Flow`] / [`crate::schema::FLOW_SCHEMA`]）。
+/// 流程库（服务器拥有，别名 `flow`）：流程单 `flows`（5 列，owner_id+id 完整 id）
+/// + 本层目标表 `flow_targets`（1 对 1 / 1 对多）+ 回程表 `flow_returns`（返发起人的消息，全量包），
+/// 见 [`crate::schema::FLOW_SCHEMA`]。
 /// 过渡期调度库 `main` 内旧的 12 列 `flows` / `flow_steps` 原状保留给老代码读写，
 /// 老代码全部下线后移除——两轨并存，不双写、不迁移。
 pub const FLOW_DB_FILE: &str = "a11_flow.db";
@@ -75,7 +76,7 @@ pub const ASSET_ANON_PASSWORD: &str = "1";
 /// 资源调度中心实际路径：环境变量 `A11_DB` 优先，否则当前目录默认文件。
 ///
 /// 管理口「资源调度中心阅读」与 [`open_db`] 共用同一解析入口，确保页面展示的路径
-/// 就是服务端真正打开的那个文件（避免两处各写一遍逻辑导致展示与实际不一致）。
+/// 就是A11服务真正打开的那个文件（避免两处各写一遍逻辑导致展示与实际不一致）。
 pub fn identity_db_path() -> String {
     std::env::var("A11_DB").unwrap_or_else(|_| DB_PATH.to_string())
 }
@@ -91,7 +92,7 @@ fn sibling_db_path(identity_path: &str, file: &str) -> std::path::PathBuf {
 }
 
 /// 独立资源区根目录：安装目录（中心库所在目录）同级的 `<安装目录名>-resources`。
-/// IT/HR 是可移交资源，与服务端程序文件分离存放；每个安装实例各自独立、可整体拷贝移交。
+/// IT/HR 是可移交资源，与A11服务文件分离存放；每个安装实例各自独立、可整体拷贝移交。
 /// 例：安装目录 `D:\Program Files\a11` → 资源区 `D:\Program Files\a11-resources`。
 fn resources_root(identity_path: &str) -> std::path::PathBuf {
     let p = std::path::Path::new(identity_path);
@@ -102,7 +103,7 @@ fn resources_root(identity_path: &str) -> std::path::PathBuf {
 }
 
 /// 由「安装目录」推导同级资源区根 `<安装目录名>-resources`：`<dir>/..` 下的 `<dirname>-resources`。
-/// 公开给客户端（nvwa 等）按同一规则定位资源区——路径真源只此一份，服务端从中心库路径推导、
+/// 公开给客户端（nvwa 等）按同一规则定位资源区——路径真源只此一份，A11服务从中心库路径推导、
 /// 客户端从 exe 所在安装目录推导，结果一致。例：`D:\Program Files\a11` → `D:\Program Files\a11-resources`。
 pub fn resources_root_of_dir(dir: &std::path::Path) -> std::path::PathBuf {
     let name = dir
@@ -129,7 +130,7 @@ pub fn resource_db_path(identity_path: &str) -> std::path::PathBuf {
 }
 
 /// 按「安装目录」直接推导 IT 源库路径：`resources_root_of_dir(install_dir)/it/a11_it.db`。
-/// 服务/终端分离部署时，IT 源库跟终端目录走——女娲从自身 exe 所在目录反推资源区，
+/// 服务/终端分离部署时，IT 源库跟终端目录走——A11桌面从自身 exe 所在目录反推资源区，
 /// 两侧用同一规则（resources_root_of_dir）定位，结果一致。
 pub fn resource_db_path_of_dir(install_dir: &std::path::Path) -> std::path::PathBuf {
     resources_root_of_dir(install_dir).join("it").join(IT_DB_FILE)
@@ -142,12 +143,12 @@ pub fn hr_db_path(identity_path: &str) -> std::path::PathBuf {
 
 /// 按「安装目录」直接推导 HR 源库路径：`resources_root_of_dir(install_dir)/hr/a11_hr.db`。
 /// 服务/终端分离部署时，HR 源库跟终端目录走——与 IT 源库同一规则（resources_root_of_dir），
-/// 女娲/盘古从终端目录反推资源区，两侧定位一致。
+/// A11桌面/盘古从终端目录反推资源区，两侧定位一致。
 pub fn hr_db_path_of_dir(install_dir: &std::path::Path) -> std::path::PathBuf {
     resources_root_of_dir(install_dir).join("hr").join(HR_DB_FILE)
 }
 
-/// 信息中心源库路径 = 中心库同目录 `a11_info.db`（服务端 `info` 别名）。
+/// 信息中心源库路径 = 中心库同目录 `a11_info.db`（A11服务 `info` 别名）。
 pub fn info_db_path(identity_path: &str) -> std::path::PathBuf {
     sibling_db_path(identity_path, INFO_DB_FILE)
 }
@@ -157,12 +158,12 @@ pub fn log_db_path(identity_path: &str) -> std::path::PathBuf {
     info_db_path(identity_path)
 }
 
-/// 增量链库路径 = 中心库同目录 `a11_chain.db`（服务端 `chain` 别名）。
+/// 增量链库路径 = 中心库同目录 `a11_chain.db`（A11服务 `chain` 别名）。
 pub fn chain_db_path(identity_path: &str) -> std::path::PathBuf {
     sibling_db_path(identity_path, CHAIN_DB_FILE)
 }
 
-/// 流程库路径 = 中心库同目录 `a11_flow.db`（服务端 `flow` 别名）。
+/// 流程库路径 = 中心库同目录 `a11_flow.db`（A11服务 `flow` 别名）。
 pub fn flow_db_path(identity_path: &str) -> std::path::PathBuf {
     sibling_db_path(identity_path, FLOW_DB_FILE)
 }
@@ -280,7 +281,7 @@ where
     Ok(())
 }
 
-/// 服务端开库前的结构校验：资源调度中心必须恰好是盘古建出的当前形态。
+/// A11服务开库前的结构校验：资源调度中心必须恰好是盘古建出的当前形态。
 /// 不做任何 ALTER/DROP；发现旧结构直接报错，让用户用盘古重建。
 fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
     // app_log 也在资源调度中心（v3.7 从资源库归位），与其余身份表一同校验。
@@ -289,7 +290,7 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
         "users", "terminals", "departments", "relations", APP_LOG_TABLE,
         "terminal_macs", "terminal_disks",
         // 群=部门、好友=员工：部门树与主表即 principal，无独立 groups/relations。
-        // 资源模型（owner）与 server_info：结构由盘古建，服务端只校验。
+        // 资源模型（owner）与 server_info：结构由盘古建，A11服务只校验。
         // 流程单已独立到 flow.flows（批次3 移除 main.flows / flow_steps），在 open_db 单独校验。
         "server_info", "resource_types", "resources",
         "terminal_requests", "device_users",
@@ -314,7 +315,7 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
     if count_table(conn, "main", "department_members")? > 0 {
         bail!("资源调度中心仍存在旧物理表 department_members；请用盘古工具重建库");
     }
-    // 人事源库 hr.* 不在此校验（铁律：服务端不挂 HR 源库，人事数据只从 chain 投影到 main）。
+    // 人事源库 hr.* 不在此校验（铁律：A11服务不挂 HR 源库，人事数据只从 chain 投影到 main）。
     // 认定锚点（main schema）：macs / disks 是设备重装/克隆识别的实时数据源，必须存在。
     // IT 资产副本（it_terminals / monitors / it_assets）已废除，资产信息只在 chain.deltas。
     for table in ["terminal_macs", "terminal_disks"] {
@@ -406,7 +407,7 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
 /// 盘古工具专用：在指定路径创建资源调度中心 + 同目录资源库。
 /// - 已存在库：打开复用（不删数据），仅补建缺失的表/索引；
 /// - 只注入 PANGU 创世账号（仅此路径有写身份数据能力）。`Terminal:0` 是协议
-///   内置哨兵，不落库：缺 MachineGuid 时由服务端直接返回常量、拒绝离线，
+///   内置哨兵，不落库：缺 MachineGuid 时由A11服务直接返回常量、拒绝离线，
 ///   IT 资源表只存真实设备。
 /// `ids` 保留在签名里供调用方在返回的连接上继续分配领域 id（批量导入）。
 pub fn create_db_at(db_path: &str, _ids: &mut SystemTimeId) -> Result<Connection> {
@@ -418,7 +419,7 @@ pub fn create_db_at(db_path: &str, _ids: &mut SystemTimeId) -> Result<Connection
 /// 与 [`create_db_at`] 同结构，但 HR / IT 两个源库都落到 `res_root` 指定的终端目录资源区，
 /// 中心库/链库/流程库/info 仍从 db_path（服务目录）派生。
 /// 用于服务/终端分离部署：服务与用户是两个独立单元、库不公用，HR/IT 属用户侧可移交资源，
-/// 必须跟女娲 exe 所在终端目录同规则定位；服务端只从链库投影，不读本地 HR/IT 源库。
+/// 必须跟A11桌面 exe 所在终端目录同规则定位；A11服务只从链库投影，不读本地 HR/IT 源库。
 pub fn create_db_at_with_res_roots(
     db_path: &str,
     res_root: &std::path::Path,
@@ -468,7 +469,7 @@ pub fn create_db_at_slim(db_path: &str, _ids: &mut SystemTimeId) -> Result<Conne
 /// 2026-12-21 定调：调度中心只存调度数据、terminals 收敛 slim 10 列；
 /// GUI 开天与 CLI `--init` 统一走本函数，`--init-slim` 为其同目录兼容别名。
 /// 中心库/链库/流程库/info 从 db_path（服务目录）派生，HR/IT 属用户侧可移交资源、
-/// 落 res_root（终端目录），服务端只从链库投影、不读本地源库。
+/// 落 res_root（终端目录），A11服务只从链库投影、不读本地源库。
 pub fn create_db_at_slim_with_res_roots(
     db_path: &str,
     res_root: &std::path::Path,
@@ -517,7 +518,7 @@ fn init_db_at(
     let conn = Connection::open(db_path).context("打开/创建资源调度中心失败")?;
     // 根节点高位必须是 Department kind（0x0004），不是裸 0（裸 0 的 kind 是 User/PANGU）。
     conn.execute_batch(schema).context("创建身份表失败")?;
-    // 资源模型表（owner / 流程登记 / 服务器实例）：结构归盘古，服务端只校验。
+    // 资源模型表（owner / 流程登记 / 服务器实例）：结构归盘古，A11服务只校验。
     conn.execute_batch(RESOURCE_MODEL_SCHEMA)
         .context("创建资源模型表失败")?;
 
@@ -558,7 +559,7 @@ fn init_db_at(
     conn.execute_batch(&it_ledger_schema())
         .context("创建认定锚点表失败")?;
     // IT 源库 a11_it.db（盘古本地资源，抓本机设备写这里；不移交服务器）：
-    // ATTACH 后按 res schema 建完整 terminals + macs/disks。服务端 open_db_at 不挂 res。
+    // ATTACH 后按 res schema 建完整 terminals + macs/disks。A11服务 open_db_at 不挂 res。
     if !res_extra.is_empty() {
         let it_path = it_path_override.unwrap_or_else(|| resource_db_path(db_path));
         if let Some(dir) = it_path.parent() {
@@ -653,7 +654,7 @@ fn init_db_at(
     }
 
     // 资源类型开天播种（2026-12-11）：resource_types 是数据、id 即插件号。
-    // 只插标准清单，幂等；不覆盖已有记录（与服务端 type_id 的 INSERT OR IGNORE 同口径）。
+    // 只插标准清单，幂等；不覆盖已有记录（与A11服务 type_id 的 INSERT OR IGNORE 同口径）。
     let seeded = crate::resource_types::seed_resource_types(&conn)?;
     if seeded > 0 {
         println!("[盘古] 已播种 {seeded} 条标准资源类型（资源类型是数据，id 即插件号）");
@@ -675,8 +676,8 @@ fn init_db_at(
     project_sources_from_hr(&conn)?;
 
     verify_identity(&conn, slim)?;
-    // 建库/更新库留审计：写进资源调度中心 main.app_log（v3.7 归位），服务端日志随后接着写。
-    // 这是盘古作为唯一建库入口的第一条记录；结构由本函数建，服务端永不建表。
+    // 建库/更新库留审计：写进资源调度中心 main.app_log（v3.7 归位），A11服务日志随后接着写。
+    // 这是盘古作为唯一建库入口的第一条记录；结构由本函数建，A11服务永不建表。
     write_pangu_audit(&conn, if db_existed { "pangu_db_update" } else { "pangu_db_create" })?;
     Ok(conn)
 }
@@ -981,7 +982,7 @@ pub fn project_sources(conn: &mut Connection) -> Result<()> {
                 stmt.execute(params![id, password, name, phone, email, primary])?;
             }
         }
-        // 只替换组织部门（kind=0），保留服务端运行期建的会话部门（kind=1）。
+        // 只替换组织部门（kind=0），保留A11服务运行期建的会话部门（kind=1）。
         tx.execute("DELETE FROM main.departments WHERE kind=0", [])
             .context("清理中心库旧部门失败")?;
         {
@@ -1113,7 +1114,7 @@ pub fn project_sources(conn: &mut Connection) -> Result<()> {
 
 /// 开天铺路：本地把一条全量 Delta 写进增量链库并立即投影到中心库（2026-12-21 定调）。
 ///
-/// 语义等同服务端 `push_hr_block` / `push_it_block` 的 `start=0` 全量包：
+/// 语义等同A11服务 `push_hr_block` / `push_it_block` 的 `start=0` 全量包：
 /// 本资源旧链整表转历史 → 清底 → 写入新全量包 → [`project_sources`] 从链库投影。
 /// 唯一差别是「采集后发给服务器」这步省略——开天期盘古身兼服务器与用户，
 /// 本地直写 `chain.deltas` 即可（用户原话「采集后是发给自己的，省略」）。
@@ -1121,7 +1122,7 @@ pub fn project_sources(conn: &mut Connection) -> Result<()> {
 /// 这样铺路数据（创世账号 1/11、本机设备）也严格走「源库 → 增量链库 → 中心库」
 /// 三步，中心库不留任何直接注入的旁路，与运行期 `project_sources` 同一口径。
 /// 调用方须保证 `block` 是全量包（`id.time_bits()==0`）；`device_id`/`uploader`
-/// 与服务端正常上传同口径（本机 MachineGuid、工号 wire），不得写占位串。
+/// 与A11服务正常上传同口径（本机 MachineGuid、工号 wire），不得写占位串。
 pub fn seed_chain_full_and_project(
     conn: &mut Connection,
     block: &crate::model::Delta,
@@ -1167,7 +1168,7 @@ pub fn seed_chain_full_and_project(
 }
 
 /// 盘古建库/更新库审计：向 `main.app_log` 写一条 `LogAudit` 记录。
-/// id 用领域 Id（高 14 位 kind=LogAudit，低 48 位时间毫秒），与服务端口径一致。
+/// id 用领域 Id（高 14 位 kind=LogAudit，低 48 位时间毫秒），与A11服务口径一致。
 /// 开天播种四个锚点资源行（去 scope 定稿 2026-12-15）。
 ///
 /// 行 id = 包级锚点完整 i64（info=1/schedule=2/hr=3/it=4），kind_id 指向对应
@@ -1232,7 +1233,7 @@ pub fn ensure_guid_le_format(conn: &Connection, schema: &str) -> Result<()> {
         return Ok(());
     }
     // 先只读探测是否真的有 GUID 列：没有就不写库、不改 user_version
-    // （守住「服务端打开旧库不得改动其文件」的守护测试）。
+    // （守住「A11服务打开旧库不得改动其文件」的守护测试）。
     let master = format!("SELECT name FROM {schema}.sqlite_master WHERE type='table'");
     let tables: Vec<String> = {
         let mut stmt = conn.prepare(&master)?;
@@ -1291,8 +1292,8 @@ pub fn ensure_guid_le_format(conn: &Connection, schema: &str) -> Result<()> {
     Ok(())
 }
 
-/// 服务端按指定路径打开既有资源调度中心：只校验，不新建、不注入种子、不建表。
-/// 会话库必须已存在且结构完整（由盘古建）；app_log 已在资源调度中心，服务端只往 main.app_log 填内容。
+/// A11服务按指定路径打开既有资源调度中心：只校验，不新建、不注入种子、不建表。
+/// 会话库必须已存在且结构完整（由盘古建）；app_log 已在资源调度中心，A11服务只往 main.app_log 填内容。
 pub fn open_db_at(db_path: &str) -> Result<Connection> {
     if !std::path::Path::new(db_path).exists() {
         bail!(
@@ -1306,9 +1307,9 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
     // 会话库 a11_message.db 已废除：open_db 不再要求/ATTACH 它（2026-12-18 定调）。
 
     // HR / IT 源库都**不挂载**（铁律：服务与用户是两个独立单元、库不公用，可在不同设备）。
-    // 人事/IT 资源都由拥有者在本地写源库→上传全增量到 chain，服务端从 chain.deltas 投影到
-    // 中心库；服务端运行期不读、也不需要本地 a11_hr.db / a11_it.db 文件，两者存在与否都不影响开库。
-    // 建库期（create_db_at）才 ATTACH HR/IT 源库做花名册投影，那是盘古侧、不是服务端。
+    // 人事/IT 资源都由拥有者在本地写源库→上传全增量到 chain，A11服务从 chain.deltas 投影到
+    // 中心库；A11服务运行期不读、也不需要本地 a11_hr.db / a11_it.db 文件，两者存在与否都不影响开库。
+    // 建库期（create_db_at）才 ATTACH HR/IT 源库做花名册投影，那是盘古侧、不是A11服务。
 
     // 信息中心源库（架构定调 2026-12-14，原日志源改名）：第一批先挂载、建结构，
     // 中心库内同名运行副本继续服务；下一批 SQL 前缀迁到 info.。
@@ -1355,8 +1356,11 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
     )
     .context("ATTACH 流程库失败")?;
     conn.execute_batch("PRAGMA flow.journal_mode=WAL;")?;
-    if count_table(&conn, "flow", "flows")? == 0 {
-        bail!("流程库缺少必需表 flow.flows；请用最新盘古工具重新建库");
+    if count_table(&conn, "flow", "flows")? == 0
+        || count_table(&conn, "flow", "flow_targets")? == 0
+        || count_table(&conn, "flow", "flow_returns")? == 0
+    {
+        bail!("流程库缺少必需表 flow.flows / flow.flow_targets / flow.flow_returns；请用最新盘古工具重新建库");
     }
 
     // 资源调度中心校验在 ATTACH 之后：人事表在 hr、资产源表在 res，校验需要两库已挂载。
@@ -1378,7 +1382,7 @@ fn is_slim_db(conn: &Connection) -> bool {
     cols.len() <= 10
 }
 
-/// 服务端入口：按环境变量 `A11_DB`（缺省 `a11_center.db`）打开既有资源调度中心。
+/// A11服务入口：按环境变量 `A11_DB`（缺省 `a11_center.db`）打开既有资源调度中心。
 /// 与旧 `init_db()` 的区别：库不存在时报错退出，绝不自建资源调度中心。
 pub fn open_db() -> Result<Connection> {
     let db_path = identity_db_path();
@@ -1498,7 +1502,7 @@ mod tests {
     }
 
     #[test]
-    fn flow_db_is_single_table_with_five_columns_and_old_main_gone() {
+    fn flow_db_has_flows_and_targets_and_old_main_gone() {
         let dir = std::env::temp_dir().join(format!(
             "a11_flow_db_test_{}_{}",
             std::process::id(),
@@ -1512,15 +1516,23 @@ mod tests {
         let mut ids = crate::model::SystemTimeId::new(0);
         let conn = create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
 
-        // 独立流程库：恰好一张 flows 表、5 列、顺序固定。
+        // 独立流程库：三张表（flows + 本层目标 flow_targets + 回程 flow_returns）。
         let tables: Vec<String> = conn
-            .prepare("SELECT name FROM flow.sqlite_master WHERE type='table' ORDER BY name")
+            .prepare("SELECT name FROM flow.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
             .unwrap()
             .query_map([], |r| r.get::<_, String>(0))
             .unwrap()
             .collect::<std::result::Result<Vec<_>, _>>()
             .unwrap();
-        assert_eq!(tables, vec!["flows".to_string()], "流程库只一张表");
+        assert_eq!(
+            tables,
+            vec![
+                "flow_returns".to_string(),
+                "flow_targets".to_string(),
+                "flows".to_string(),
+            ],
+            "流程库 = flows + flow_targets + flow_returns"
+        );
         let cols: Vec<String> = conn
             .prepare("PRAGMA flow.table_info(flows)")
             .unwrap()
@@ -1534,10 +1546,42 @@ mod tests {
                 "owner_id".to_string(),
                 "id".to_string(),
                 "type_id".to_string(),
-                "to_id".to_string(),
+                "logic".to_string(),
                 "payload".to_string(),
             ],
-            "5 列顺序：owner_id/id/type_id/to_id/payload"
+            "5 列顺序：owner_id/id/type_id/logic/payload"
+        );
+        let tcols: Vec<String> = conn
+            .prepare("PRAGMA flow.table_info(flow_targets)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            tcols,
+            vec!["owner_id".to_string(), "id".to_string(), "to_id".to_string()],
+            "目标表：owner_id/id/to_id"
+        );
+        let rcols: Vec<String> = conn
+            .prepare("PRAGMA flow.table_info(flow_returns)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            rcols,
+            vec![
+                "seq".to_string(),
+                "owner_id".to_string(),
+                "flow_id".to_string(),
+                "id".to_string(),
+                "next_id".to_string(),
+                "payload".to_string(),
+                "created_at".to_string(),
+            ],
+            "回程表：seq/owner_id/flow_id/id/next_id/payload/created_at（参考 Delta 全量包）"
         );
         // 批次3：调度库 main 内旧的 flows / flow_steps 已随老代码下线移除。
         for old in ["flows", "flow_steps"] {
@@ -1702,7 +1746,7 @@ mod tests {
         let conn = create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
 
         // 三源（人事 / IT / 信息中心）+ 链库物理文件均存在。
-        // a11_it.db 是盘古本地 IT 源库（抓本机设备），要建；只是不移交服务器（服务端不挂 res）。
+        // a11_it.db 是盘古本地 IT 源库（抓本机设备），要建；只是不移交服务器（A11服务不挂 res）。
         // 会话库 a11_message.db 已废除，不再建。
         for p in [
             hr_db_path(db_path.to_str().unwrap()),
@@ -2119,7 +2163,7 @@ mod tests {
             // v3.7：app_log 真源在信息中心 info，中心 main 为运行副本。
             assert_eq!(count_table(&conn, "main", APP_LOG_TABLE).unwrap(), 1);
             assert_eq!(count_table(&conn, "info", APP_LOG_TABLE).unwrap(), 1);
-            // app_log 列：id 自带时间（无独立 ts 列），盘古写建库审计、服务端续写。
+            // app_log 列：id 自带时间（无独立 ts 列），盘古写建库审计、A11服务续写。
             let cols: Vec<String> = conn
                 .prepare("PRAGMA main.table_info(app_log)")
                 .unwrap()
@@ -2170,7 +2214,7 @@ mod tests {
             }
         }
 
-        // 服务端只打开：文件已存在时可读；再开仍幂等。
+        // A11服务只打开：文件已存在时可读；再开仍幂等。
         {
             let conn = open_db_at(&path_s).unwrap();
             let n: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0)).unwrap();
@@ -2456,7 +2500,7 @@ mod tests {
         ).unwrap();
 
         // 铺路：本地写链库 + 投影；重复一次验证全量包幂等（每资源恒 1 条 delta）。
-        // 留痕按服务端上传口径：本机 GUID + 盘古工号 wire，不再写 'pangu' 占位串。
+        // 留痕按A11服务上传口径：本机 GUID + 盘古工号 wire，不再写 'pangu' 占位串。
         for _ in 0..2 {
             seed_chain_full_and_project(&mut conn, &hr_block, 1, guid, "11").unwrap();
             seed_chain_full_and_project(&mut conn, &it_block, 1, guid, "11").unwrap();
@@ -2525,7 +2569,7 @@ mod tests {
             err.to_string().contains("盘古"),
             "报错应提示用盘古建库：{err}"
         );
-        assert!(!path.exists(), "服务端不得创建资源调度中心文件");
+        assert!(!path.exists(), "A11服务不得创建资源调度中心文件");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2555,7 +2599,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 铁律验证：服务与用户是两个独立单元、库不公用。服务端开库不挂 HR / IT 源库，
+    /// 铁律验证：服务与用户是两个独立单元、库不公用。A11服务开库不挂 HR / IT 源库，
     /// 即使 HR 源库文件不存在也能开库（人事数据只从 chain 投影到 main）。
     #[test]
     fn server_opens_db_without_local_hr_source_db() {
@@ -2572,11 +2616,11 @@ mod tests {
         { let _c = create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap(); }
         let hr = hr_db_path(db_path.to_str().unwrap());
         assert!(hr.is_file(), "建库期应创建 HR 源库");
-        // 模拟服务/用户分离：服务端目录旁根本没有 HR 源库。
+        // 模拟服务/用户分离：A11服务目录旁根本没有 HR 源库。
         std::fs::remove_file(&hr).unwrap();
         let it = resource_db_path(db_path.to_str().unwrap());
         if it.is_file() { std::fs::remove_file(&it).unwrap(); }
-        // 服务端仍能开库并通过校验——不再要求本地 HR/IT 源库。
+        // A11服务仍能开库并通过校验——不再要求本地 HR/IT 源库。
         let conn = open_db_at(db_path.to_str().unwrap()).unwrap();
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM main.users", [], |r| r.get(0)).unwrap();
         assert!(n >= 2, "身份副本用户应可读（种子在 main）");

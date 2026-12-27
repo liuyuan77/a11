@@ -1,6 +1,6 @@
 //! 管理：身份证查阅、单人信息录入（权限全员一致，写权即改权）。
 //!
-//! 花名册批量导入已从服务端剥离：xlsx 解析在 hongmeng（a11-core::roster），
+//! 花名册批量导入已从A11服务剥离：xlsx 解析在 hongmeng（a11-core::roster），
 //! 建库入库走 pangu 本地初始化工具（保存到固定路径），server 不带 calamine。
 //! 网页端没有 Excel 导入界面，新增用户走 [`create_user`]——一个人一个人新建，
 //! 复用 enroll 模块与 pangu 相同的严格校验 + 库内查重，宁少勿错。
