@@ -567,18 +567,78 @@ fn enter_web_mode(app: &AppHandle, s: &Settings) {
     }
 }
 
-/// 打开（或聚焦）设置窗口：本地页面。
+/// 设置页 JS 加载完成后的回报标记，用于判定设置窗是否真渲染（非白屏）。
+static SETTINGS_RENDERED: AtomicBool = AtomicBool::new(false);
+
+/// 打开（或聚焦）设置窗口：本地页面 `dist/settings/index.html`。
+/// 设置窗同样可能出现「窗口框架在、WebView2 渲染进程未起」的白屏（见 health.rs #7），
+/// 故建窗后挂渲染回报检测，超时自动关窗重建。
 fn open_settings_window(app: &AppHandle) {
+    health::log("open_settings_window 进入");
     if let Some(w) = app.get_webview_window("settings") {
+        health::log("open_settings_window 命中已有窗口，show/focus");
         let _ = w.show();
         let _ = w.set_focus();
+        if !SETTINGS_RENDERED.load(Ordering::SeqCst) {
+            spawn_settings_watch(app.clone(), 2);
+        }
         return;
     }
-    let _ = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))
-        .title("A11 · 服务器设置")
-        .inner_size(440.0, 320.0)
-        .resizable(false)
-        .build();
+    build_settings_window(app, 2);
+}
+
+fn build_settings_window(app: &AppHandle, rebuild_left: usize) {
+    health::log("build_settings_window 开始建窗");
+    SETTINGS_RENDERED.store(false, Ordering::SeqCst);
+    let mut builder = WebviewWindowBuilder::new(
+        app,
+        "settings",
+        WebviewUrl::App("settings/index.html".into()),
+    )
+    .title("A11 · 服务器设置")
+    .inner_size(480.0, 460.0)
+    .resizable(false);
+    if Settings::load().trust_self_signed {
+        builder = builder.additional_browser_args(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --ignore-certificate-errors --no-sandbox",
+        );
+    }
+    match builder.build() {
+        Ok(w) => {
+            health::log(&format!(
+                "设置窗已建：{}",
+                w.url().map(|u| u.to_string()).unwrap_or_default()
+            ));
+            spawn_settings_watch(app.clone(), rebuild_left);
+        }
+        Err(e) => health::log(&format!("设置窗创建失败：{e}")),
+    }
+}
+
+fn spawn_settings_watch(app: AppHandle, rebuild_left: usize) {
+    std::thread::spawn(move || {
+        for _ in 0..3 {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            if SETTINGS_RENDERED.load(Ordering::SeqCst) {
+                return;
+            }
+        }
+        if rebuild_left == 0 {
+            health::log("设置窗连续重建仍白屏，请改用主界面菜单的「服务器设置」弹窗");
+            return;
+        }
+        health::log("设置窗 4.5s 未渲染，关闭重建");
+        let app2 = app.clone();
+        let left = rebuild_left - 1;
+        let _ = app.run_on_main_thread(move || {
+            SELF_HEALING.store(true, Ordering::SeqCst);
+            if let Some(w) = app2.get_webview_window("settings") {
+                let _ = w.close();
+            }
+            build_settings_window(&app2, left);
+            SELF_HEALING.store(false, Ordering::SeqCst);
+        });
+    });
 }
 
 /// 打开（或聚焦）Markdown 编辑器窗口：本地页面 dist/md/index.html。
@@ -598,7 +658,7 @@ fn open_md_window(app: &AppHandle) {
 
 #[tauri::command]
 fn open_markdown(app: AppHandle) -> Result<(), String> {
-    open_md_window(&app);
+    std::thread::spawn(move || open_md_window(&app));
     Ok(())
 }
 
@@ -730,8 +790,36 @@ fn save_settings(
 
 #[tauri::command]
 fn open_settings(app: AppHandle) -> Result<(), String> {
-    open_settings_window(&app);
+    // 建窗必须离开主线程：WebView2 controller 初始化回调依赖主线程消息循环泵消息，
+    // 同步命令里直接 build 会卡出「窗口框架在、渲染器未起」的白屏。
+    std::thread::spawn(move || open_settings_window(&app));
     Ok(())
+}
+
+/// 设置页 JS 就绪回报（供白屏自愈判定）。
+#[tauri::command]
+fn settings_ready() {
+    if !SETTINGS_RENDERED.swap(true, Ordering::SeqCst) {
+        health::log("设置页渲染就绪");
+    }
+}
+
+/// 设置窗「检测网络」：只探服务器主机端口是否可达，不改配置、不写凭据。
+#[tauri::command]
+async fn probe_server(host: String, port: u16) -> Result<String, String> {
+    let addr = format!("{host}:{port}");
+    let start = std::time::Instant::now();
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        tokio::net::TcpStream::connect(addr.clone()),
+    )
+    .await;
+    let ms = start.elapsed().as_millis();
+    match res {
+        Ok(Ok(_)) => Ok(format!("网络可达：{addr}（{ms} ms）")),
+        Ok(Err(e)) => Err(format!("无法连接 {addr}：{e}（检查地址、端口与防火墙）")),
+        Err(_) => Err(format!("连接 {addr} 超时（3 秒）：检查服务器是否开机与目标端口")),
+    }
 }
 
 /// 本机设备指纹（采集核心在 a11-terminal）：供桌面暗线 terminal_hello 上报使用。
@@ -1115,6 +1203,8 @@ fn main() {
             load_settings,
             save_settings,
             open_settings,
+            settings_ready,
+            probe_server,
             terminal_fingerprint,
             device_verdict,
             recheck_device,
@@ -1254,8 +1344,14 @@ fn main() {
                             eprintln!("[a11] {e}");
                         }
                     }
-                    "open-settings" => open_settings_window(app),
-                    "open-md" => open_md_window(app),
+                    "open-settings" => {
+                        let a = app.clone();
+                        std::thread::spawn(move || open_settings_window(&a));
+                    }
+                    "open-md" => {
+                        let a = app.clone();
+                        std::thread::spawn(move || open_md_window(&a));
+                    }
                     "logout" => logout_via_main(app),
                     "quit" => app.exit(0),
                     _ => {}

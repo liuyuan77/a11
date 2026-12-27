@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>A11 · 服务器设置</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 22px 24px 20px;
+    font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+    font-size: 13px; line-height: 1.6;
+    background: #f5f6fa; color: #2b2b2b;
+  }
+  h1 { font-size: 17px; margin: 0 0 2px; }
+  .sub { color: #888; font-size: 12px; margin-bottom: 16px; }
+  label { display: block; font-weight: 600; margin-bottom: 5px; }
+  input[type="text"], input[type="number"], select {
+    width: 100%; padding: 8px 10px; font-size: 13px;
+    border: 1px solid #ccc; border-radius: 7px; outline: none;
+    background: #fff; color: #2b2b2b;
+  }
+  input:focus, select:focus { border-color: #7e57c2; }
+  .grid { display: grid; grid-template-columns: 96px 1fr 96px; gap: 10px; margin-bottom: 12px; }
+  .grid .field { min-width: 0; }
+  .chk { display: flex; align-items: center; gap: 8px; font-weight: 400; margin: 4px 0 10px; }
+  .chk input { width: auto; }
+  .grace-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .grace-row label { margin: 0; white-space: nowrap; }
+  .grace-row input { width: 74px; }
+  .preview {
+    background: #ede8f7; color: #4a3573; border-radius: 7px;
+    padding: 7px 10px; font-size: 12px; word-break: break-all; margin-bottom: 8px;
+  }
+  .hint { color: #888; font-size: 11px; margin: 4px 0 0; }
+  .msg { min-height: 18px; font-size: 12px; margin: 6px 0 10px; }
+  .msg.err { color: #c62828; }
+  .msg.ok { color: #2e7d32; }
+  .actions { display: flex; gap: 8px; }
+  .btn {
+    padding: 9px 12px; font-size: 13px; font-weight: 600;
+    border: 0; border-radius: 7px; cursor: pointer;
+  }
+  .btn-secondary { flex: 0 0 auto; background: #e8e2f5; color: #59418f; }
+  .btn-secondary:hover { background: #ddd3f2; }
+  .btn-primary { flex: 1; color: #fff; background: #7e57c2; }
+  .btn-primary:hover { background: #673ab7; }
+  .btn:disabled { opacity: .6; cursor: default; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #1e1e24; color: #ddd; }
+    input[type="text"], input[type="number"], select { background: #2a2a33; border-color: #444; color: #eee; }
+    .preview { background: #302842; color: #d4c4f5; }
+    .btn-secondary { background: #3a3150; color: #dfd3fa; }
+  }
+</style>
+</head>
+<body>
+  <h1>A11 · 服务器设置</h1>
+  <div class="sub">设置保存在本机，不上传服务器；登录后主界面来自 A11服务</div>
+
+  <div class="grid">
+    <div class="field">
+      <label for="scheme">协议</label>
+      <select id="scheme"><option value="https">https</option><option value="http">http</option></select>
+    </div>
+    <div class="field">
+      <label for="host">服务器地址（IP / 域名）</label>
+      <input type="text" id="host" placeholder="如 10.17.0.55" spellcheck="false">
+    </div>
+    <div class="field">
+      <label for="port">端口</label>
+      <input type="number" id="port" min="1" max="65535" placeholder="42024">
+    </div>
+  </div>
+
+  <div class="preview" id="preview">当前连接：—</div>
+  <p class="hint">业务口默认 42024；若服务另设了端口，按服务端实际端口填写。</p>
+
+  <label class="chk"><input type="checkbox" id="trust"> 信任自签证书（内网自用需勾选）</label>
+
+  <div class="grace-row">
+    <label for="grace">离线约定时间（天）</label>
+    <input type="number" id="grace" min="1" max="365" value="7">
+    <span class="hint">期内可直接启动 APP 端，联网自动续期；到期或被否退回网页版。</span>
+  </div>
+
+  <p class="msg" id="msg"></p>
+  <div class="actions">
+    <button class="btn btn-secondary" id="probe" type="button">检测网络</button>
+    <button class="btn btn-primary" id="save" type="button">保存并连接</button>
+  </div>
+
+<script src="settings.js"></script>
+</body>
+</html>
