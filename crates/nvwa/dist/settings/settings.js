@@ -60,8 +60,40 @@ $('host').addEventListener('input', () => {
 $('scheme').addEventListener('change', refreshPreview);
 $('port').addEventListener('input', refreshPreview);
 
+function showPlugin(view) {
+  const radios = document.querySelectorAll('input[name="semantic-model"]');
+  radios.forEach(r => { r.checked = r.value === view.model_code; });
+  const el = $('semantic-saved');
+  if (el) {
+    el.textContent = view.saved_at
+      ? `插件已保存：${view.model_name}（本地语言模型 · id ${view.type_id}）`
+      : `默认模型：${view.model_name}（本地语言模型 · id ${view.type_id}）`;
+  }
+}
+
+function initSemanticPlugin() {
+  document.querySelectorAll('input[name="semantic-model"]').forEach(radio => {
+    radio.onchange = async () => {
+      const prev = $('semantic-saved').textContent;
+      try {
+        const view = await invoke('save_semantic_plugin', { model: radio.value });
+        showPlugin(view);
+      } catch (e) {
+        setMsg('保存语义模型插件失败：' + e, 'err');
+        $('semantic-saved').textContent = prev;
+        const checked = document.querySelector('input[name="semantic-model"]:checked');
+        if (checked) checked.checked = false;
+        const saved = document.querySelector('input[name="semantic-model"][value="qwen_17b"]');
+        if (saved) saved.checked = true;
+      }
+    };
+  });
+  invoke('load_semantic_plugin').then(showPlugin).catch(() => {});
+}
+
 async function init() {
   invoke('settings_ready').catch(() => {});
+  initSemanticPlugin();
   try {
     const s = await invoke('load_settings');
     fillFromUrl(s.server_url);

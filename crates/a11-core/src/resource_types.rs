@@ -35,18 +35,26 @@ pub struct ResourceTypeSeed {
 /// 据此只读 flow 库。与 IdKind 内置类型一样是代码常量，不占插件动态 id 空间。
 pub const RESOURCE_TYPE_CHAT: i64 = 5;
 
-/// 开天标准清单。四类资源大类 + 通讯录聊天。
+/// 开天标准清单。四类资源大类 + 通讯录聊天 + 本地语言模型。
 ///
 /// - res_hr / res_it / res_identity / res_info：四个广义资源大类，各自是 `main.resources`
 ///   一行、增量链一条（hr/it/identity/info）。
 /// - chat：通讯录聊天（id=5，见 [`RESOURCE_TYPE_CHAT`]），正文走流程单全量包。
-/// - 流程模板 id 从 100 起，与资源大类 id（1/2/3/4/5）错开，便于人肉核对。
+/// - local_llm：本地语言模型（id=6，见 [`crate::semantic_model::RESOURCE_TYPE_LLM`]），
+///   全量结果物，本机插件。
+/// - 流程模板 id 从 100 起，与资源大类 id（1/2/3/4/5/6）错开，便于人肉核对。
 pub const STANDARD_RESOURCE_TYPES: &[ResourceTypeSeed] = &[
     ResourceTypeSeed { id: 1, code: "res_hr", name: "人事资源", storage_mode: 1 },
     ResourceTypeSeed { id: 2, code: "res_it", name: "IT资源", storage_mode: 1 },
     ResourceTypeSeed { id: 3, code: "res_identity", name: "资源调度中心资源", storage_mode: 2 },
     ResourceTypeSeed { id: 4, code: "res_info", name: "信息中心资源", storage_mode: 2 },
     ResourceTypeSeed { id: RESOURCE_TYPE_CHAT, code: "chat", name: "通讯录聊天", storage_mode: 2 },
+    ResourceTypeSeed {
+        id: crate::semantic_model::RESOURCE_TYPE_LLM,
+        code: crate::semantic_model::LOCAL_LLM_CODE,
+        name: crate::semantic_model::LOCAL_LLM_NAME,
+        storage_mode: crate::semantic_model::LOCAL_LLM_STORAGE_MODE,
+    },
 ];
 
 /// 盘古建库时播种标准资源类型（幂等：已有 code 或 id 不覆盖）。
@@ -142,13 +150,16 @@ mod tests {
         let conn = crate::db::create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
 
         let first = list_resource_types(&conn).unwrap();
-        assert_eq!(first.len(), 5, "开天应播种 5 条标准资源类型");
+        assert_eq!(first.len(), 6, "开天应播种 6 条标准资源类型");
         assert_eq!(first[0].1, "res_hr");
         assert_eq!(first[1].1, "res_it");
         assert_eq!(first[2].1, "res_identity");
         assert_eq!(first[3].1, "res_info");
         assert_eq!(first[4].1, "chat", "通讯录聊天固定号常量已播种");
         assert_eq!(first[4].0, RESOURCE_TYPE_CHAT);
+        assert_eq!(first[5].1, "local_llm", "本地语言模型固定号常量已播种");
+        assert_eq!(first[5].0, crate::semantic_model::RESOURCE_TYPE_LLM);
+        assert_eq!(first[5].3, crate::semantic_model::LOCAL_LLM_STORAGE_MODE);
 
         // 再播种一次应全部忽略，不新增、不覆盖。
         let changed = seed_resource_types(&conn).unwrap();

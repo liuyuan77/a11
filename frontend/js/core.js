@@ -71,14 +71,14 @@ function apiTarget() {
 /**
  * 统一的 API 请求：把网络层失败翻译成可读的中文提示。
  * 之前 fetch 失败会抛出 "TypeError: Failed to fetch"，用户只看到「找不到服务器」
- * 却不知道是「服务器设置」里保存的地址失效了；这里直接点明目标与修复方式。
+ * 却不知道是「设置」里保存的地址失效了；这里直接点明目标与修复方式。
  */
 async function apiFetch(path, opts = {}) {
   let r;
   try {
     r = await fetch(apiUrl(path), opts);
   } catch (e) {
-    throw `无法连接服务器（${apiTarget()}）。请展开下方「服务器设置」检查地址，留空即直连当前服务器。`;
+    throw `无法连接服务器（${apiTarget()}）。请展开下方「设置」检查地址，留空即直连当前服务器。`;
   }
   if (!r.ok) throw `服务器返回 HTTP ${r.status}（${apiTarget()}）`;
   return r;

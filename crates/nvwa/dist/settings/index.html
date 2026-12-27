@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>A11 · 服务器设置</title>
+<title>A11 · 设置</title>
 <style>
   :root { color-scheme: light dark; }
   * { box-sizing: border-box; }
@@ -34,6 +34,13 @@
     padding: 7px 10px; font-size: 12px; word-break: break-all; margin-bottom: 8px;
   }
   .hint { color: #888; font-size: 11px; margin: 4px 0 0; }
+  .semantic { border: 1px solid #e0dcf0; border-radius: 8px; padding: 8px 12px; margin: 10px 0 8px; }
+  .semantic-title { font-weight: 600; margin-bottom: 4px; }
+  .opt { display: flex; align-items: flex-start; gap: 8px; padding: 4px 2px; cursor: pointer; font-weight: 400; }
+  .opt input { width: auto; margin-top: 3px; }
+  .opt b { display: block; font-size: 13px; }
+  .opt small { color: #888; font-size: 11px; }
+  .saved { color: #2e7d32; font-size: 11px; margin-top: 4px; min-height: 15px; }
   .msg { min-height: 18px; font-size: 12px; margin: 6px 0 10px; }
   .msg.err { color: #c62828; }
   .msg.ok { color: #2e7d32; }
@@ -56,7 +63,7 @@
 </style>
 </head>
 <body>
-  <h1>A11 · 服务器设置</h1>
+  <h1>A11 · 设置</h1>
   <div class="sub">设置保存在本机，不上传服务器；登录后主界面来自 A11服务</div>
 
   <div class="grid">
@@ -83,6 +90,15 @@
     <label for="grace">离线约定时间（天）</label>
     <input type="number" id="grace" min="1" max="365" value="7">
     <span class="hint">期内可直接启动 APP 端，联网自动续期；到期或被否退回网页版。</span>
+  </div>
+
+  <div class="semantic">
+    <div class="semantic-title">语义模型（单选，选中即保存插件）</div>
+    <label class="opt"><input type="radio" name="semantic-model" value="qwen_17b" checked>
+      <span><b>阿里千问 17B</b><small>默认 · 由盘古添加到第一个 A11 客户端</small></span></label>
+    <label class="opt"><input type="radio" name="semantic-model" value="qwen_3_5_4b">
+      <span><b>Qwen3.5-4B（推荐）</b><small>Qwen3.5-4B-Q4_K_M · 本机 8GB 内存可运行</small></span></label>
+    <div class="saved" id="semantic-saved"></div>
   </div>
 
   <p class="msg" id="msg"></p>

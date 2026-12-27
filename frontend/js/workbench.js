@@ -207,7 +207,7 @@ const Workbench = {
       if (el) el.onclick = () => { closeMenu(); fn(); };
     };
     act('menu-settings', () => {
-      // 桌面端走独立设置窗；浏览器访问则打开本页服务器设置弹窗
+      // 桌面端走独立设置窗；浏览器访问则打开本页设置弹窗
       if (typeof INTERNAL !== 'undefined' && INTERNAL && window.__TAURI__) {
         window.__TAURI__.core.invoke('open_settings').catch(e => toast(String(e), 'err'));
       } else {

@@ -539,7 +539,70 @@ fn release_runtime_from(
             notes.push(format!("[安装] {label}目录 server.json 已存在，保留现场配置"));
         }
     }
+    // 默认语义模型插件（阿里千问 17B）→ 第一个 A11 客户端（终端目录）。
+    // 幂等：已有用户选定的模型则保留，首次装机预装默认。
+    let plugin = match a11::semantic_model::load_plugin(terminal_dir)
+        .map_err(|e| anyhow::anyhow!("读取语义模型插件失败：{e}"))?
+    {
+        Some(existing) => existing,
+        None => a11::semantic_model::save_plugin(
+            terminal_dir,
+            a11::semantic_model::DEFAULT_SEMANTIC_MODEL,
+        )
+        .map_err(|e| anyhow::anyhow!("添加默认语义模型插件失败：{e}"))?,
+    };
+    notes.push(format!(
+        "[安装] 已添加默认语义模型插件：{} → 第一个 A11 客户端 {}",
+        plugin.model_name,
+        terminal_dir.display()
+    ));
     Ok(notes)
+}
+
+/// CLI：把默认语义模型（阿里千问 17B）作为插件添加到第一个 A11 客户端。
+/// 用法：pangu.exe --add-semantic-plugin [客户端目录] [--model qwen_17b|qwen_3_5_4b]
+fn cli_add_semantic_plugin(args: &[String]) -> anyhow::Result<()> {
+    let mut dir: Option<std::path::PathBuf> = None;
+    let mut model = a11::semantic_model::DEFAULT_SEMANTIC_MODEL.to_string();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--model" if i + 1 < args.len() => {
+                model = args[i + 1].clone();
+                i += 2;
+            }
+            other if !other.starts_with("--") => {
+                dir = Some(std::path::PathBuf::from(other));
+                i += 1;
+            }
+            other => anyhow::bail!("未知参数：{other}"),
+        }
+    }
+    let target = match dir {
+        Some(d) => d,
+        None => std::env::current_exe()?
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("无法定位程序目录"))?
+            .to_path_buf(),
+    };
+    let view = a11::semantic_model::save_plugin(&target, &model)
+        .map_err(|e| anyhow::anyhow!("添加语义模型插件失败（{}）：{e}", target.display()))?;
+    println!(
+        "[pangu] 已添加语义模型插件：{}（{}，类型 {} / {}）→ 第一个 A11 客户端 {}",
+        view.model_name, view.model_code, view.type_id, view.code, target.display()
+    );
+    // 中心库可写时顺带补播种 id=6 local_llm 类型（不改程序、不覆盖已有记录）。
+    let center_db = target.join("a11_center.db");
+    if center_db.is_file() {
+        match a11::rusqlite::Connection::open(&center_db) {
+            Ok(conn) => match a11::resource_types::seed_resource_types(&conn) {
+                Ok(n) => println!("[pangu] local_llm 资源类型播种：新增 {n} 条"),
+                Err(e) => eprintln!("[pangu] 资源类型播种跳过：{e}"),
+            },
+            Err(e) => eprintln!("[pangu] 中心库暂不可写，跳过资源类型播种：{e}"),
+        }
+    }
+    Ok(())
 }
 
 /// 探测本机端口是否已监听（避免与登录自启的计划任务重复起服务）。
@@ -713,6 +776,15 @@ fn main() -> eframe::Result {
     if args.first().map(String::as_str) == Some("--transfer") {
         if let Err(e) = cli_transfer(&args[1..]) {
             eprintln!("[pangu] 移交失败：{e:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    // 添加默认语义模型插件到第一个 A11 客户端：
+    // pangu.exe --add-semantic-plugin [客户端目录] [--model qwen_17b|qwen_3_5_4b]
+    if args.first().map(String::as_str) == Some("--add-semantic-plugin") {
+        if let Err(e) = cli_add_semantic_plugin(&args[1..]) {
+            eprintln!("[pangu] 添加语义模型插件失败：{e:#}");
             std::process::exit(1);
         }
         return Ok(());

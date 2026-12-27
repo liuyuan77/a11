@@ -17,6 +17,8 @@ pub mod transfer;
 pub mod terminal;
 // 资源类型清单与开天播种（资源类型是数据，id 即插件号）
 pub mod resource_types;
+// 语义模型清单与本机插件保存（local_llm / id=6）
+pub mod semantic_model;
 pub mod enroll;
 pub mod util;
 // 无领域语义的 64/128 位整数锚点（CPU ProcessorId / MAC / MachineGuid / System UUID），

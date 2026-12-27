@@ -72,10 +72,17 @@ struct Settings {
     /// 旧配置文件没有该字段，反序列化时用默认值兜底。
     #[serde(default = "default_valid_days")]
     offline_valid_days: i64,
+    /// 语义模型（单选：阿里千问 17B 默认 / Qwen3.5-4B 推荐）；选即保存为插件。
+    #[serde(default = "default_semantic_model")]
+    semantic_model: String,
 }
 
 fn default_valid_days() -> i64 {
     DEFAULT_VALID_DAYS
+}
+
+fn default_semantic_model() -> String {
+    a11::semantic_model::DEFAULT_SEMANTIC_MODEL.to_string()
 }
 
 /// 服务器已固定（2026-12-14 用户定调）：新装与旧配置空值都走同一地址。
@@ -89,6 +96,7 @@ impl Default for Settings {
             server_url: default_server_url(),
             trust_self_signed: true,
             offline_valid_days: DEFAULT_VALID_DAYS,
+            semantic_model: default_semantic_model(),
         }
     }
 }
@@ -112,6 +120,9 @@ impl Settings {
         // 旧配置里留空的服务器地址：服务器已固定，直接补默认，不再逼用户重填。
         if s.server_url.trim().is_empty() {
             s.server_url = default_server_url();
+        }
+        if !a11::semantic_model::valid_model(&s.semantic_model) {
+            s.semantic_model = default_semantic_model();
         }
         s
     }
@@ -595,8 +606,8 @@ fn build_settings_window(app: &AppHandle, rebuild_left: usize) {
         "settings",
         WebviewUrl::App("settings/index.html".into()),
     )
-    .title("A11 · 服务器设置")
-    .inner_size(480.0, 460.0)
+    .title("A11 · 设置")
+    .inner_size(480.0, 565.0)
     .resizable(false);
     if Settings::load().trust_self_signed {
         builder = builder.additional_browser_args(
@@ -624,7 +635,7 @@ fn spawn_settings_watch(app: AppHandle, rebuild_left: usize) {
             }
         }
         if rebuild_left == 0 {
-            health::log("设置窗连续重建仍白屏，请改用主界面菜单的「服务器设置」弹窗");
+            health::log("设置窗连续重建仍白屏，请改用主界面菜单的「设置」弹窗");
             return;
         }
         health::log("设置窗 4.5s 未渲染，关闭重建");
@@ -772,6 +783,7 @@ fn save_settings(
         offline_valid_days: offline_valid_days
             .unwrap_or(DEFAULT_VALID_DAYS)
             .max(1),
+        semantic_model: Settings::load().semantic_model,
     };
     settings.save()?;
     // 配置变了：旧凭据与新地址/约定时间不再匹配，清掉并回网页版重新取认证。
@@ -802,6 +814,43 @@ fn settings_ready() {
     if !SETTINGS_RENDERED.swap(true, Ordering::SeqCst) {
         health::log("设置页渲染就绪");
     }
+}
+
+/// 设置窗读取当前语义模型插件（无插件文件时回显默认阿里千问 17B，不擅自写盘）。
+#[tauri::command]
+fn load_semantic_plugin() -> Result<a11::semantic_model::SemanticPluginView, String> {
+    let dir = exe_dir()?;
+    match a11::semantic_model::load_plugin(&dir)? {
+        Some(view) => Ok(view),
+        None => {
+            let spec = a11::semantic_model::model_spec(a11::semantic_model::DEFAULT_SEMANTIC_MODEL)
+                .expect("默认语义模型必存在");
+            Ok(a11::semantic_model::SemanticPluginView {
+                type_id: a11::semantic_model::RESOURCE_TYPE_LLM,
+                code: a11::semantic_model::LOCAL_LLM_CODE.to_string(),
+                name: a11::semantic_model::LOCAL_LLM_NAME.to_string(),
+                model_code: spec.code.to_string(),
+                model_name: spec.name.to_string(),
+                saved_at: 0,
+            })
+        }
+    }
+}
+
+/// 语义模型单选：选一个即把该模型保存为本机插件（不上传服务器）。
+#[tauri::command]
+fn save_semantic_plugin(model: String) -> Result<a11::semantic_model::SemanticPluginView, String> {
+    let dir = exe_dir()?;
+    let view = a11::semantic_model::save_plugin(&dir, &model)?;
+    health::log(&format!("语义模型插件已保存：{}（{}）", view.model_name, view.model_code));
+    Ok(view)
+}
+
+fn exe_dir() -> Result<std::path::PathBuf, String> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .ok_or_else(|| "无法定位程序目录".to_string())
 }
 
 /// 设置窗「检测网络」：只探服务器主机端口是否可达，不改配置、不写凭据。
@@ -1205,6 +1254,8 @@ fn main() {
             open_settings,
             settings_ready,
             probe_server,
+            load_semantic_plugin,
+            save_semantic_plugin,
             terminal_fingerprint,
             device_verdict,
             recheck_device,
@@ -1322,7 +1373,7 @@ fn main() {
             let open_item =
                 MenuItem::with_id(app, "open-main", "打开 A11", true, None::<&str>)?;
             let settings_item =
-                MenuItem::with_id(app, "open-settings", "服务器设置…", true, None::<&str>)?;
+                MenuItem::with_id(app, "open-settings", "设置…", true, None::<&str>)?;
             let md_item =
                 MenuItem::with_id(app, "open-md", "Markdown 编辑器…", true, None::<&str>)?;
             let logout_item =
