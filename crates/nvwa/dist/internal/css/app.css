@@ -701,3 +701,62 @@
 .workspace.single #panel-it .it-panel-foot .btn { flex: 0 0 auto; }
 .workspace.single #panel-hr .hr-form { width: 100%; max-width: 760px; margin: 0 auto; }
 .workspace.single #panel-hr .hr-hint { text-align: left; }
+
+/* ---------- A11 图标 = 配置菜单按钮（菜单含界面配置与账户/服务入口） ---------- */
+.rail-brand {
+  position: relative; margin-bottom: 22px; padding: 0; border: none;
+  background: transparent; cursor: pointer; border-radius: 11px;
+  display: flex; align-items: center; justify-content: center;
+  transition: transform .15s ease, filter .15s ease;
+}
+.rail-brand:hover { transform: translateY(-1px); filter: brightness(1.06); }
+.rail-brand:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.rail-brand .logo-mark { width: 36px; height: 36px; display: block; }
+.brand-caret {
+  position: absolute; right: -3px; bottom: -2px;
+  width: 15px; height: 15px; border-radius: 50%;
+  background: var(--brand); color: #fff;
+  font-size: 10px; line-height: 15px; text-align: center;
+  box-shadow: 0 1px 3px rgba(20, 40, 90, .25);
+  transition: transform .15s ease;
+}
+.rail-brand[aria-expanded="true"] .brand-caret { transform: rotate(180deg); }
+
+/* 工具列常驻：不随鼠标移开收起 */
+.layout.rail-pinned .rail { transform: translateX(0); }
+.layout.rail-pinned .workspace { margin-left: 76px; }
+
+.a11-menu {
+  position: absolute; left: 78px; top: 12px; z-index: 60;
+  width: 238px; max-height: calc(100vh - 24px); overflow-y: auto;
+  background: #fff; border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 10px 34px rgba(24, 40, 80, .16);
+  padding: 10px; color: var(--ink);
+  font-size: 12px;
+}
+.a11-menu-head {
+  display: flex; align-items: center; gap: 9px;
+  padding: 4px 6px 10px; border-bottom: 1px solid var(--line);
+}
+.a11-menu-head .logo-mark { width: 30px; height: 30px; flex-shrink: 0; }
+.a11-menu-head b { display: block; font-size: 13px; line-height: 1.3; }
+.a11-menu-head small { display: block; color: var(--muted); font-size: 10px; margin-top: 2px; }
+.a11-menu-group { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.a11-menu-group:last-of-type { border-bottom: none; }
+.a11-menu-title { padding: 0 8px 6px; font-size: 10px; color: var(--muted); letter-spacing: .04em; }
+.a11-menu-sub { padding: 8px 8px 4px; font-size: 10px; color: var(--muted); }
+.a11-menu-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; border-radius: 7px; cursor: pointer; user-select: none;
+}
+.a11-menu-item:hover { background: var(--brand-soft); }
+.a11-menu-item input { accent-color: var(--brand); margin: 0; cursor: pointer; }
+.a11-menu-item input:disabled { cursor: default; opacity: .6; }
+.a11-menu-action {
+  display: block; width: 100%; text-align: left;
+  padding: 7px 8px; border: none; border-radius: 7px;
+  background: transparent; color: inherit; font: inherit; cursor: pointer;
+}
+.a11-menu-action:hover { background: var(--brand-soft); color: var(--brand); }
+.a11-menu-action.danger:hover { background: #fdecec; color: var(--danger); }
+.a11-menu-foot { padding: 7px 8px 2px; color: var(--muted); font-size: 10px; }

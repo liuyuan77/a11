@@ -241,8 +241,37 @@
 
     <!-- ① 工具列（默认收起，鼠标靠左自动浮出） -->
     <div class="rail">
-      <div class="rail-brand" title="A11 · 合一">
+      <!-- A11 图标即配置菜单按钮：点开可配工具列常驻、工具入口、通讯录显隐与账户/服务入口 -->
+      <button class="rail-brand" id="btn-a11-menu" type="button" title="A11 · 配置菜单"
+              aria-label="A11 · 配置菜单" aria-haspopup="true" aria-expanded="false">
         <svg class="logo-mark" viewBox="0 0 40 40" role="img" aria-label="A11"><use href="#brand-a11"/></svg>
+        <span class="brand-caret" aria-hidden="true">▾</span>
+      </button>
+      <div class="a11-menu" id="a11-menu" role="menu" style="display:none">
+        <div class="a11-menu-head">
+          <svg class="logo-mark" viewBox="0 0 40 40" role="img" aria-label="A11"><use href="#brand-a11"/></svg>
+          <div><b>A11 · 合一</b><small id="a11-menu-target"></small></div>
+        </div>
+        <div class="a11-menu-group">
+          <div class="a11-menu-title">界面配置</div>
+          <label class="a11-menu-item"><input type="checkbox" data-cfg="railPinned"><span>工具列常驻显示</span></label>
+          <label class="a11-menu-item"><input type="checkbox" data-cfg="showContacts"><span>显示通讯录面板</span></label>
+          <div class="a11-menu-sub">工具入口</div>
+          <label class="a11-menu-item"><input type="checkbox" data-tool-cfg="contacts" checked disabled><span>通讯（固定）</span></label>
+          <label class="a11-menu-item"><input type="checkbox" data-tool-cfg="flow" checked><span>流程</span></label>
+          <label class="a11-menu-item"><input type="checkbox" data-tool-cfg="plan" checked><span>计划</span></label>
+          <label class="a11-menu-item"><input type="checkbox" data-tool-cfg="hr" checked><span>人事</span></label>
+          <label class="a11-menu-item"><input type="checkbox" data-tool-cfg="it" checked><span>IT 资产</span></label>
+          <label class="a11-menu-item"><input type="checkbox" data-tool-cfg="doc" checked><span>文档</span></label>
+        </div>
+        <div class="a11-menu-group">
+          <div class="a11-menu-title">账户与服务</div>
+          <button type="button" class="a11-menu-action" id="menu-settings">服务器设置…</button>
+          <button type="button" class="a11-menu-action" id="menu-device">本机设备与授权</button>
+          <button type="button" class="a11-menu-action" id="menu-pwd">修改密码</button>
+          <button type="button" class="a11-menu-action danger" id="menu-logout">退出登录</button>
+        </div>
+        <div class="a11-menu-foot">配置即时生效，保存在本机</div>
       </div>
       <nav class="rail-tools">
         <!-- 聊天与通讯录已合一：单一入口，第二列即通讯录，点成员直接进聊天 -->
@@ -515,6 +544,20 @@
     <div class="modal-actions">
       <button class="btn btn-ghost" id="pwd-cancel" type="button">取消</button>
       <button class="btn btn-primary" id="pwd-ok">确认修改</button>
+    </div>
+  </div>
+</div>
+
+<!-- A11 配置菜单：服务器设置（网页端 / 浏览器访问时使用；桌面端优先开独立设置窗） -->
+<div class="mask" id="server-set-mask">
+  <div class="modal" style="width:400px">
+    <h3>服务器设置</h3>
+    <p class="desc" style="line-height:1.7;margin-bottom:14px">当前连接：<b id="server-set-now"></b><br>留空 = 直连当前服务器，设置保存在本机。</p>
+    <div class="field"><label>服务器地址</label><input id="server-set-input" placeholder="如 http://127.0.0.1:42024" autocomplete="off" spellcheck="false"></div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" id="server-set-reset" type="button">恢复直连</button>
+      <button class="btn btn-ghost" id="server-set-cancel" type="button">取消</button>
+      <button class="btn btn-primary" id="server-set-ok" type="button">保存并重载</button>
     </div>
   </div>
 </div>

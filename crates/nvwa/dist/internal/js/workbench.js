@@ -6,6 +6,14 @@
    聊天本身的渲染与交互仍由 chat.js 负责，本文件不重复实现。
    ============================================================ */
 
+/* A11 图标配置菜单：界面配置持久化在本机 localStorage，不上传服务器、不随登录人变化 */
+const A11_UI_CFG_KEY = 'a11_ui_cfg';
+const A11_UI_CFG_DEFAULT = {
+  railPinned: false,
+  showContacts: true,
+  tools: { contacts: true, flow: true, plan: true, hr: true, it: true, doc: true }
+};
+
 const Workbench = {
   tool: 'contacts',
   pending: false,   // 在别的工具页收到新消息，等用户点「聊天」时指引过去
@@ -13,6 +21,7 @@ const Workbench = {
   lastContact: null,
   collapsed: new Set(),  // 折叠的部门 id；空集合 = 部门树默认全部展开
   hidden: false,         // 通讯录整体隐藏；false = 默认显示
+  uiCfg: JSON.parse(JSON.stringify(A11_UI_CFG_DEFAULT)),
 
   // 聊天与通讯录合一：唯一入口 contacts。
   // 第二列固定通讯录；第三列默认聊天区(view-chat)，资料卡/身份证为临时视图(view-contacts)。
@@ -67,7 +76,9 @@ const Workbench = {
       if (typeof syncItContent === 'function') syncItContent();
     };
     this.initRailAutoHide();
+    this.initA11Menu();
     this.switchTool('contacts');
+    this.applyUiCfg();
   },
 
   /** 工具条自动隐藏：鼠标靠左进入热区展开，移开且无焦点时收起。 */
@@ -85,7 +96,10 @@ const Workbench = {
     const hide = () => {
       clearTimeout(timer);
       timer = setTimeout(() => {
+        if (this.uiCfg.railPinned) return;
         if (rail.matches(':hover') || hot.matches(':hover') || rail.contains(document.activeElement)) return;
+        const menu = $('a11-menu');
+        if (menu && menu.style.display !== 'none') return; // 配置菜单展开时工具列不收起
         rail.classList.remove('open');
         layout.classList.remove('rail-open');
       }, 160);
@@ -96,7 +110,137 @@ const Workbench = {
     rail.addEventListener('mouseleave', hide);
   },
 
-  /** 每次登录（ready）后重置到默认工具（通讯录）、默认展开、默认显示 */
+  /* ---------- A11 图标配置菜单（界面配置存本机，不上传服务器） ---------- */
+  loadUiCfg() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(A11_UI_CFG_KEY) || '{}');
+      const cfg = JSON.parse(JSON.stringify(A11_UI_CFG_DEFAULT));
+      if (typeof raw.railPinned === 'boolean') cfg.railPinned = raw.railPinned;
+      if (typeof raw.showContacts === 'boolean') cfg.showContacts = raw.showContacts;
+      if (raw.tools && typeof raw.tools === 'object') {
+        for (const k of Object.keys(cfg.tools)) {
+          if (k !== 'contacts' && typeof raw.tools[k] === 'boolean') cfg.tools[k] = raw.tools[k];
+        }
+      }
+      return cfg;
+    } catch (e) {
+      return JSON.parse(JSON.stringify(A11_UI_CFG_DEFAULT));
+    }
+  },
+
+  saveUiCfg() {
+    try { localStorage.setItem(A11_UI_CFG_KEY, JSON.stringify(this.uiCfg)); } catch (e) {}
+  },
+
+  applyUiCfg() {
+    const cfg = this.uiCfg;
+    const layout = document.querySelector('.layout');
+    if (layout) layout.classList.toggle('rail-pinned', !!cfg.railPinned);
+    document.querySelectorAll('.rail-btn[data-tool]').forEach(btn => {
+      const t = btn.dataset.tool;
+      const show = t === 'contacts' ? true : cfg.tools[t] !== false;
+      btn.style.display = show ? '' : 'none';
+      const cb = document.querySelector(`#a11-menu [data-tool-cfg="${t}"]`);
+      if (cb) cb.checked = show;
+    });
+    const pinCb = document.querySelector('#a11-menu [data-cfg="railPinned"]');
+    if (pinCb) pinCb.checked = !!cfg.railPinned;
+    const contactsCb = document.querySelector('#a11-menu [data-cfg="showContacts"]');
+    if (contactsCb) contactsCb.checked = !!cfg.showContacts;
+    this.hidden = !cfg.showContacts;
+    this.renderContacts();
+    if (!cfg.tools[this.tool] && this.tool !== 'contacts') this.switchTool('contacts');
+    const target = $('a11-menu-target');
+    if (target && typeof apiTarget === 'function') target.textContent = apiTarget().replace(/^https?:\/\//, '');
+  },
+
+  /** 工具列顶部 A11 图标 = 配置菜单按钮 */
+  initA11Menu() {
+    const btn = $('btn-a11-menu');
+    const menu = $('a11-menu');
+    if (!btn || !menu) return;
+    this.uiCfg = this.loadUiCfg();
+
+    const closeMenu = () => {
+      menu.style.display = 'none';
+      btn.setAttribute('aria-expanded', 'false');
+    };
+    const openMenu = () => {
+      menu.style.display = 'block';
+      btn.setAttribute('aria-expanded', 'true');
+      const rail = document.querySelector('.rail');
+      const layout = document.querySelector('.layout');
+      if (rail) rail.classList.add('open');
+      if (layout) layout.classList.add('rail-open');
+      const target = $('a11-menu-target');
+      if (target && typeof apiTarget === 'function') target.textContent = apiTarget().replace(/^https?:\/\//, '');
+    };
+    btn.onclick = () => {
+      if (menu.style.display === 'none') openMenu(); else closeMenu();
+    };
+    document.addEventListener('mousedown', e => {
+      if (menu.style.display === 'none') return;
+      if (!menu.contains(e.target) && !btn.contains(e.target)) closeMenu();
+    });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && menu.style.display !== 'none') closeMenu();
+    });
+
+    menu.querySelectorAll('input[data-cfg]').forEach(cb => {
+      cb.onchange = () => {
+        this.uiCfg[cb.dataset.cfg] = cb.checked;
+        this.saveUiCfg();
+        this.applyUiCfg();
+      };
+    });
+    menu.querySelectorAll('input[data-tool-cfg]').forEach(cb => {
+      if (cb.disabled) return;
+      cb.onchange = () => {
+        this.uiCfg.tools[cb.dataset.toolCfg] = cb.checked;
+        this.saveUiCfg();
+        this.applyUiCfg();
+      };
+    });
+
+    const act = (id, fn) => {
+      const el = $(id);
+      if (el) el.onclick = () => { closeMenu(); fn(); };
+    };
+    act('menu-settings', () => {
+      // 桌面端走独立设置窗；浏览器访问则打开本页服务器设置弹窗
+      if (typeof INTERNAL !== 'undefined' && INTERNAL && window.__TAURI__) {
+        window.__TAURI__.core.invoke('open_settings').catch(e => toast(String(e), 'err'));
+      } else {
+        const mask = $('server-set-mask');
+        const now = $('server-set-now');
+        const input = $('server-set-input');
+        if (now) now.textContent = typeof apiTarget === 'function' ? apiTarget() : '';
+        if (input) input.value = typeof getApiBase === 'function' ? getApiBase() : '';
+        if (mask) mask.style.display = 'flex';
+      }
+    });
+    act('menu-device', () => { const b = $('btn-device'); if (b) b.click(); });
+    act('menu-pwd', () => { const b = $('btn-change-pwd'); if (b) b.click(); });
+    act('menu-logout', () => { const b = $('btn-logout'); if (b) b.click(); });
+
+    const mask = $('server-set-mask');
+    const hideMask = () => { if (mask) mask.style.display = 'none'; };
+    const cancel = $('server-set-cancel');
+    if (cancel) cancel.onclick = hideMask;
+    const reset = $('server-set-reset');
+    if (reset) reset.onclick = () => { setApiBase(''); location.reload(); };
+    const ok = $('server-set-ok');
+    if (ok) ok.onclick = () => {
+      const v = $('server-set-input').value.trim();
+      if (v && !/^https?:\/\//i.test(v)) { toast('请填写完整地址，如 http://127.0.0.1:42024', 'err'); return; }
+      setApiBase(v);
+      location.reload();
+    };
+    const input = $('server-set-input');
+    if (input) input.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); if (ok) ok.click(); } };
+  },
+
+  /** 每次登录（ready）后重置到默认工具（通讯录）、默认展开，界面配置仍按本机保留 */
   reset() {
     this.tool = 'contacts';
     this.pending = false;
@@ -106,6 +250,7 @@ const Workbench = {
     this.hidden = false;
     this.renderContacts();
     this.switchTool('contacts');
+    this.applyUiCfg();
   },
 
   /** 切换工具：面板列与公用对话列一起换。聊天已并入 contacts。 */
