@@ -261,6 +261,18 @@ fn with_webview_retry<F: Fn() -> Result<(), String>>(what: &str, f: F) -> Result
 /// 否则重建 main 窗会被 should_exit_on_close 误判为「关最后一个窗 = 退出」。
 static SELF_HEALING: AtomicBool = AtomicBool::new(false);
 
+/// 运行期新建 WebView2 窗口一律走后台线程：
+/// Tauri 命令/托盘回调在主线程执行，若在其中直接建第二个 WebView2，
+/// controller 初始化要等主线程泵消息，形成死锁——只建出窗口空壳（白屏），
+/// 并且连累其它已开窗口的 invoke 全部无响应。主线程只负责关窗与派发。
+fn spawn_window_build<F: FnOnce() + Send + 'static>(what: &'static str, f: F) {
+    std::thread::spawn(move || {
+        health::log(&format!("后台建窗开始：{what}"));
+        f();
+        health::log(&format!("后台建窗返回：{what}"));
+    });
+}
+
 /// 启动后健康检测 + 自愈（P0，针对白屏 #7）：
 /// 建窗成功后延时采样渲染进程，未起则关窗重建，最多 3 次；仍失败弹提示，不再静默。
 /// 在后台线程运行，不占 setup 路径；rebuild 用 run_on_main_thread 回到主线程操作窗口。
@@ -291,13 +303,16 @@ fn spawn_health_watch(app: AppHandle, label: String) {
             if let Some(w) = app2.get_webview_window(&lbl) {
                 let _ = w.close();
             }
-            let res = match lbl.as_str() {
-                "internal" => enter_internal_mode(&app2),
-                "main" => open_main(&app2),
-                _ => Ok(()),
-            };
-            SELF_HEALING.store(false, Ordering::SeqCst);
-            let _ = tx.send(res);
+            let app3 = app2.clone();
+            spawn_window_build("健康自愈重建主窗", move || {
+                let res = match lbl.as_str() {
+                    "internal" => enter_internal_mode(&app3),
+                    "main" => open_main(&app3),
+                    _ => Ok(()),
+                };
+                SELF_HEALING.store(false, Ordering::SeqCst);
+                let _ = tx.send(res);
+            });
         }).is_err() {
             health::log("自愈重建派发到主线程失败");
             return;
@@ -456,9 +471,10 @@ fn grant_ready(app: &AppHandle, bridge: Bridge, verdict: DeviceVerdict, s: Setti
     runtime.set_bridge(bridge);
     runtime.set_verdict(verdict);
     let app2 = app.clone();
-    let _ = app.run_on_main_thread(move || {
+    spawn_window_build("凭据就位 → APP 端内部页", move || {
         if let Err(e) = enter_internal_mode(&app2) {
             eprintln!("[a11] 切换 APP 端失败：{e}");
+            health::log(&format!("切换 APP 端失败：{e}"));
             return;
         }
         spawn_heartbeat(app2, s);
@@ -559,7 +575,7 @@ fn spawn_heartbeat(app: AppHandle, s: Settings) {
                     app.state::<AppRuntime>().clear_verdict();
                     let app2 = app.clone();
                     let s2 = s.clone();
-                    let _ = app.run_on_main_thread(move || enter_web_mode(&app2, &s2));
+                    spawn_window_build("心跳切断 → 退回网页版", move || enter_web_mode(&app2, &s2));
                     HEARTBEAT_RUNNING.store(false, Ordering::SeqCst);
                     return;
                 }
@@ -595,7 +611,8 @@ fn open_settings_window(app: &AppHandle) {
         }
         return;
     }
-    build_settings_window(app, 2);
+    let a = app.clone();
+    spawn_window_build("打开设置窗", move || build_settings_window(&a, 2));
 }
 
 fn build_settings_window(app: &AppHandle, rebuild_left: usize) {
@@ -646,8 +663,10 @@ fn spawn_settings_watch(app: AppHandle, rebuild_left: usize) {
             if let Some(w) = app2.get_webview_window("settings") {
                 let _ = w.close();
             }
-            build_settings_window(&app2, left);
-            SELF_HEALING.store(false, Ordering::SeqCst);
+            spawn_window_build("设置窗自愈重建", move || {
+                build_settings_window(&app2, left);
+                SELF_HEALING.store(false, Ordering::SeqCst);
+            });
         });
     });
 }
@@ -669,7 +688,7 @@ fn open_md_window(app: &AppHandle) {
 
 #[tauri::command]
 fn open_markdown(app: AppHandle) -> Result<(), String> {
-    std::thread::spawn(move || open_md_window(&app));
+    spawn_window_build("打开 Markdown 编辑器", move || open_md_window(&app));
     Ok(())
 }
 
@@ -789,22 +808,35 @@ fn save_settings(
     // 配置变了：旧凭据与新地址/约定时间不再匹配，清掉并回网页版重新取认证。
     OfflineGrant::clear();
     app.state::<AppRuntime>().clear_verdict();
-    if let Some(w) = app.get_webview_window("internal") {
-        let _ = w.close();
-    }
-    open_main(&app)?;
-    spawn_device_check(app.clone(), settings);
-    if let Some(w) = app.get_webview_window("settings") {
-        let _ = w.close();
-    }
+    // 同步 Tauri 命令里直接建主窗会在主线程卡死 WebView2，故整段切窗走后台线程；
+    // 本命令立即返回，设置窗的 invoke 不会悬着。
+    spawn_window_build("保存并连接 → 外链主窗", move || {
+        SELF_HEALING.store(true, Ordering::SeqCst);
+        for label in ["internal", "main"] {
+            if let Some(w) = app.get_webview_window(label) {
+                let _ = w.close();
+            }
+        }
+        let opened = open_main(&app);
+        SELF_HEALING.store(false, Ordering::SeqCst);
+        if let Err(e) = opened {
+            eprintln!("[a11] 保存并连接打开主窗失败：{e}");
+            health::log(&format!("保存并连接打开主窗失败：{e}"));
+            return; // 保留设置窗，便于改地址重试
+        }
+        spawn_health_watch(app.clone(), "main".into());
+        spawn_device_check(app.clone(), settings);
+        if let Some(w) = app.get_webview_window("settings") {
+            let _ = w.close();
+        }
+    });
     Ok(())
 }
 
 #[tauri::command]
 fn open_settings(app: AppHandle) -> Result<(), String> {
-    // 建窗必须离开主线程：WebView2 controller 初始化回调依赖主线程消息循环泵消息，
-    // 同步命令里直接 build 会卡出「窗口框架在、渲染器未起」的白屏。
-    std::thread::spawn(move || open_settings_window(&app));
+    // open_settings_window 内部已把建窗派到后台线程，主线程命令立即返回。
+    open_settings_window(&app);
     Ok(())
 }
 
@@ -898,7 +930,7 @@ fn recheck_device(app: AppHandle) -> Result<Option<DeviceVerdict>, String> {
         app.state::<AppRuntime>().clear_verdict();
         let app2 = app.clone();
         let s2 = s.clone();
-        let _ = app.run_on_main_thread(move || enter_web_mode(&app2, &s2));
+        spawn_window_build("设备被否 → 退回网页版", move || enter_web_mode(&app2, &s2));
         return Ok(Some(verdict));
     }
     // 认可：续期凭据，装桥/结论，进 APP 端。
@@ -1391,17 +1423,20 @@ fn main() {
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open-main" => {
-                        if let Err(e) = open_main(app) {
-                            eprintln!("[a11] {e}");
-                        }
+                        let a = app.clone();
+                        spawn_window_build("托盘打开 A11", move || {
+                            if let Err(e) = open_main(&a) {
+                                eprintln!("[a11] {e}");
+                            }
+                        });
                     }
                     "open-settings" => {
                         let a = app.clone();
-                        std::thread::spawn(move || open_settings_window(&a));
+                        spawn_window_build("托盘打开设置窗", move || open_settings_window(&a));
                     }
                     "open-md" => {
                         let a = app.clone();
-                        std::thread::spawn(move || open_md_window(&a));
+                        spawn_window_build("托盘打开 Markdown 编辑器", move || open_md_window(&a));
                     }
                     "logout" => logout_via_main(app),
                     "quit" => app.exit(0),
