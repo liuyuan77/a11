@@ -310,6 +310,8 @@
   white-space: pre-wrap;
 }
 .msg.mine .bubble { background: none; color: var(--ink); text-align: left; }
+/* 大模型思考中的占位回显 */
+.msg.pending .bubble { color: var(--muted); font-style: italic; }
 
 /* 已撤回：增量不可变，撤回只追加作废事实——不加框，正文置灰斜体 */
 .bubble.recalled, .msg.mine .bubble.recalled {

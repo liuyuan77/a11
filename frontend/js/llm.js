@@ -23,6 +23,12 @@ const LlmChat = {
     try { return Number((S && S.me && S.me.id) || 0); } catch (e) { return 0; }
   },
 
+  nowText() {
+    const d = new Date();
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  },
+
   init() {
     const input = $('llm-input');
     const send = $('llm-send');
@@ -94,12 +100,13 @@ const LlmChat = {
       const who = mine ? '我' : '◈';
       const whoName = mine ? '我' : (this.status && this.status.model_name ? this.status.model_name : '设备大模型');
       const time = (m.time_text || '').slice(11) || '';
-      const id = 'llm-' + m.seq;
-      return `<div class="msg ${mine ? 'mine' : ''}">
+      const pending = m.seq < 0;
+      const id = pending ? '' : 'llm-' + m.seq;
+      return `<div class="msg ${mine ? 'mine' : ''}${pending ? ' pending' : ''}">
         <div class="avatar">${esc(who)}</div>
         <div class="msg-body">
           <div class="msg-meta"><span class="msg-name">${esc(whoName)}</span><span class="msg-time">${esc(time)}</span></div>
-          <div class="bubble md-msg" data-md="${esc(id)}">${esc(m.content)}</div>
+          <div class="bubble md-msg"${pending ? '' : ` data-md="${esc(id)}"`}>${esc(m.content)}</div>
         </div>
       </div>`;
     }).join('');
@@ -127,12 +134,15 @@ const LlmChat = {
     const text = input ? input.value.trim() : '';
     if (!text || this.busy) return;
     this.busy = true;
-    if (send) send.disabled = true;
+    if (send) { send.disabled = true; send.textContent = '思考中…'; }
     if (input) input.value = '';
+    // 立即回显提问与思考占位，避免长推理期间界面看起来「没反应」
+    this.msgs.push({ seq: -1, role: 'user', content: text, time_text: this.nowText() });
+    this.msgs.push({ seq: -2, role: 'assistant', content: '正在思考…', time_text: '' });
+    this.render();
     try {
-      const mine = await this.invoke('llm_chat', { userId: this.userId(), content: text });
-      if (mine) this.msgs.push(mine);
-      this.render();
+      await this.invoke('llm_chat', { userId: this.userId(), content: text });
+      await this.loadHistory();   // 以本机记忆库为准，回显提问与完整回复
       await this.refresh();
     } catch (e) {
       toast(String(e), 'err');
@@ -140,7 +150,7 @@ const LlmChat = {
       await this.refresh();
     } finally {
       this.busy = false;
-      if (send) send.disabled = !(input && input.value.trim());
+      if (send) { send.textContent = '发送'; send.disabled = !(input && input.value.trim()); }
       if (input) input.focus();
     }
   }
