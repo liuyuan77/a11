@@ -23,7 +23,8 @@ const DB_FILE: &str = "a11_llm.db";
 const DEFAULT_PORT: u16 = 8080;
 const DEFAULT_MODEL_FILE: &str = "Qwen3.5-4B-Q4_K_M.gguf";
 const HEALTH_TIMEOUT_MS: u64 = 1200;
-const START_WAIT_SECS: u64 = 60;
+// 纯 CPU 机器首次加载 4B GGUF 可能耗时 80 秒以上，60 秒会误判超时并杀掉正在加载的进程。
+const START_WAIT_SECS: u64 = 180;
 const FAIL_COOLDOWN_SECS: u64 = 30;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -256,7 +257,12 @@ fn ensure_service() -> Result<(), String> {
                 .arg("-b")
                 .arg("64")
                 .arg("-t")
-                .arg("12")
+                .arg(
+                    std::thread::available_parallelism()
+                        .map(|n| n.get().clamp(1, 8))
+                        .unwrap_or(4)
+                        .to_string(),
+                )
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             #[cfg(windows)]
@@ -383,7 +389,9 @@ pub fn chat(user_id: Option<i64>, content: &str) -> Result<LlmMessage, String> {
         "model": model_name,
         "messages": payload_msgs,
         "stream": false,
-        "temperature": 0.7
+        "temperature": 0.7,
+        // Qwen3.5 模板默认开启思考链，content 会长时间为空；关闭后直接输出正文。
+        "chat_template_kwargs": { "enable_thinking": false }
     });
     let url = format!("http://{}/v1/chat/completions", endpoint());
     let resp = client(120_000)
@@ -399,6 +407,8 @@ pub fn chat(user_id: Option<i64>, content: &str) -> Result<LlmMessage, String> {
     let val: serde_json::Value = resp.json().map_err(|e| format!("解析本机模型响应失败：{e}"))?;
     let reply = val["choices"][0]["message"]["content"]
         .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| val["choices"][0]["message"]["reasoning_content"].as_str())
         .or_else(|| val["choices"][0]["text"].as_str())
         .unwrap_or("")
         .trim();
