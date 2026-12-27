@@ -1,4 +1,4 @@
-//! a11 A11服务（bin 入口）：登录认证、统一会话模型、消息持久化与离线缓存。
+//! A11服务（bin 入口）：登录认证、统一会话模型、消息持久化与离线缓存。
 //!
 //! # 架构
 //!
@@ -109,7 +109,7 @@ fn respawn_self() -> Result<()> {
     match cmd.spawn() {
         Ok(child) => {
             bootlog::log_line(&format!(
-                "[a11 A11服务] 已拉起新进程（PID {}），本进程退出",
+                "[A11服务] 已拉起新进程（PID {}），本进程退出",
                 child.id()
             ));
             Ok(())
@@ -159,7 +159,7 @@ fn open_manage_page(_manage_addr: &str, _scheme: &str) {}
 #[tokio::main]
 async fn main() {
     if let Err(e) = run().await {
-        bootlog::log_line(&format!("[a11 A11服务] 启动失败：{e:#}"));
+        bootlog::log_line(&format!("[A11服务] 启动失败：{e:#}"));
         std::process::exit(1);
     }
 }
@@ -258,7 +258,7 @@ async fn run() -> Result<()> {
         let manage_tls_cfg = axum_server::tls_rustls::RustlsConfig::from_config(server_cfg);
         let addr: SocketAddr = addr.parse().context("地址格式错误")?;
         let manage_addr_sock: SocketAddr = manage_addr.parse().context("管理口地址格式错误")?;
-        bootlog::log_line(&format!("[a11 A11服务] 已启动（HTTPS），浏览器访问 https://{addr}"));
+        bootlog::log_line(&format!("[A11服务] 已启动（HTTPS），浏览器访问 https://{addr}"));
         bootlog::log_line("[提示] 自签证书首次访问会有“不安全”警告，选“高级 → 继续前往”即可");
         bootlog::log_line(&format!(
             "[a11 管理口] 已启动（局域网可访问 · HTTPS）：https://{manage_local}（管理口监听 {manage_addr}）"
@@ -298,7 +298,7 @@ async fn run() -> Result<()> {
         result?;
     } else {
         let listener = TcpListener::bind(&addr).await.context("绑定端口失败")?;
-        bootlog::log_line(&format!("[a11 A11服务] 已启动，浏览器访问 http://{addr}"));
+        bootlog::log_line(&format!("[A11服务] 已启动，浏览器访问 http://{addr}"));
         bootlog::log_line(&format!(
             "[a11 管理口] 已启动（局域网可访问）：http://{manage_local}（管理口监听 {manage_addr}）"
         ));
@@ -328,12 +328,12 @@ async fn run() -> Result<()> {
     if action == ShutdownAction::Restart {
         // 两个服务都已退出、端口已释放，此时拉起新进程接管。
         if let Err(e) = respawn_self() {
-            bootlog::log_line(&format!("[a11 A11服务] 重启失败：{e}；请用 start-secure.bat 手动启动"));
+            bootlog::log_line(&format!("[A11服务] 重启失败：{e}；请用 start-secure.bat 手动启动"));
             return Err(e);
         }
-        bootlog::log_line("[a11 A11服务] 已交班给新进程");
+        bootlog::log_line("[A11服务] 已交班给新进程");
     } else {
-        bootlog::log_line("[a11 A11服务] 已优雅关停");
+        bootlog::log_line("[A11服务] 已优雅关停");
     }
     Ok(())
 }
