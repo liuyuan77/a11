@@ -77,8 +77,72 @@ pub struct SemanticPluginView {
     pub saved_at: i64,
 }
 
+/// 设备大模型聊天插件（工具列入口）：与语义模型同属资源类型 6 / local_llm。
+/// 盘古开天引导客户端时随默认模型一并预装，用户可在工具列直接打开。
+pub const LLM_CHAT_PLUGIN_CODE: &str = "local_llm_chat";
+pub const LLM_CHAT_PLUGIN_NAME: &str = "设备大模型聊天";
+pub const LLM_CHAT_PLUGIN_FILE: &str = "a11_llm_plugin.json";
+/// 本机回环推理默认端口（llama-server.exe --host 127.0.0.1）。
+pub const LLM_CHAT_ENDPOINT: &str = "127.0.0.1:8080";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LlmChatPluginView {
+    pub type_id: i64,
+    pub code: String,
+    pub name: String,
+    /// 固定资源 ID 十进制目录名，前端按它读 icon.svg。
+    pub resource_dir: String,
+    pub endpoint: String,
+    pub model_code: String,
+    pub model_name: String,
+    pub installed_by: String,
+    pub saved_at: i64,
+}
+
 pub fn plugin_file(dir: &Path) -> PathBuf {
     dir.join("a11_semantic_plugin.json")
+}
+
+pub fn llm_chat_plugin_file(dir: &Path) -> PathBuf {
+    dir.join(LLM_CHAT_PLUGIN_FILE)
+}
+
+pub fn load_chat_plugin(dir: &Path) -> Result<Option<LlmChatPluginView>, String> {
+    let path = llm_chat_plugin_file(dir);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(&path).map_err(|e| format!("读取聊天插件失败：{e}"))?;
+    let view = serde_json::from_str(&text).map_err(|e| format!("聊天插件格式错误：{e}"))?;
+    Ok(Some(view))
+}
+
+/// 保存/刷新设备大模型聊天插件：只落本机目录，不上传服务器。
+/// 与所选语义模型共用一个资源目录（id=6），图标由盘古释放的 icon.svg 承担。
+pub fn save_chat_plugin(
+    dir: &Path,
+    model_code: &str,
+    installed_by: &str,
+) -> Result<LlmChatPluginView, String> {
+    let spec = model_spec(model_code)
+        .ok_or_else(|| format!("未知的语义模型：{model_code}"))?;
+    fs::create_dir_all(dir).map_err(|e| format!("创建客户端目录失败：{e}"))?;
+    let view = LlmChatPluginView {
+        type_id: RESOURCE_TYPE_LLM,
+        code: LLM_CHAT_PLUGIN_CODE.to_string(),
+        name: LLM_CHAT_PLUGIN_NAME.to_string(),
+        resource_dir: plugin_resource_dir_name(),
+        endpoint: LLM_CHAT_ENDPOINT.to_string(),
+        model_code: spec.code.to_string(),
+        model_name: spec.name.to_string(),
+        installed_by: installed_by.to_string(),
+        saved_at: crate::util::datetime_i64(),
+    };
+    let json = serde_json::to_string_pretty(&view)
+        .map_err(|e| format!("序列化聊天插件失败：{e}"))?;
+    fs::write(llm_chat_plugin_file(dir), &json)
+        .map_err(|e| format!("保存聊天插件失败：{e}"))?;
+    Ok(view)
 }
 
 pub fn load_plugin(dir: &Path) -> Result<Option<SemanticPluginView>, String> {
@@ -139,6 +203,9 @@ pub fn save_plugin(dir: &Path, model_code: &str) -> Result<SemanticPluginView, S
     )
     .map_err(|e| format!("写入本机设置失败：{e}"))?;
 
+    // 工具列「设备大模型聊天」插件与语义模型同步（同属 id=6 / local_llm）。
+    save_chat_plugin(dir, spec.code, "pangu")?;
+
     Ok(view)
 }
 
@@ -174,6 +241,13 @@ mod tests {
             load_plugin(&dir).unwrap().unwrap().model_code,
             SEMANTIC_MODEL_QWEN_4B
         );
+        // 聊天插件随语义模型写入，同属资源目录 id=6
+        let chat = load_chat_plugin(&dir).unwrap().unwrap();
+        assert_eq!(chat.code, LLM_CHAT_PLUGIN_CODE);
+        assert_eq!(chat.resource_dir, plugin_resource_dir_name());
+        assert_eq!(chat.installed_by, "pangu");
+        assert_eq!(chat.model_code, SEMANTIC_MODEL_QWEN_4B);
+        assert_eq!(chat.endpoint, LLM_CHAT_ENDPOINT);
         let _ = fs::remove_dir_all(&dir);
     }
 }

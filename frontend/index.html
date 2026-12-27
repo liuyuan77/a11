@@ -263,6 +263,7 @@
           <label class="a11-menu-item"><input type="checkbox" data-tool-cfg="hr" checked><span>人事</span></label>
           <label class="a11-menu-item"><input type="checkbox" data-tool-cfg="it" checked><span>IT 资产</span></label>
           <label class="a11-menu-item"><input type="checkbox" data-tool-cfg="doc" checked><span>文档</span></label>
+          <label class="a11-menu-item"><input type="checkbox" data-tool-cfg="llm" checked><span>设备大模型</span></label>
         </div>
         <div class="a11-menu-group">
           <div class="a11-menu-title">账户与服务</div>
@@ -299,6 +300,11 @@
         <button class="rail-btn" data-tool="doc" title="文档" aria-label="文档">
           <svg class="rail-ico" viewBox="0 0 24 24"><use href="#ico-doc"/></svg>
           <span class="rail-txt">文档</span>
+        </button>
+        <!-- 设备大模型聊天插件（资源类型 id=6，图标由盘古预装到 562949953421318/icon.svg） -->
+        <button class="rail-btn" data-tool="llm" title="设备大模型聊天" aria-label="设备大模型聊天">
+          <span class="plugin-ico" data-plugin-icon-id="562949953421318" aria-hidden="true"></span>
+          <span class="rail-txt">大模型</span>
         </button>
       </nav>
       <div class="rail-foot">
@@ -369,6 +375,14 @@
         </div>
         <div class="list" id="md-file-list"></div>
       </section>
+
+      <section class="panel-view" id="panel-llm" style="display:none">
+        <div class="panel-head">
+          <span class="panel-title">设备大模型</span>
+          <button class="btn-link" id="llm-refresh" type="button">刷新状态</button>
+        </div>
+        <div class="list" id="llm-device-list"></div>
+      </section>
     </div>
 
     <!-- ③ 对话列：聊天 / 通讯录 / 流程 / 计划 公用 -->
@@ -390,6 +404,24 @@
               <textarea id="input" placeholder="输入消息（支持 Markdown），Enter 发送，Shift+Enter 换行"></textarea>
             </div>
             <button class="btn btn-primary" id="btn-send" disabled>发送</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 设备大模型聊天插件：复用无气泡 Markdown 文档流，走 127.0.0.1 回环，不经A11服务 -->
+      <section class="content-view" id="view-llm" style="display:none">
+        <div class="chat-head">
+          <div class="avatar" id="llm-avatar">◈</div>
+          <div><div class="chat-title" id="llm-title">设备大模型聊天</div>
+               <div class="chat-meta" id="llm-meta">本机回环 · 不经A11服务</div></div>
+        </div>
+        <div class="messages" id="llm-messages"></div>
+        <div class="composer md-composer">
+          <div class="composer-main">
+            <div class="composer-stack">
+              <textarea id="llm-input" placeholder="与设备上的大模型聊天，Enter 发送，Shift+Enter 换行"></textarea>
+            </div>
+            <button class="btn btn-primary" id="llm-send" disabled>发送</button>
           </div>
         </div>
       </section>
@@ -579,6 +611,7 @@
 <script src="js/bind.js?v=1"></script>
 <script src="js/device.js?v=5"></script>
 <script src="js/content.js?v=6"></script>
+<script src="js/llm.js?v=1"></script>
 <script src="js/app.js?v=37"></script>
 </body>
 </html>

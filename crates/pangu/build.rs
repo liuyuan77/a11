@@ -33,6 +33,7 @@ fn main() {
         // 前端按「有就显示、没有就不显示」读取，不内嵌进A11桌面页面。
         ("HR_ICON_SVG", "plugin-icons/hr/icon.svg"),
         ("IT_ICON_SVG", "plugin-icons/it/icon.svg"),
+        ("LLM_ICON_SVG", "plugin-icons/llm/icon.svg"),
     ] {
         let path = assets.join(file);
         println!("cargo:rerun-if-changed={}", path.display());

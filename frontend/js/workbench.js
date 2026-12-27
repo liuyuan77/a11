@@ -11,7 +11,7 @@ const A11_UI_CFG_KEY = 'a11_ui_cfg';
 const A11_UI_CFG_DEFAULT = {
   railPinned: false,
   showContacts: true,
-  tools: { contacts: true, flow: true, plan: true, hr: true, it: true, doc: true }
+  tools: { contacts: true, flow: true, plan: true, hr: true, it: true, doc: true, llm: true }
 };
 
 const Workbench = {
@@ -26,8 +26,8 @@ const Workbench = {
   // 聊天与通讯录合一：唯一入口 contacts。
   // 第二列固定通讯录；第三列默认聊天区(view-chat)，资料卡/身份证为临时视图(view-contacts)。
   // IT 与 HR 都是独立插件：各自有面板(view-it / view-hr)，图标走 plugin_icon 从资源目录读。
-  PANELS: { contacts: 'panel-contacts', flow: 'panel-flow', plan: 'panel-plan', hr: 'panel-hr', it: 'panel-it', doc: 'panel-doc' },
-  VIEWS:  { contacts: 'view-chat', flow: 'view-flow', plan: 'view-plan', hr: 'view-hr', it: 'view-it', doc: 'view-doc' },
+  PANELS: { contacts: 'panel-contacts', flow: 'panel-flow', plan: 'panel-plan', hr: 'panel-hr', it: 'panel-it', doc: 'panel-doc', llm: 'panel-llm' },
+  VIEWS:  { contacts: 'view-chat', flow: 'view-flow', plan: 'view-plan', hr: 'view-hr', it: 'view-it', doc: 'view-doc', llm: 'view-llm' },
   UNGROUPED: '__ungrouped__',
 
   init() {
@@ -297,6 +297,9 @@ const Workbench = {
     }
     if (tool === 'doc' && typeof WebMd !== 'undefined') {
       WebMd.list();
+    }
+    if (tool === 'llm' && typeof LlmChat !== 'undefined') {
+      LlmChat.onShow();
     }
     this.updateBadge();
   },

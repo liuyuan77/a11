@@ -34,6 +34,7 @@ mod device_id;
 mod hr_actions;
 mod health;
 mod it_flow;
+mod llm;
 mod md;
 mod offline;
 mod plugin;
@@ -848,6 +849,30 @@ fn settings_ready() {
     }
 }
 
+// ---- 工具列「设备大模型聊天」插件（本机 127.0.0.1 回环，不上A11服务） ----
+
+#[tauri::command]
+fn llm_status() -> llm::LlmStatus {
+    llm::status()
+}
+
+#[tauri::command]
+fn llm_history(user_id: Option<i64>) -> Result<Vec<llm::LlmMessage>, String> {
+    let service_res_id = llm::local_service_res_id().unwrap_or(0);
+    llm::history(user_id.unwrap_or(0), service_res_id, 100)
+}
+
+#[tauri::command]
+fn llm_chat(user_id: Option<i64>, content: String) -> Result<llm::LlmMessage, String> {
+    llm::chat(user_id, &content)
+}
+
+#[tauri::command]
+fn llm_stop() -> llm::LlmStatus {
+    llm::stop_service();
+    llm::status()
+}
+
 /// 设置窗读取当前语义模型插件（无插件文件时回显默认阿里千问 17B，不擅自写盘）。
 #[tauri::command]
 fn load_semantic_plugin() -> Result<a11::semantic_model::SemanticPluginView, String> {
@@ -1288,6 +1313,10 @@ fn main() {
             probe_server,
             load_semantic_plugin,
             save_semantic_plugin,
+            llm_status,
+            llm_history,
+            llm_chat,
+            llm_stop,
             terminal_fingerprint,
             device_verdict,
             recheck_device,
@@ -1335,6 +1364,7 @@ fn main() {
                 let internal_exists = app.get_webview_window("internal").is_some();
                 if should_exit_on_close(window.label(), main_exists, internal_exists) {
                     api.prevent_close();
+                    llm::stop_service();
                     app.exit(0);
                 }
             }
@@ -1439,7 +1469,10 @@ fn main() {
                         spawn_window_build("托盘打开 Markdown 编辑器", move || open_md_window(&a));
                     }
                     "logout" => logout_via_main(app),
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        llm::stop_service();
+                        app.exit(0);
+                    }
                     _ => {}
                 })
                 .build(app)?;

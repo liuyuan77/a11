@@ -469,16 +469,29 @@ fn release_runtime_from(
     // 目录口径见《A11桌面资源目录与装机定调.md》：HR id=3 → 562949953421315，
     // IT id=4 → 562949953421316；前端「有就显示、没有就不显示」。
     // 两套都放图标，保证各自完整（A11 实际读终端目录那份）。
-    for (area, rid, bytes) in [
-        ("HR", a11::model::RESOURCE_ID_HR, embedded_runtime::HR_ICON_SVG),
-        ("IT", a11::model::RESOURCE_ID_IT, embedded_runtime::IT_ICON_SVG),
+    for (area, dir_name, bytes) in [
+        (
+            "HR",
+            a11::model::RESOURCE_ID_HR.as_i64().to_string(),
+            embedded_runtime::HR_ICON_SVG,
+        ),
+        (
+            "IT",
+            a11::model::RESOURCE_ID_IT.as_i64().to_string(),
+            embedded_runtime::IT_ICON_SVG,
+        ),
+        (
+            "LLM",
+            a11::semantic_model::plugin_resource_dir_name(),
+            embedded_runtime::LLM_ICON_SVG,
+        ),
     ] {
         if bytes.is_empty() {
             notes.push(format!("[安装] {area} 图标未打包（开发构建），跳过"));
             continue;
         }
         for dir in [service_dir, terminal_dir] {
-            let target_dir = dir.join(rid.as_i64().to_string());
+            let target_dir = dir.join(&dir_name);
             fs::create_dir_all(&target_dir)
                 .with_context(|| format!("创建 {area} 资源目录失败：{}", target_dir.display()))?;
             let target = target_dir.join("icon.svg");
@@ -556,6 +569,14 @@ fn release_runtime_from(
         plugin.model_name,
         terminal_dir.display()
     ));
+    let chat = a11::semantic_model::load_chat_plugin(terminal_dir)
+        .map_err(|e| anyhow::anyhow!("读取聊天插件失败：{e}"))?;
+    if let Some(chat) = chat {
+        notes.push(format!(
+            "[安装] 已预装工具列插件：{}（{} / 图标 {}）→ {}",
+            chat.name, chat.code, chat.resource_dir, terminal_dir.display()
+        ));
+    }
     Ok(notes)
 }
 
@@ -591,6 +612,17 @@ fn cli_add_semantic_plugin(args: &[String]) -> anyhow::Result<()> {
         "[pangu] 已添加语义模型插件：{}（{}，类型 {} / {}）→ 第一个 A11 客户端 {}",
         view.model_name, view.model_code, view.type_id, view.code, target.display()
     );
+    if let Ok(Some(chat)) = a11::semantic_model::load_chat_plugin(&target) {
+        if !embedded_runtime::LLM_ICON_SVG.is_empty() {
+            let icon_dir = target.join(&chat.resource_dir);
+            let _ = std::fs::create_dir_all(&icon_dir);
+            let _ = std::fs::write(icon_dir.join("icon.svg"), embedded_runtime::LLM_ICON_SVG);
+        }
+        println!(
+            "[pangu] 工具列插件已就绪：{}（{} / 图标 {}）",
+            chat.name, chat.code, chat.resource_dir
+        );
+    }
     // 中心库可写时顺带补播种 id=6 local_llm 类型（不改程序、不覆盖已有记录）。
     let center_db = target.join("a11_center.db");
     if center_db.is_file() {

@@ -175,7 +175,8 @@ async function takeOfflineReady() {
 /** 插件图标：从 a11.exe 同级的「资源 ID 十进制」目录读 icon.svg，
  *  有就显示（注入 SVG），没有就不显示（留空）。仅内部页有本机命令可用；
  *  外链网页壳读不到客户端目录，保持无图标——这正是"没有就不显示"。
- *  HR id=3 → 562949953421315；IT id=4 → 562949953421316。 */
+ *  HR id=3 → 562949953421315；IT id=4 → 562949953421316；
+ *  设备大模型聊天（local_llm）id=6 → 562949953421318。 */
 async function loadPluginIcons() {
   if (!INTERNAL || !window.__TAURI__) return;
   document.querySelectorAll('[data-plugin-icon-id]').forEach(async el => {

@@ -1,0 +1,149 @@
+/* ============================================================
+   设备大模型聊天插件（工具列「大模型」）
+   ------------------------------------------------------------
+   走 A11 桌面本机命令 llm_status / llm_history / llm_chat，
+   模型请求只到 127.0.0.1 回环，不经过A11服务、不写流程单。
+   记忆按发问人 + service_res_id 落本机 a11_llm.db。
+   ============================================================ */
+
+const LlmChat = {
+  status: null,
+  msgs: [],
+  busy: false,
+  mdSeq: 0,
+
+  async invoke(name, args = {}) {
+    if (typeof INTERNAL === 'undefined' || !INTERNAL || !window.__TAURI__) {
+      throw '设备大模型聊天仅在 A11 客户端内部页面可用';
+    }
+    return window.__TAURI__.core.invoke(name, args);
+  },
+
+  userId() {
+    try { return Number((S && S.me && S.me.id) || 0); } catch (e) { return 0; }
+  },
+
+  init() {
+    const input = $('llm-input');
+    const send = $('llm-send');
+    if (input) {
+      input.oninput = () => { if (send) send.disabled = this.busy || !input.value.trim(); };
+      input.onkeydown = e => {
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); this.send(); }
+      };
+    }
+    if (send) send.onclick = () => this.send();
+    const refresh = $('llm-refresh');
+    if (refresh) refresh.onclick = () => this.refresh();
+  },
+
+  async refresh() {
+    try {
+      this.status = await this.invoke('llm_status');
+      this.renderStatus();
+    } catch (e) {
+      this.status = { state: 'unavailable', model_name: '—', endpoint: '—', hint: String(e) };
+      this.renderStatus();
+    }
+  },
+
+  renderStatus() {
+    const s = this.status || {};
+    const stateText = s.state === 'ready' ? '就绪' : (s.state === 'stopped' ? '未启动（发消息自动拉起）' : '不可用');
+    const list = $('llm-device-list');
+    if (list) {
+      list.innerHTML = `<div class="list-item active">
+        <div class="li-main">
+          <div class="li-title">本机大模型 · ${esc(s.model_name || '—')}</div>
+          <div class="li-sub">${esc(s.endpoint || '—')} · ${esc(stateText)}</div>
+        </div>
+      </div>`;
+    }
+    const meta = $('llm-meta');
+    if (meta) meta.textContent = `${s.model_name || '设备大模型'} · ${s.endpoint || ''} · ${stateText} · 本机回环，不经A11服务`;
+    const title = $('llm-title');
+    if (title) title.textContent = `设备大模型聊天 · ${s.model_name || ''}`;
+  },
+
+  async onShow() {
+    await this.refresh();
+    await this.loadHistory();
+  },
+
+  async loadHistory() {
+    try {
+      this.msgs = await this.invoke('llm_history', { userId: this.userId() }) || [];
+      this.render();
+    } catch (e) {
+      this.msgs = [];
+      this.render();
+      toast(String(e), 'err');
+    }
+  },
+
+  render() {
+    const box = $('llm-messages');
+    if (!box) return;
+    if (!this.msgs.length) {
+      const hint = (this.status && this.status.hint) || '直接输入问题，与设备上的大模型对话（记忆保存在本机）';
+      box.innerHTML = `<div class="empty"><div><div class="big">◈</div>${esc(hint)}</div></div>`;
+      return;
+    }
+    box.innerHTML = this.msgs.map(m => {
+      const mine = m.role === 'user';
+      const who = mine ? '我' : '◈';
+      const whoName = mine ? '我' : (this.status && this.status.model_name ? this.status.model_name : '设备大模型');
+      const time = (m.time_text || '').slice(11) || '';
+      const id = 'llm-' + m.seq;
+      return `<div class="msg ${mine ? 'mine' : ''}">
+        <div class="avatar">${esc(who)}</div>
+        <div class="msg-body">
+          <div class="msg-meta"><span class="msg-name">${esc(whoName)}</span><span class="msg-time">${esc(time)}</span></div>
+          <div class="bubble md-msg" data-md="${esc(id)}">${esc(m.content)}</div>
+        </div>
+      </div>`;
+    }).join('');
+    this.renderMarkdown();
+    box.scrollTop = box.scrollHeight;
+  },
+
+  renderMarkdown() {
+    const box = $('llm-messages');
+    if (!box) return;
+    const seq = ++this.mdSeq;
+    box.querySelectorAll('.md-msg[data-md]').forEach(el => {
+      const src = el.textContent;
+      if (window.__TAURI__ && window.__TAURI__.core) {
+        window.__TAURI__.core.invoke('md_render', { src })
+          .then(r => { if (seq === this.mdSeq && r && r.html) el.innerHTML = r.html; })
+          .catch(() => {});
+      }
+    });
+  },
+
+  async send() {
+    const input = $('llm-input');
+    const send = $('llm-send');
+    const text = input ? input.value.trim() : '';
+    if (!text || this.busy) return;
+    this.busy = true;
+    if (send) send.disabled = true;
+    if (input) input.value = '';
+    try {
+      const mine = await this.invoke('llm_chat', { userId: this.userId(), content: text });
+      if (mine) this.msgs.push(mine);
+      this.render();
+      await this.refresh();
+    } catch (e) {
+      toast(String(e), 'err');
+      await this.loadHistory();   // 提问已先落盘（防丢），回显本地记录
+      await this.refresh();
+    } finally {
+      this.busy = false;
+      if (send) send.disabled = !(input && input.value.trim());
+      if (input) input.focus();
+    }
+  }
+};
+
+LlmChat.init();
