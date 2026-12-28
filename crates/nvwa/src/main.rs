@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// 本机指纹只采集一次（PowerShell 有成本），壳与后续握手共用同一份结果。
 static LOCAL_TERMINAL: OnceLock<CollectedData> = OnceLock::new();
@@ -160,6 +160,21 @@ fn normalize_url(input: &str) -> Result<String, String> {
     Ok(url)
 }
 
+/// 主窗（internal / main 两态）建窗串行锁：防止托盘连点并发建出两个主窗。
+static MAIN_WINDOW_LOCK: Mutex<()> = Mutex::new(());
+
+/// 任一主窗已存在则只显示聚焦，绝不另建新窗（托盘「打开 A11」的单窗口径）。
+fn focus_existing_main(app: &AppHandle) -> bool {
+    for label in ["internal", "main"] {
+        if let Some(w) = app.get_webview_window(label) {
+            let _ = w.show();
+            let _ = w.set_focus();
+            return true;
+        }
+    }
+    false
+}
+
 /// 打开（或聚焦）主窗口：WebView 直连服务器，前端完全复用（用当前设置）。
 fn open_main(app: &AppHandle) -> Result<(), String> {
     open_main_url(app, &Settings::load())
@@ -167,9 +182,8 @@ fn open_main(app: &AppHandle) -> Result<(), String> {
 
 /// 打开（或聚焦）外链网页壳，明确使用传入的设置（心跳回退时避免重读磁盘）。
 fn open_main_url(app: &AppHandle, s: &Settings) -> Result<(), String> {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.set_focus();
+    let _guard = MAIN_WINDOW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if focus_existing_main(app) {
         return Ok(());
     }
     if s.server_url.is_empty() {
@@ -203,6 +217,7 @@ fn open_main_url(app: &AppHandle, s: &Settings) -> Result<(), String> {
 /// 先建/显示内部窗，再关外链壳。顺序很重要——先建内部窗，
 /// 关外链 main 时 `internal_exists == true`，关闭事件才不会误判为退出。
 fn enter_internal_mode(app: &AppHandle) -> Result<(), String> {
+    let _guard = MAIN_WINDOW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(w) = app.get_webview_window("internal") {
         let _ = w.show();
         let _ = w.set_focus();
@@ -1453,12 +1468,18 @@ fn main() {
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open-main" => {
-                        let a = app.clone();
-                        spawn_window_build("托盘打开 A11", move || {
-                            if let Err(e) = open_main(&a) {
-                                eprintln!("[a11] {e}");
-                            }
-                        });
+                        // 主窗始终唯一：已存在就只聚焦，不另起后台建窗（否则 APP 模式
+                        // 下 internal 已在，open_main 只认 main 会多开一个外链网页窗）。
+                        if focus_existing_main(app) {
+                            health::log("托盘打开 A11：已有主窗，仅聚焦");
+                        } else {
+                            let a = app.clone();
+                            spawn_window_build("托盘打开 A11", move || {
+                                if let Err(e) = open_main(&a) {
+                                    eprintln!("[a11] {e}");
+                                }
+                            });
+                        }
                     }
                     "open-settings" => {
                         let a = app.clone();
