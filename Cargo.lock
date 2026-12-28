@@ -55,6 +55,7 @@ name = "a11-server"
 version = "0.1.1"
 dependencies = [
  "a11-core",
+ "a11-semantic",
  "anyhow",
  "axum",
  "axum-server",

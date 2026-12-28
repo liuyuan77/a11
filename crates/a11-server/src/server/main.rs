@@ -50,6 +50,7 @@ mod api_flow;
 mod api_migration;
 mod flow_engine;
 mod llm;
+mod kb;
 mod api_resource;
 mod api_sync;
 mod api_md;

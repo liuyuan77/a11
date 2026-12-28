@@ -237,7 +237,10 @@ fn store_server_llm_chat_flow(state: &AppState, msg: &Message) -> Result<i64> {
 
 /// 还原「该发问人 + 锚点 5」的有界历史（最多 6 条 / 1600 字符），不含本条提问。
 /// 多人共用同一个服务端模型实例时，按发问人过滤，互不串上下文。
-fn server_llm_history(state: &AppState, me_raw: i64, server_raw: i64) -> Result<Vec<serde_json::Value>> {
+/// 有知识库命中时收紧历史（4 条 / 600 字），给 4096 窗口留出资料与输出空间。
+fn server_llm_history(state: &AppState, me_raw: i64, server_raw: i64, compact: bool) -> Result<Vec<serde_json::Value>> {
+    let max_msgs = if compact { 4 } else { 6 };
+    let max_chars = if compact { 600 } else { 1600 };
     let (all, _) = flow_engine::list_chat_messages(state, RESOURCE_ID_SERVER_LLM.as_i64(), None, 200)?;
     let mut picked: Vec<(String, String)> = Vec::new();
     let mut chars = 0usize;
@@ -252,7 +255,7 @@ fn server_llm_history(state: &AppState, me_raw: i64, server_raw: i64) -> Result<
         }
         let role = if sender == me_raw { "user" } else { "assistant" };
         let len = text.chars().count();
-        if !picked.is_empty() && (picked.len() >= 6 || chars + len > 1600) {
+        if !picked.is_empty() && (picked.len() >= max_msgs || chars + len > max_chars) {
             break;
         }
         chars += len;
@@ -283,6 +286,10 @@ pub(crate) fn server_llm_message(
 
     let server = flow_engine::server_id(state)?;
     let conv_wire = a11::util::to_wire(RESOURCE_ID_SERVER_LLM.as_i64());
+    let dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_default();
     let (sender_name, model_name) = {
         let db = state.db.lock().unwrap();
         let name: String = db.query_row(
@@ -290,20 +297,41 @@ pub(crate) fn server_llm_message(
             params![me_raw],
             |r| r.get(0),
         )?;
-        let dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            .unwrap_or_default();
         let plugin = a11::semantic_model::load_server_llm_plugin(&dir).unwrap_or_else(|_| {
             a11::semantic_model::default_server_llm_plugin()
         });
         (name, plugin.model_name)
     };
 
-    // 先拼有界历史并推理；失败不写流程单（客户端已把提问先落本地库防丢）。
-    let mut msgs = server_llm_history(state, me_raw, server)?;
-    msgs.push(serde_json::json!({"role": "user", "content": content}));
-    let reply = crate::llm::chat(msgs).map_err(|e| anyhow!(e))?;
+    // 服务器侧知识库分流：/kb 指令管理文档；普通提问先检索 Top-K 再推理。
+    // 知识库异常只降级为普通问答，不影响既有大模型通道。
+    let kb_cfg = crate::kb::KbConfig::load(&dir);
+    let reply = if content.trim_start().starts_with("/kb") {
+        match crate::kb::handle_command(content, &me, &kb_cfg, &dir) {
+            Ok(r) => r,
+            Err(e) => format!("知识库操作失败：{e}"),
+        }
+    } else {
+        let (hits, ctx) = crate::kb::retrieve(content, &kb_cfg, &dir).unwrap_or_else(|e| {
+            eprintln!("[a11-server] 知识库检索降级：{e}");
+            (Vec::new(), String::new())
+        });
+        let mut msgs = server_llm_history(state, me_raw, server, !hits.is_empty())?;
+        if !ctx.is_empty() {
+            msgs.insert(0, serde_json::json!({"role": "system", "content": ctx}));
+        }
+        msgs.push(serde_json::json!({"role": "user", "content": content}));
+        let mut ans = crate::llm::chat(msgs).map_err(|e| anyhow!(e))?;
+        if !hits.is_empty() {
+            let mut seen: Vec<String> = Vec::new();
+            for h in &hits {
+                if !seen.contains(&h.title) { seen.push(h.title.clone()); }
+            }
+            let sources = seen.iter().map(|t| format!("《{t}》")).collect::<Vec<_>>().join("、");
+            ans.push_str(&format!("\n\n来源：{sources}"));
+        }
+        ans
+    };
 
     let ask_id = state.new_id(IdKind::Resource);
     let ask = Message {
