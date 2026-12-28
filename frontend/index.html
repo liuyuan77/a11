@@ -22,7 +22,7 @@
 <link rel="stylesheet" href="css/theme.css?v=25">
 <link rel="stylesheet" href="css/stage.css?v=26">
 <link rel="stylesheet" href="css/auth.css?v=25">
-<link rel="stylesheet" href="css/app.css?v=35">
+<link rel="stylesheet" href="css/app.css?v=36">
 <link rel="stylesheet" href="css/enroll.css?v=25">
 </head>
 <body>
@@ -414,6 +414,10 @@
           <div class="avatar" id="llm-avatar">◈</div>
           <div><div class="chat-title" id="llm-title">设备大模型聊天</div>
                <div class="chat-meta" id="llm-meta">本机回环 · 不经A11服务</div></div>
+          <div class="llm-nav">
+            <button class="btn-nav" id="llm-top" title="跳到最早一条消息">↑ 最早</button>
+            <button class="btn-nav" id="llm-bottom" title="跳到最新一条消息">↓ 最新</button>
+          </div>
         </div>
         <div class="messages" id="llm-messages"></div>
         <div class="composer md-composer">
@@ -611,7 +615,7 @@
 <script src="js/bind.js?v=1"></script>
 <script src="js/device.js?v=5"></script>
 <script src="js/content.js?v=6"></script>
-<script src="js/llm.js?v=3"></script>
+<script src="js/llm.js?v=5"></script>
 <script src="js/app.js?v=37"></script>
 </body>
 </html>

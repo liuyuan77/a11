@@ -261,6 +261,13 @@
 }
 .chat-title { font-weight: 700; font-size: 15px; }
 .chat-meta { color: var(--muted); font-size: 12px; }
+/* 设备大模型聊天：记住浏览位置，并提供一键跳到最早/最新 */
+.llm-nav { margin-left: auto; display: flex; gap: 6px; flex-shrink: 0; }
+.btn-nav {
+  border: 1px solid var(--line); background: var(--panel); color: var(--muted);
+  font-size: 12px; padding: 5px 10px; border-radius: 8px; cursor: pointer;
+}
+.btn-nav:hover { color: var(--brand); border-color: var(--brand); background: var(--bg); }
 .btn-load-more {
   display: block;
   margin: 8px auto 0;
