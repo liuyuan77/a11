@@ -11,6 +11,8 @@ const LlmChat = {
   msgs: [],
   busy: false,
   mdSeq: 0,
+  retryLeft: 0,
+  retryTimer: null,
 
   async invoke(name, args = {}) {
     if (typeof INTERNAL === 'undefined' || !INTERNAL || !window.__TAURI__) {
@@ -43,25 +45,44 @@ const LlmChat = {
     if (refresh) refresh.onclick = () => this.refresh();
   },
 
+  scheduleRetry() {
+    if (this.retryTimer || this.retryLeft <= 0) return;
+    this.retryLeft -= 1;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (this.status && this.status.state === 'ready') return;
+      this.refresh();
+    }, 2000);
+  },
+
+  clearRetry() {
+    if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; }
+    this.retryLeft = 0;
+  },
+
   async refresh() {
     try {
       this.status = await this.invoke('llm_status');
       this.renderStatus();
+      if (this.status && this.status.state === 'ready') this.clearRetry();
+      else this.scheduleRetry();
     } catch (e) {
       this.status = { state: 'unavailable', model_name: '—', endpoint: '—', hint: String(e) };
       this.renderStatus();
+      this.scheduleRetry();
     }
   },
 
   renderStatus() {
     const s = this.status || {};
     const stateText = s.state === 'ready' ? '就绪' : (s.state === 'stopped' ? '未启动（发消息自动拉起）' : '不可用');
+    const detail = stateText === '不可用' && s.hint ? ` · ${String(s.hint).slice(0, 80)}` : '';
     const list = $('llm-device-list');
     if (list) {
       list.innerHTML = `<div class="list-item active">
         <div class="li-main">
           <div class="li-title">本机大模型 · ${esc(s.model_name || '—')}</div>
-          <div class="li-sub">${esc(s.endpoint || '—')} · ${esc(stateText)}</div>
+          <div class="li-sub">${esc((s.endpoint || '—') + ' · ' + stateText + detail)}</div>
         </div>
       </div>`;
     }
@@ -72,6 +93,8 @@ const LlmChat = {
   },
 
   async onShow() {
+    this.clearRetry();
+    this.retryLeft = 5;
     await this.refresh();
     await this.loadHistory();
   },
