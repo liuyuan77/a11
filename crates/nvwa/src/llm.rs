@@ -26,6 +26,11 @@ const HEALTH_TIMEOUT_MS: u64 = 1200;
 // 纯 CPU 机器首次加载 4B GGUF 可能耗时 80 秒以上，60 秒会误判超时并杀掉正在加载的进程。
 const START_WAIT_SECS: u64 = 180;
 const FAIL_COOLDOWN_SECS: u64 = 30;
+// 纯 CPU 推理：历史过长会让 prompt 评估与生成双双超时，必须限制上下文与单次输出。
+const HISTORY_MAX_MSGS: usize = 6;
+const HISTORY_MAX_CHARS: usize = 1600;
+const MAX_TOKENS: u32 = 384;
+const CHAT_TIMEOUT_MS: u64 = 240_000;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static LLM_CHILD: Mutex<Option<Child>> = Mutex::new(None);
@@ -365,7 +370,42 @@ fn append_message(
     })
 }
 
-/// 一次本机对话：提问先落盘（防丢）→ 按需拉起 → 拼历史请求 → 回复落盘。
+/// 取最近有界的上下文（从新往旧累计，超条数或字符预算即止），避免纯 CPU 推理被长历史拖超时。
+fn bounded_history(user_id: i64, service_res_id: i64) -> Result<Vec<LlmMessage>, String> {
+    let mut rows = history(user_id, service_res_id, 20)?;
+    // 过滤掉历次失败留下的孤立提问（紧邻下一条仍是 user），保留最新这条提问。
+    while rows.len() >= 2 {
+        let n = rows.len();
+        if rows[n - 1].role == "user" && rows[n - 2].role == "user" {
+            rows.remove(n - 2);
+        } else {
+            break;
+        }
+    }
+    let mut picked: Vec<LlmMessage> = Vec::new();
+    let mut chars = 0usize;
+    for m in rows.into_iter().rev() {
+        if picked.len() >= HISTORY_MAX_MSGS {
+            break;
+        }
+        let len = m.content.chars().count();
+        if !picked.is_empty() && chars + len > HISTORY_MAX_CHARS {
+            break;
+        }
+        chars += len;
+        picked.push(m);
+    }
+    picked.reverse();
+    Ok(picked)
+}
+
+fn delete_message(seq: i64) {
+    if let Ok(conn) = open_db() {
+        let _ = conn.execute("DELETE FROM messages WHERE seq = ?1", params![seq]);
+    }
+}
+
+/// 一次本机对话：先落提问（防丢）→ 按需拉起 → 有界历史请求 → 回复落盘；失败回滚该提问。
 pub fn chat(user_id: Option<i64>, content: &str) -> Result<LlmMessage, String> {
     let text = content.trim();
     if text.is_empty() {
@@ -375,48 +415,58 @@ pub fn chat(user_id: Option<i64>, content: &str) -> Result<LlmMessage, String> {
     let service_res_id = local_service_res_id().unwrap_or(0);
     let (model_code, model_name, _) = selected_model();
     // 1) 先落本地消息表（归属发问人、来源标 service_res_id + model）
-    append_message(user_id, service_res_id, &model_code, "user", text)?;
+    let asked = append_message(user_id, service_res_id, &model_code, "user", text)?;
     // 2) 确保本机推理服务就绪
-    ensure_service()?;
-    // 3) 拼该发问人 + 该 service_res_id 的历史（模型服务无状态）
-    let mut history = history(user_id, service_res_id, 20)?;
-    // history 含刚落盘的这条提问；再补一条助手空占位不允许，直接转为请求数组。
-    let mut payload_msgs = Vec::with_capacity(history.len());
-    for m in history.drain(..) {
-        payload_msgs.push(serde_json::json!({"role": m.role, "content": m.content}));
-    }
-    let body = serde_json::json!({
-        "model": model_name,
-        "messages": payload_msgs,
-        "stream": false,
-        "temperature": 0.7,
-        // Qwen3.5 模板默认开启思考链，content 会长时间为空；关闭后直接输出正文。
-        "chat_template_kwargs": { "enable_thinking": false }
-    });
-    let url = format!("http://{}/v1/chat/completions", endpoint());
-    let resp = client(120_000)
-        .post(&url)
-        .json(&body)
-        .send()
-        .map_err(|e| format!("请求本机模型失败：{e}"))?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let detail = resp.text().unwrap_or_default();
-        return Err(format!("本机模型返回错误（{status}）：{}", detail.chars().take(300).collect::<String>()));
-    }
-    let val: serde_json::Value = resp.json().map_err(|e| format!("解析本机模型响应失败：{e}"))?;
-    let reply = val["choices"][0]["message"]["content"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| val["choices"][0]["message"]["reasoning_content"].as_str())
-        .or_else(|| val["choices"][0]["text"].as_str())
-        .unwrap_or("")
-        .trim();
-    if reply.is_empty() {
-        return Err("本机模型返回了空回复".to_string());
-    }
+    let reply = (|| -> Result<String, String> {
+        ensure_service()?;
+        // 3) 拼有界历史（模型服务无状态；含刚落盘的这条提问）
+        let history = bounded_history(user_id, service_res_id)?;
+        let mut payload_msgs = Vec::with_capacity(history.len());
+        for m in history {
+            payload_msgs.push(serde_json::json!({"role": m.role, "content": m.content}));
+        }
+        let body = serde_json::json!({
+            "model": model_name,
+            "messages": payload_msgs,
+            "stream": false,
+            "temperature": 0.7,
+            "max_tokens": MAX_TOKENS,
+            // Qwen3.5 模板默认开启思考链，content 会长时间为空；关闭后直接输出正文。
+            "chat_template_kwargs": { "enable_thinking": false }
+        });
+        let url = format!("http://{}/v1/chat/completions", endpoint());
+        let resp = client(CHAT_TIMEOUT_MS)
+            .post(&url)
+            .json(&body)
+            .send()
+            .map_err(|e| format!("请求本机模型失败（{e}）：上下文或输出过长，请重试或精简问题"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let detail = resp.text().unwrap_or_default();
+            return Err(format!("本机模型返回错误（{status}）：{}", detail.chars().take(300).collect::<String>()));
+        }
+        let val: serde_json::Value = resp.json().map_err(|e| format!("解析本机模型响应失败：{e}"))?;
+        let reply = val["choices"][0]["message"]["content"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| val["choices"][0]["message"]["reasoning_content"].as_str())
+            .or_else(|| val["choices"][0]["text"].as_str())
+            .unwrap_or("")
+            .trim();
+        if reply.is_empty() {
+            return Err("本机模型返回了空回复".to_string());
+        }
+        Ok(reply.to_string())
+    })();
+    let reply = match reply {
+        Ok(r) => r,
+        Err(e) => {
+            delete_message(asked.seq);
+            return Err(e);
+        }
+    };
     // 4) 回复归发问人，同样落本机记忆表
-    append_message(user_id, service_res_id, &model_code, "assistant", reply)
+    append_message(user_id, service_res_id, &model_code, "assistant", &reply)
 }
 
 #[cfg(test)]

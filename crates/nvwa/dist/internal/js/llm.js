@@ -169,7 +169,8 @@ const LlmChat = {
       await this.refresh();
     } catch (e) {
       toast(String(e), 'err');
-      await this.loadHistory();   // 提问已先落盘（防丢），回显本地记录
+      if (input) input.value = text;   // 失败回填原文，便于直接重试
+      await this.loadHistory();
       await this.refresh();
     } finally {
       this.busy = false;
