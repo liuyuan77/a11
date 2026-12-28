@@ -16,6 +16,38 @@ const LlmChat = {
   scrollTop: null,       // 记住上次浏览位置；null 表示首次进入，默认看最新
   atBottom: true,
   scrollLockUntil: 0,    // 程序设置 scrollTop 后的短锁，忽略浏览器延迟派发的旧 scroll 事件
+  devices: [],           // 设备通讯录（本机 IT 源库 it_list_devices）
+  selectedDevice: null,
+  collapsedDirs: new Set(),
+
+  /** Markdown 输入预览：与聊天输入框同源（本地 md_render，防抖，有内容才显示） */
+  inputMd: {
+    seq: 0,
+    timer: null,
+    sync() {
+      const pv = $('llm-input-preview');
+      const input = $('llm-input');
+      if (!pv || !input) return;
+      if (!input.value.trim()) { this.reset(); return; }
+      pv.style.display = '';
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => {
+        const seq = ++this.seq;
+        const src = input.value;
+        if (window.__TAURI__ && window.__TAURI__.core) {
+          window.__TAURI__.core.invoke('md_render', { src })
+            .then(r => { if (seq === this.seq) pv.innerHTML = (r && r.html) || ''; })
+            .catch(e => { if (seq === this.seq) pv.textContent = '预览失败：' + e; });
+        }
+      }, 180);
+    },
+    reset() {
+      this.seq++;
+      clearTimeout(this.timer);
+      const pv = $('llm-input-preview');
+      if (pv) { pv.innerHTML = ''; pv.style.display = 'none'; }
+    }
+  },
 
   async invoke(name, args = {}) {
     if (typeof INTERNAL === 'undefined' || !INTERNAL || !window.__TAURI__) {
@@ -38,14 +70,25 @@ const LlmChat = {
     const input = $('llm-input');
     const send = $('llm-send');
     if (input) {
-      input.oninput = () => { if (send) send.disabled = this.busy || !input.value.trim(); };
+      input.oninput = () => {
+        if (send) send.disabled = this.busy || !input.value.trim();
+        this.inputMd.sync();
+      };
       input.onkeydown = e => {
         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); this.send(); }
       };
     }
     if (send) send.onclick = () => this.send();
     const refresh = $('llm-refresh');
-    if (refresh) refresh.onclick = () => this.refresh();
+    if (refresh) refresh.onclick = () => { this.refresh(); this.loadDevices(); };
+    // 设备通讯录事件委托：部门折叠 / 选中设备
+    const devList = $('llm-device-list');
+    if (devList) devList.addEventListener('click', e => {
+      const label = e.target.closest('[data-toggle]');
+      if (label) { this.toggleDir(label.dataset.toggle); return; }
+      const item = e.target.closest('.list-item[data-dev]');
+      if (item) this.selectDevice(item.dataset.dev);
+    });
     const box = $('llm-messages');
     if (box) {
       box.onscroll = () => {
@@ -118,19 +161,130 @@ const LlmChat = {
     const s = this.status || {};
     const stateText = s.state === 'ready' ? '就绪' : (s.state === 'stopped' ? '未启动（发消息自动拉起）' : '不可用');
     const detail = stateText === '不可用' && s.hint ? ` · ${String(s.hint).slice(0, 80)}` : '';
-    const list = $('llm-device-list');
-    if (list) {
-      list.innerHTML = `<div class="list-item active">
-        <div class="li-main">
-          <div class="li-title">本机大模型 · ${esc(s.model_name || '—')}</div>
-          <div class="li-sub">${esc((s.endpoint || '—') + ' · ' + stateText + detail)}</div>
-        </div>
-      </div>`;
-    }
+    this.renderDeviceTree();
     const meta = $('llm-meta');
-    if (meta) meta.textContent = `${s.model_name || '设备大模型'} · ${s.endpoint || ''} · ${stateText} · 本机回环，不经A11服务`;
+    const dev = this.selectedDevice;
+    if (meta) {
+      meta.textContent = dev
+        ? `${s.model_name || '设备大模型'} · 本机回环 · 通讯录设备：${dev.brand_model || dev.terminal_kind || dev.id}（${this.ownerName(dev.owner)}）`
+        : `${s.model_name || '设备大模型'} · ${s.endpoint || ''} · ${stateText}${detail} · 本机回环，不经A11服务`;
+    }
     const title = $('llm-title');
     if (title) title.textContent = `设备大模型聊天 · ${s.model_name || ''}`;
+  },
+
+  /** 读取本机 IT 源库设备，构建与聊天界面同构的树形设备通讯录 */
+  async loadDevices() {
+    try {
+      const res = await this.invoke('it_list_devices');
+      this.devices = (res && res.devices) || [];
+    } catch (e) {
+      this.devices = [];
+    }
+    this.renderDeviceTree();
+  },
+
+  ownerName(owner) {
+    const id = String(owner || '');
+    const u = (S.users || []).find(x => String(x.id) === id);
+    return u ? displayName(u) : (id && id !== '0' ? id : '未分配');
+  },
+
+  toggleDir(path) {
+    if (!path) return;
+    if (this.collapsedDirs.has(path)) this.collapsedDirs.delete(path);
+    else this.collapsedDirs.add(path);
+    this.renderDeviceTree();
+  },
+
+  selectDevice(id) {
+    const dev = this.devices.find(d => String(d.id) === String(id)) || null;
+    this.selectedDevice = dev;
+    this.renderDeviceTree();
+    this.renderStatus();
+  },
+
+  /** 复用聊天通讯录的 .tree-node 样式，部门分组 → 设备条目 */
+  dirHtml(name, count, body, path) {
+    const collapsed = this.collapsedDirs.has(path);
+    return `<div class="tree-node ${collapsed ? 'collapsed' : ''}" data-path="${esc(path)}">
+      <div class="tree-label" data-toggle="${esc(path)}" title="点击${collapsed ? '展开' : '折叠'}">
+        <span class="tree-caret">▾</span>
+        <span class="tree-name">${esc(name)}</span>
+        <span class="tree-count">${count}</span>
+      </div>
+      <div class="tree-children">${body}</div>
+    </div>`;
+  },
+
+  deviceItemHtml(d) {
+    const active = this.selectedDevice && String(this.selectedDevice.id) === String(d.id);
+    const title = d.brand_model || d.terminal_kind || '未命名设备';
+    const sub = `${this.ownerName(d.owner)} · ${d.terminal_kind || '设备'}${d.asset_no ? ' · ' + d.asset_no : ''}`;
+    return `<div class="list-item tree-member${active ? ' active' : ''}" data-dev="${esc(d.id)}" title="点击查看设备信息（聊天仍走本机推理）">
+      <div class="avatar">${esc(initial(title))}</div>
+      <div class="li-main">
+        <div class="li-title">${esc(title)}</div>
+        <div class="li-sub">${esc(sub)}</div>
+      </div>
+      <span class="dot ${d.confirmed === '1' ? 'on' : ''}"></span>
+    </div>`;
+  },
+
+  renderDeviceTree() {
+    const list = $('llm-device-list');
+    if (!list) return;
+    const s = this.status || {};
+    const stateText = s.state === 'ready' ? '就绪' : (s.state === 'stopped' ? '未启动' : '不可用');
+    const devices = this.devices || [];
+    const countEl = $('llm-device-count');
+    if (countEl) countEl.textContent = devices.length ? `${devices.length} 台` : '';
+    // 顶部固定：本机大模型推理入口
+    let html = `<div class="list-item${this.selectedDevice ? '' : ' active'}" data-local="1">
+      <div class="avatar">◈</div>
+      <div class="li-main">
+        <div class="li-title">本机大模型 · ${esc(s.model_name || '—')}</div>
+        <div class="li-sub">${esc((s.endpoint || '—') + ' · ' + stateText)}</div>
+      </div>
+      <span class="dot ${s.state === 'ready' ? 'on' : ''}"></span>
+    </div>`;
+    if (devices.length) {
+      // 与聊天界面同一棵部门树：按责任人主部门把设备挂到对应部门节点下
+      const tree = (typeof Workbench !== 'undefined' && Workbench.buildDeptTree)
+        ? Workbench.buildDeptTree(S.users || []) : { dirs: new Map(), members: [] };
+      const deptOf = new Map();
+      for (const d of (S.departments || [])) {
+        if ((d.kind || 0) !== 0) continue;
+        for (const uid of (d.members || [])) deptOf.set(String(uid), d.id);
+      }
+      const byDept = new Map();
+      for (const d of (S.departments || [])) if ((d.kind || 0) === 0) byDept.set(d.id, []);
+      const ungrouped = [];
+      for (const dev of devices) {
+        const did = deptOf.get(String(dev.owner || ''));
+        if (did && byDept.has(did)) byDept.get(did).push(dev);
+        else ungrouped.push(dev);
+      }
+      const countSubtree = node => {
+        let n = (byDept.get(node.__id) || []).length;
+        for (const c of node.dirs.values()) n += countSubtree(c);
+        return n;
+      };
+      const renderDept = (name, node, id) => {
+        node.__id = id;
+        const own = byDept.get(id) || [];
+        const body = own.map(d => this.deviceItemHtml(d)).join('') +
+          [...node.dirs].map(([cid, c]) => renderDept(c.name, c, cid)).join('');
+        const count = countSubtree(node);
+        return count ? this.dirHtml(name, count, body, 'dev-' + id) : '';
+      };
+      const body = ungrouped.map(d => this.deviceItemHtml(d)).join('') +
+        [...tree.dirs].map(([id, child]) => renderDept(child.name, child, id)).join('');
+      html += this.dirHtml('设备通讯录', devices.length, body, 'llm-devices');
+    } else {
+      html += '<div style="padding:14px 18px;color:var(--muted);font-size:12px">本机 IT 源库暂无设备</div>';
+    }
+    list.innerHTML = html;
   },
 
   async onShow() {
@@ -138,6 +292,7 @@ const LlmChat = {
     this.retryLeft = 5;
     await this.refresh();
     await this.loadHistory();
+    await this.loadDevices();
   },
 
   async loadHistory(toBottom = false) {
@@ -209,6 +364,7 @@ const LlmChat = {
     this.busy = true;
     if (send) { send.disabled = true; send.textContent = '思考中…'; }
     if (input) input.value = '';
+    this.inputMd.reset();
     // 立即回显提问与思考占位，避免长推理期间界面看起来「没反应」
     this.msgs.push({ seq: -1, role: 'user', content: text, time_text: this.nowText() });
     this.msgs.push({ seq: -2, role: 'assistant', content: '正在思考…', time_text: '' });
@@ -220,6 +376,7 @@ const LlmChat = {
     } catch (e) {
       toast(String(e), 'err');
       if (input) input.value = text;   // 失败回填原文，便于直接重试
+      this.inputMd.sync();
       await this.loadHistory(true);
       await this.refresh();
     } finally {

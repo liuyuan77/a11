@@ -378,7 +378,8 @@
 
       <section class="panel-view" id="panel-llm" style="display:none">
         <div class="panel-head">
-          <span class="panel-title">设备大模型</span>
+          <span class="panel-title">设备通讯录</span>
+          <span class="panel-count" id="llm-device-count"></span>
           <button class="btn-link" id="llm-refresh" type="button">刷新状态</button>
         </div>
         <div class="list" id="llm-device-list"></div>
@@ -423,7 +424,8 @@
         <div class="composer md-composer">
           <div class="composer-main">
             <div class="composer-stack">
-              <textarea id="llm-input" placeholder="与设备上的大模型聊天，Enter 发送，Shift+Enter 换行"></textarea>
+              <div id="llm-input-preview" class="md-preview input-preview" style="display:none"></div>
+              <textarea id="llm-input" placeholder="输入消息（支持 Markdown），Enter 发送，Shift+Enter 换行"></textarea>
             </div>
             <button class="btn btn-primary" id="llm-send" disabled>发送</button>
           </div>
