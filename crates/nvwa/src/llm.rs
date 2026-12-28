@@ -21,7 +21,6 @@ use crate::device_id;
 
 const DB_FILE: &str = "a11_llm.db";
 const DEFAULT_PORT: u16 = 8080;
-const DEFAULT_MODEL_FILE: &str = "Qwen3.5-4B-Q4_K_M.gguf";
 const HEALTH_TIMEOUT_MS: u64 = 1200;
 // 纯 CPU 机器首次加载 4B GGUF 可能耗时 80 秒以上，60 秒会误判超时并杀掉正在加载的进程。
 const START_WAIT_SECS: u64 = 180;
@@ -136,11 +135,12 @@ fn model_file() -> Option<PathBuf> {
             return Some(p);
         }
     }
+    let file = a11::semantic_model::model_file_name(&selected_model().0);
     let dir = install_dir().ok()?;
     for candidate in [
-        dir.join("model").join(DEFAULT_MODEL_FILE),
-        dir.join(DEFAULT_MODEL_FILE),
-        PathBuf::from(r"D:\Program Files\a11\model").join(DEFAULT_MODEL_FILE),
+        dir.join("model").join(file),
+        dir.join(file),
+        PathBuf::from(r"D:\Program Files\a11\model").join(file),
     ] {
         if candidate.is_file() {
             return Some(candidate);
@@ -188,7 +188,10 @@ fn state_of(ready: bool) -> LlmStatus {
         let gguf = model_file();
         hint = match (exe, gguf) {
             (None, _) => "本机未部署 llama-server.exe；请先在设备上安装推理程序".to_string(),
-            (_, None) => "本机未找到 GGUF 模型文件；请部署所选模型权重".to_string(),
+            (_, None) => format!(
+                "本机未找到 GGUF 模型文件（{}）；请部署所选模型权重",
+                a11::semantic_model::model_file_name(&model_code)
+            ),
             (Some(_), Some(_)) => "本机模型服务未启动；发一条消息将按需拉起".to_string(),
         };
     }

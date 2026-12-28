@@ -83,7 +83,7 @@ function initSemanticPlugin() {
         $('semantic-saved').textContent = prev;
         const checked = document.querySelector('input[name="semantic-model"]:checked');
         if (checked) checked.checked = false;
-        const saved = document.querySelector('input[name="semantic-model"][value="qwen_17b"]');
+        const saved = document.querySelector('input[name="semantic-model"][value="qwen3_1_7b"]');
         if (saved) saved.checked = true;
       }
     };

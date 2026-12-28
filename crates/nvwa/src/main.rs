@@ -73,7 +73,7 @@ struct Settings {
     /// 旧配置文件没有该字段，反序列化时用默认值兜底。
     #[serde(default = "default_valid_days")]
     offline_valid_days: i64,
-    /// 语义模型（单选：阿里千问 17B 默认 / Qwen3.5-4B 推荐）；选即保存为插件。
+    /// 语义模型（单选：Qwen3 1.7B 默认 / Qwen3.5-4B 可选）；选即保存为插件。
     #[serde(default = "default_semantic_model")]
     semantic_model: String,
 }
@@ -122,6 +122,8 @@ impl Settings {
         if s.server_url.trim().is_empty() {
             s.server_url = default_server_url();
         }
+        // 旧代号 qwen_17b 统一归一化为 qwen3_1_7b（实际模型一直是 1.7B）。
+        s.semantic_model = a11::semantic_model::normalize_model_code(&s.semantic_model).to_string();
         if !a11::semantic_model::valid_model(&s.semantic_model) {
             s.semantic_model = default_semantic_model();
         }
@@ -888,7 +890,7 @@ fn llm_stop() -> llm::LlmStatus {
     llm::status()
 }
 
-/// 设置窗读取当前语义模型插件（无插件文件时回显默认阿里千问 17B，不擅自写盘）。
+/// 设置窗读取当前语义模型插件（无插件文件时回显默认 Qwen3 1.7B，不擅自写盘）。
 #[tauri::command]
 fn load_semantic_plugin() -> Result<a11::semantic_model::SemanticPluginView, String> {
     let dir = exe_dir()?;

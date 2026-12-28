@@ -552,7 +552,7 @@ fn release_runtime_from(
             notes.push(format!("[安装] {label}目录 server.json 已存在，保留现场配置"));
         }
     }
-    // 默认语义模型插件（阿里千问 17B）→ 第一个 A11 客户端（终端目录）。
+    // 默认语义模型插件（Qwen3 1.7B / Qwen3-1.7B-Q4_K_M.gguf）→ 第一个 A11 客户端（终端目录）。
     // 幂等：已有用户选定的模型则保留，首次装机预装默认。
     let plugin = match a11::semantic_model::load_plugin(terminal_dir)
         .map_err(|e| anyhow::anyhow!("读取语义模型插件失败：{e}"))?
@@ -580,8 +580,8 @@ fn release_runtime_from(
     Ok(notes)
 }
 
-/// CLI：把默认语义模型（阿里千问 17B）作为插件添加到第一个 A11 客户端。
-/// 用法：pangu.exe --add-semantic-plugin [客户端目录] [--model qwen_17b|qwen_3_5_4b]
+/// CLI：把默认语义模型（Qwen3 1.7B）作为插件添加到第一个 A11 客户端。
+/// 用法：pangu.exe --add-semantic-plugin [客户端目录] [--model qwen3_1_7b|qwen_3_5_4b]
 fn cli_add_semantic_plugin(args: &[String]) -> anyhow::Result<()> {
     let mut dir: Option<std::path::PathBuf> = None;
     let mut model = a11::semantic_model::DEFAULT_SEMANTIC_MODEL.to_string();
@@ -813,7 +813,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     // 添加默认语义模型插件到第一个 A11 客户端：
-    // pangu.exe --add-semantic-plugin [客户端目录] [--model qwen_17b|qwen_3_5_4b]
+    // pangu.exe --add-semantic-plugin [客户端目录] [--model qwen3_1_7b|qwen_3_5_4b]
     if args.first().map(String::as_str) == Some("--add-semantic-plugin") {
         if let Err(e) = cli_add_semantic_plugin(&args[1..]) {
             eprintln!("[pangu] 添加语义模型插件失败：{e:#}");

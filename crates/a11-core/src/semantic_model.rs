@@ -4,8 +4,11 @@
 //!
 //! - 语义模型按已定调的 `RESOURCE_TYPE_LLM=6` / `code=local_llm` /
 //!   显示名「本地语言模型」/`storage_mode=2` 写入 A11（资源类型是数据，id 即插件号）。
-//! - 两个候选各一个：阿里千问 17B（默认，盘古预装至第一个 A11 客户端）与
-//!   Qwen3.5-4B-Q4_K_M（推荐，本机 8GB 内存可跑，见《A11本地模型聊天落地方案.md》§9.1）。
+//! - 两个候选各一个：Qwen3-1.7B-Q4_K_M（默认，盘古预装至第一个 A11 客户端）与
+//!   Qwen3.5-4B-Q4_K_M（可选，质量更高但 CPU 推理更慢）。
+//! - 模型代号、显示名与 GGUF 文件名三处统一：默认 `qwen3_1_7b` /
+//!   「Qwen3 1.7B（Q4_K_M）」/ `Qwen3-1.7B-Q4_K_M.gguf`；旧代号 `qwen_17b`
+//!   仅作兼容映射，不再作为默认。
 //! - 设置里单选一个；选即保存插件：写 `a11_semantic_plugin.json`、
 //!   资源目录 `<固定资源 ID 十进制>/plugin.json`，并同步 `a11_settings.json` 的
 //!   `semantic_model` 字段，供A11桌面下次启动回显。
@@ -26,11 +29,31 @@ pub const LOCAL_LLM_NAME: &str = "本地语言模型";
 /// 全量结果物。
 pub const LOCAL_LLM_STORAGE_MODE: i64 = 2;
 
-/// 阿里千问 17B（默认，由盘古预装到第一个 A11 客户端）。
+/// 默认本地语义/语言模型：Qwen3-1.7B-Q4_K_M（由盘古预装到第一个 A11 客户端）。
+pub const SEMANTIC_MODEL_QWEN_1_7B: &str = "qwen3_1_7b";
+/// 旧代号「阿里千问 17B」兼容别名：历史插件/设置文件自动映射到 1.7B。
 pub const SEMANTIC_MODEL_QWEN_17B: &str = "qwen_17b";
-/// 推荐的本地语义/语言模型：Qwen3.5-4B-Q4_K_M。
+/// 可选的本地语义/语言模型：Qwen3.5-4B-Q4_K_M。
 pub const SEMANTIC_MODEL_QWEN_4B: &str = "qwen_3_5_4b";
-pub const DEFAULT_SEMANTIC_MODEL: &str = SEMANTIC_MODEL_QWEN_17B;
+pub const DEFAULT_SEMANTIC_MODEL: &str = SEMANTIC_MODEL_QWEN_1_7B;
+/// 默认 GGUF 文件名（与默认模型代号、显示名统一）。
+pub const DEFAULT_MODEL_FILE: &str = "Qwen3-1.7B-Q4_K_M.gguf";
+
+/// 把历史代号归一化为现行代号（旧 `qwen_17b` → `qwen3_1_7b`）。
+pub fn normalize_model_code(code: &str) -> &str {
+    match code {
+        SEMANTIC_MODEL_QWEN_17B => SEMANTIC_MODEL_QWEN_1_7B,
+        other => other,
+    }
+}
+
+/// 模型代号 → 实际 GGUF 文件名（所选即所跑，显示名与权重一致）。
+pub fn model_file_name(code: &str) -> &'static str {
+    match normalize_model_code(code) {
+        SEMANTIC_MODEL_QWEN_4B => "Qwen3.5-4B-Q4_K_M.gguf",
+        _ => DEFAULT_MODEL_FILE,
+    }
+}
 
 /// 两个语义模型候选（顺序即设置窗展示顺序）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,18 +65,19 @@ pub struct SemanticModelSpec {
 
 pub const SEMANTIC_MODELS: &[SemanticModelSpec] = &[
     SemanticModelSpec {
-        code: SEMANTIC_MODEL_QWEN_17B,
-        name: "阿里千问 17B",
-        note: "默认 · 由盘古添加到第一个 A11 客户端",
+        code: SEMANTIC_MODEL_QWEN_1_7B,
+        name: "Qwen3 1.7B（Q4_K_M）",
+        note: "默认 · Qwen3-1.7B-Q4_K_M · 本机回环推理",
     },
     SemanticModelSpec {
         code: SEMANTIC_MODEL_QWEN_4B,
-        name: "Qwen3.5-4B（推荐）",
-        note: "Qwen3.5-4B-Q4_K_M · 本机 8GB 内存可运行",
+        name: "Qwen3.5-4B（可选）",
+        note: "Qwen3.5-4B-Q4_K_M · 质量更高、速度较慢",
     },
 ];
 
 pub fn model_spec(code: &str) -> Option<&'static SemanticModelSpec> {
+    let code = normalize_model_code(code);
     SEMANTIC_MODELS.iter().find(|m| m.code == code)
 }
 
@@ -151,7 +175,14 @@ pub fn load_plugin(dir: &Path) -> Result<Option<SemanticPluginView>, String> {
         return Ok(None);
     }
     let text = fs::read_to_string(&path).map_err(|e| format!("读取语义模型插件失败：{e}"))?;
-    let view = serde_json::from_str(&text).map_err(|e| format!("语义模型插件格式错误：{e}"))?;
+    let mut view: SemanticPluginView =
+        serde_json::from_str(&text).map_err(|e| format!("语义模型插件格式错误：{e}"))?;
+    // 旧代号 qwen_17b 自动归一化为 1.7B，显示名同步对齐现行模型。
+    if view.model_code != normalize_model_code(&view.model_code) {
+        let spec = model_spec(&view.model_code).expect("兼容代号必有规格");
+        view.model_code = spec.code.to_string();
+        view.model_name = spec.name.to_string();
+    }
     Ok(Some(view))
 }
 
@@ -214,27 +245,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn two_models_default_qwen_17b() {
+    fn two_models_default_qwen_1_7b() {
         assert_eq!(SEMANTIC_MODELS.len(), 2);
-        assert_eq!(DEFAULT_SEMANTIC_MODEL, SEMANTIC_MODEL_QWEN_17B);
-        assert!(valid_model(SEMANTIC_MODEL_QWEN_17B));
+        assert_eq!(DEFAULT_SEMANTIC_MODEL, SEMANTIC_MODEL_QWEN_1_7B);
+        assert!(valid_model(SEMANTIC_MODEL_QWEN_1_7B));
+        assert!(valid_model(SEMANTIC_MODEL_QWEN_17B)); // 旧代号兼容
         assert!(valid_model(SEMANTIC_MODEL_QWEN_4B));
         assert!(!valid_model("unknown"));
         assert_eq!(plugin_resource_dir_name(), "562949953421318");
     }
 
     #[test]
+    fn model_code_name_and_gguf_are_consistent() {
+        assert_eq!(model_file_name(SEMANTIC_MODEL_QWEN_1_7B), DEFAULT_MODEL_FILE);
+        assert_eq!(model_file_name(SEMANTIC_MODEL_QWEN_17B), DEFAULT_MODEL_FILE);
+        assert_eq!(
+            model_file_name(SEMANTIC_MODEL_QWEN_4B),
+            "Qwen3.5-4B-Q4_K_M.gguf"
+        );
+        let spec = model_spec(SEMANTIC_MODEL_QWEN_17B).unwrap();
+        assert_eq!(spec.code, SEMANTIC_MODEL_QWEN_1_7B);
+        assert_eq!(spec.name, "Qwen3 1.7B（Q4_K_M）");
+    }
+
+    #[test]
     fn save_and_load_plugin_local_only() {
         let dir = std::env::temp_dir().join(format!("a11_semantic_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let v = save_plugin(&dir, SEMANTIC_MODEL_QWEN_17B).unwrap();
+        let v = save_plugin(&dir, SEMANTIC_MODEL_QWEN_1_7B).unwrap();
         assert_eq!(v.type_id, RESOURCE_TYPE_LLM);
-        assert_eq!(v.model_code, SEMANTIC_MODEL_QWEN_17B);
-        assert_eq!(load_plugin(&dir).unwrap(), Some(v));
+        assert_eq!(v.model_code, SEMANTIC_MODEL_QWEN_1_7B);
+        assert_eq!(load_plugin(&dir).unwrap(), Some(v.clone()));
         let settings: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(dir.join("a11_settings.json")).unwrap())
                 .unwrap();
-        assert_eq!(settings["semantic_model"], SEMANTIC_MODEL_QWEN_17B);
+        assert_eq!(settings["semantic_model"], SEMANTIC_MODEL_QWEN_1_7B);
+
+        // 旧插件文件（qwen_17b）读取时归一化，不乱、不丢
+        let mut legacy = v.clone();
+        legacy.model_code = SEMANTIC_MODEL_QWEN_17B.to_string();
+        legacy.model_name = "阿里千问 17B".to_string();
+        fs::write(
+            plugin_file(&dir),
+            serde_json::to_string_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+        let loaded = load_plugin(&dir).unwrap().unwrap();
+        assert_eq!(loaded.model_code, SEMANTIC_MODEL_QWEN_1_7B);
+        assert_eq!(loaded.model_name, "Qwen3 1.7B（Q4_K_M）");
+
         // 切换选择即覆盖插件与设置
         save_plugin(&dir, SEMANTIC_MODEL_QWEN_4B).unwrap();
         assert_eq!(
