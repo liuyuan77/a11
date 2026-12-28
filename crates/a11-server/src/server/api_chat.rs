@@ -22,11 +22,13 @@ use anyhow::{anyhow, Result};
 use rusqlite::{params, OptionalExtension};
 
 use a11::model::{
-    Delta, Id, IdKind, Message, ServerConversation as Conversation, ServerMsg,
-    SystemTimeId,
+    resource::RESOURCE_ID_SERVER_LLM, Delta, Id, IdKind, Message,
+    ServerConversation as Conversation, ServerMsg, SystemTimeId,
 };
 
-use crate::flow_engine::{self, FlowSpec, FLOW_CLOSED, FLOW_REJECTED, TYPE_CHAT_RECALL};
+use crate::flow_engine::{
+    self, FlowSpec, FLOW_CLOSED, FLOW_REJECTED, TYPE_CHAT_MESSAGE, TYPE_CHAT_RECALL,
+};
 use crate::query::{conversations_snapshot, create_conv, users_snapshot};
 use crate::state::{send_to, AppState, Session};
 use crate::util::{datetime_of_id, now, to_raw, to_wire};
@@ -193,6 +195,185 @@ pub(crate) fn create_conversation(
 
 /// 发消息 = **上行流程**（客户端 → 服务器）。
 ///
+/// 服务器定制大模型状态（只读，不拉起推理进程）。
+pub(crate) fn server_llm_status(_state: &AppState) -> Result<Vec<ServerMsg>> {
+    let s = crate::llm::status();
+    Ok(vec![ServerMsg::ServerLlmStatus {
+        state: s.state,
+        endpoint: s.endpoint,
+        model_code: s.model_code,
+        model_name: s.model_name,
+        resource_id: s.resource_id,
+        hint: s.hint,
+    }])
+}
+
+/// 会话目标是否为服务器定制大模型（固定资源锚点 5）。
+/// 与客户端按 device_id 派生的 service_res_id 分开，专用于服务端按需拉起的实例。
+pub(crate) fn is_server_llm_conv(conv_id: &str) -> bool {
+    to_raw(conv_id)
+        .map(|v| v == RESOURCE_ID_SERVER_LLM.as_i64())
+        .unwrap_or(false)
+}
+
+/// 把一条服务器大模型问答存成 `chat` 流程单：复用真人聊天的同一张表与
+/// `Message` payload，resource_id 直接用锚点 5，不另建会话资源、不建记忆库。
+fn store_server_llm_chat_flow(state: &AppState, msg: &Message) -> Result<i64> {
+    flow_engine::open_flow(
+        state,
+        &FlowSpec {
+            type_code: TYPE_CHAT_MESSAGE.to_string(),
+            type_name: "消息上行".to_string(),
+            initiator: to_raw(&msg.sender_id)?,
+            holder: flow_engine::server_id(state)?,
+            resource_id: RESOURCE_ID_SERVER_LLM.as_i64(),
+            correlation_id: to_raw(&msg.id)?,
+            payload: serde_json::to_string(msg)?,
+            action: "send".to_string(),
+            note: "服务器大模型问答".to_string(),
+        },
+    )
+}
+
+/// 还原「该发问人 + 锚点 5」的有界历史（最多 6 条 / 1600 字符），不含本条提问。
+/// 多人共用同一个服务端模型实例时，按发问人过滤，互不串上下文。
+fn server_llm_history(state: &AppState, me_raw: i64, server_raw: i64) -> Result<Vec<serde_json::Value>> {
+    let (all, _) = flow_engine::list_chat_messages(state, RESOURCE_ID_SERVER_LLM.as_i64(), None, 200)?;
+    let mut picked: Vec<(String, String)> = Vec::new();
+    let mut chars = 0usize;
+    for m in all.into_iter().rev() {
+        let sender = to_raw(&m.sender_id)?;
+        if sender != me_raw && sender != server_raw {
+            continue;
+        }
+        let text = m.content.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let role = if sender == me_raw { "user" } else { "assistant" };
+        let len = text.chars().count();
+        if !picked.is_empty() && (picked.len() >= 6 || chars + len > 1600) {
+            break;
+        }
+        chars += len;
+        picked.push((role.to_string(), text.to_string()));
+    }
+    picked.reverse();
+    Ok(picked
+        .into_iter()
+        .map(|(role, content)| serde_json::json!({"role": role, "content": content}))
+        .collect())
+}
+
+/// 服务器定制大模型问答：复用 chat_message 流程单承载提问与答复，
+/// 两条单均「上行即闭环、回程交发件人默认终端签收」；服务器不留存独立记忆库。
+pub(crate) fn server_llm_message(
+    state: &AppState,
+    session: &Arc<Session>,
+    content: &str,
+) -> Result<Vec<ServerMsg>> {
+    let me = session.current_uid()?;
+    let me_raw = to_raw(&me)?;
+    ensure_chat_tables(state)?;
+    let terminal = {
+        let db = state.db.lock().unwrap();
+        crate::api_sync::owner_primary_terminal(&db, me_raw)?
+    }
+    .ok_or_else(|| anyhow!("你没有默认终端，无法与服务器大模型对话（回程需交默认终端签收）"))?;
+
+    let server = flow_engine::server_id(state)?;
+    let conv_wire = a11::util::to_wire(RESOURCE_ID_SERVER_LLM.as_i64());
+    let (sender_name, model_name) = {
+        let db = state.db.lock().unwrap();
+        let name: String = db.query_row(
+            "SELECT name FROM users WHERE id=?1",
+            params![me_raw],
+            |r| r.get(0),
+        )?;
+        let dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_default();
+        let plugin = a11::semantic_model::load_server_llm_plugin(&dir).unwrap_or_else(|_| {
+            a11::semantic_model::default_server_llm_plugin()
+        });
+        (name, plugin.model_name)
+    };
+
+    // 先拼有界历史并推理；失败不写流程单（客户端已把提问先落本地库防丢）。
+    let mut msgs = server_llm_history(state, me_raw, server)?;
+    msgs.push(serde_json::json!({"role": "user", "content": content}));
+    let reply = crate::llm::chat(msgs).map_err(|e| anyhow!(e))?;
+
+    let ask_id = state.new_id(IdKind::Resource);
+    let ask = Message {
+        id: ask_id.clone(),
+        conv_id: conv_wire.clone(),
+        sender_id: me.clone(),
+        sender_name,
+        content: content.to_string(),
+        created_at: now(),
+        state: MSG_OK,
+        notice: None,
+    };
+    let ask_flow = store_server_llm_chat_flow(state, &ask)?;
+    flow_engine::close_flow(
+        state,
+        ask_flow,
+        FLOW_CLOSED,
+        "sent",
+        server,
+        terminal,
+        "ack",
+        "回程交发件人默认终端签收",
+    )?;
+
+    let ans_id = state.new_id(IdKind::Resource);
+    let ans = Message {
+        id: ans_id.clone(),
+        conv_id: conv_wire,
+        sender_id: to_wire(server),
+        sender_name: model_name,
+        content: reply,
+        created_at: now(),
+        state: MSG_OK,
+        notice: None,
+    };
+    let ans_flow = store_server_llm_chat_flow(state, &ans)?;
+    flow_engine::close_flow(
+        state,
+        ans_flow,
+        FLOW_CLOSED,
+        "sent",
+        server,
+        terminal,
+        "ack",
+        "回程交发件人默认终端签收",
+    )?;
+
+    state.audit(
+        "server_llm_chat",
+        &me,
+        &format!(
+            "ask={ask_id} answer={ans_id} flow={} answer_flow={}",
+            to_wire(ask_flow),
+            to_wire(ans_flow)
+        ),
+    );
+    Ok(vec![
+        ServerMsg::Message { message: ask.clone() },
+        ServerMsg::MessageAck {
+            message_id: ask_id,
+            flow_id: to_wire(ask_flow),
+        },
+        ServerMsg::Message { message: ans },
+        ServerMsg::MessageAck {
+            message_id: ans_id,
+            flow_id: to_wire(ans_flow),
+        },
+    ])
+}
+
 /// 服务器一收到即闭环，这一刻就是"安全发出"，与对方读没读无关。
 /// 随后走下行：消息写进**会话资源**的增量（owner = `Server:id`），
 /// 成员按读权限拉取——服务器是会话资源的 owner，写权免设备比对。
@@ -208,6 +389,9 @@ pub(crate) fn send_message(
     let content = content.trim().to_string();
     if content.is_empty() {
         return Err(anyhow!("消息不能为空"));
+    }
+    if is_server_llm_conv(conv_id) {
+        return server_llm_message(state, session, &content);
     }
     ensure_chat_tables(state)?;
     let (members_raw, sender_name) = {

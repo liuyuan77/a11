@@ -874,14 +874,109 @@ fn llm_status() -> llm::LlmStatus {
 }
 
 #[tauri::command]
-fn llm_history(user_id: Option<i64>) -> Result<Vec<llm::LlmMessage>, String> {
-    let service_res_id = llm::local_service_res_id().unwrap_or(0);
-    llm::history(user_id.unwrap_or(0), service_res_id, 100)
+fn llm_history(
+    user_id: Option<i64>,
+    service_res_id: Option<i64>,
+) -> Result<Vec<llm::LlmMessage>, String> {
+    let res = service_res_id.or_else(llm::local_service_res_id).unwrap_or(0);
+    llm::history(user_id.unwrap_or(0), res, 100)
 }
 
 #[tauri::command]
 fn llm_chat(user_id: Option<i64>, content: String) -> Result<llm::LlmMessage, String> {
     llm::chat(user_id, &content)
+}
+
+/// 服务器定制大模型状态（固定锚点 5，经 /api/cmd 查询，只读不拉起推理）。
+#[tauri::command]
+fn llm_server_status(app: AppHandle) -> Result<serde_json::Value, String> {
+    let raw = app
+        .state::<AppRuntime>()
+        .with_bridge(|b| b.cmd(r#"{"cmd":"server_llm_status"}"#))?;
+    let json: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("服务器响应格式错误：{e}"))?;
+    if json.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(json
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("服务器未返回大模型状态")
+            .to_string());
+    }
+    let status = json["responses"]
+        .as_array()
+        .and_then(|rs| rs.iter().find(|r| r["evt"] == "server_llm_status"))
+        .cloned()
+        .ok_or_else(|| "服务器未返回大模型状态事件".to_string())?;
+    Ok(status)
+}
+
+/// 与服务器定制大模型对话：提问经 A11 `SendMessage` 走 chat_message 流程单，
+/// 服务器按需拉起独立 1.7B 实例并回程签收；提问与答复均落客户端本机记忆库。
+#[tauri::command]
+fn llm_server_chat(
+    user_id: Option<i64>,
+    content: String,
+    app: AppHandle,
+) -> Result<llm::LlmMessage, String> {
+    let text = content.trim();
+    if text.is_empty() {
+        return Err("消息不能为空".to_string());
+    }
+    let uid = user_id.unwrap_or(0);
+    let res_id = a11::model::resource::RESOURCE_ID_SERVER_LLM.as_i64();
+    let conv_wire = a11::util::to_wire(res_id);
+    let model_code = a11::semantic_model::SERVER_LLM_MODEL_CODE;
+
+    let asked = llm::append_message(uid, res_id, model_code, "user", text)?;
+    let msg = a11::model::ClientMsg::SendMessage {
+        conv_id: conv_wire.clone(),
+        content: text.to_string(),
+    };
+    let body = serde_json::to_string(&msg).map_err(|e| e.to_string())?;
+    let result = (|| -> Result<String, String> {
+        let raw = app
+            .state::<AppRuntime>()
+            .with_bridge(|b| b.cmd_long(&body, 240))?;
+        let json: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|e| format!("服务器响应格式错误：{e}"))?;
+        if json.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            return Err(json
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("服务器大模型对话失败")
+                .to_string());
+        }
+        let me_wire = a11::util::to_wire(uid);
+        let answer = json["responses"]
+            .as_array()
+            .and_then(|rs| {
+                rs.iter().find_map(|r| {
+                    if r.get("evt")?.as_str()? != "message" {
+                        return None;
+                    }
+                    let m = r.get("message")?;
+                    if m.get("conv_id")?.as_str()? != conv_wire {
+                        return None;
+                    }
+                    if m.get("sender_id")?.as_str()? == me_wire {
+                        return None;
+                    }
+                    m.get("content")?.as_str().map(|s| s.to_string())
+                })
+            })
+            .ok_or_else(|| "服务器未返回大模型答复".to_string())?;
+        if answer.trim().is_empty() {
+            return Err("服务器大模型返回了空回复".to_string());
+        }
+        Ok(answer)
+    })();
+    match result {
+        Ok(answer) => llm::append_message(uid, res_id, model_code, "assistant", &answer),
+        Err(e) => {
+            llm::delete_message(asked.seq);
+            Err(e)
+        }
+    }
 }
 
 #[tauri::command]
@@ -1331,8 +1426,10 @@ fn main() {
             load_semantic_plugin,
             save_semantic_plugin,
             llm_status,
+            llm_server_status,
             llm_history,
             llm_chat,
+            llm_server_chat,
             llm_stop,
             terminal_fingerprint,
             device_verdict,

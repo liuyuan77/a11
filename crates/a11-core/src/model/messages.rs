@@ -392,6 +392,8 @@ pub enum ClientMsg {
         #[serde(default)]
         monitors: String,
     },
+    /// 查询服务器定制大模型状态（只读，不拉起推理进程；锚点 5）。
+    ServerLlmStatus {},
 }
 
 /// A11服务 -> 客户端
@@ -579,6 +581,15 @@ pub enum ServerMsg {
     /// 取代逐份 `NoticeReply` / `NoticeResult` 推送——发起人上线拉一份当前快照即回程。
     Returns {
         items: Vec<FlowReturnView>,
+    },
+    /// 服务器定制大模型状态（独立插件、独立锚点 5、本机回环按需拉起）。
+    ServerLlmStatus {
+        state: String,
+        endpoint: String,
+        model_code: String,
+        model_name: String,
+        resource_id: String,
+        hint: String,
     },
 }
 

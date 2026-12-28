@@ -63,6 +63,7 @@ dependencies = [
  "embed-resource",
  "rand 0.8.8",
  "rcgen",
+ "reqwest 0.13.5",
  "rusqlite",
  "rustls",
  "rustls-pemfile",

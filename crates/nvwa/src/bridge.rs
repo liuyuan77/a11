@@ -20,7 +20,7 @@ use a11::model::ClientMsg;
 use a11::terminal::STATUS_CONFIRMED;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// 设备验证结论：由服务器 `TerminalAck` 派生，是"分水岭"的判定结果。
@@ -94,6 +94,9 @@ impl DeviceVerdict {
 pub struct Bridge {
     client: Client,
     server_url: String,
+    trust_self_signed: bool,
+    /// 最近一次响应下发的会话 Cookie，供长超时客户端复用同一登录态。
+    cookie: Arc<Mutex<Option<String>>>,
 }
 
 impl Bridge {
@@ -112,7 +115,23 @@ impl Bridge {
         Ok(Self {
             client,
             server_url: server_url.trim_end_matches('/').to_string(),
+            trust_self_signed,
+            cookie: Arc::new(Mutex::new(None)),
         })
+    }
+
+    /// 记录服务器下发的 `a11_sid` 会话 Cookie（长超时请求复用）。
+    fn capture_cookie(&self, resp: &reqwest::blocking::Response) {
+        for v in resp.headers().get_all(reqwest::header::SET_COOKIE) {
+            if let Ok(s) = v.to_str() {
+                let pair = s.split(';').next().unwrap_or("").trim();
+                if pair.starts_with("a11_sid=") {
+                    if let Ok(mut g) = self.cookie.lock() {
+                        *g = Some(pair.to_string());
+                    }
+                }
+            }
+        }
     }
 
     /// 设备验证：免登录直连服务器发 `terminal_hello` 并解读结论。
@@ -127,6 +146,38 @@ impl Bridge {
     /// 转发前端命令：POST /api/cmd，原样返回响应 JSON 字符串。
     pub fn cmd(&self, body: &str) -> Result<String, String> {
         self.post("/api/cmd", body)
+    }
+
+    /// 长超时转发：供服务器定制大模型问答（首次按需拉起 + CPU 推理可达 240s）。
+    /// 复用主桥 cookie jar 中的会话 Cookie，不另起登录。
+    pub fn cmd_long(&self, body: &str, timeout_secs: u64) -> Result<String, String> {
+        let url = format!("{}/api/cmd", self.server_url);
+        let mut builder = Client::builder()
+            .cookie_store(true)
+            .timeout(Duration::from_secs(timeout_secs));
+        if self.trust_self_signed {
+            builder = builder.danger_accept_invalid_certs(true);
+        }
+        let client = builder
+            .build()
+            .map_err(|e| format!("HTTP 长超时客户端初始化失败：{e}"))?;
+        let mut req = client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .body(body.to_string());
+        if let Ok(g) = self.cookie.lock() {
+            if let Some(c) = g.as_ref() {
+                req = req.header(reqwest::header::COOKIE, c.clone());
+            }
+        }
+        let resp = req
+            .send()
+            .map_err(|e| format!("无法连接服务器（{}）：{e}", self.server_url))?;
+        if !resp.status().is_success() {
+            return Err(format!("服务器返回 HTTP {}", resp.status()));
+        }
+        self.capture_cookie(&resp);
+        resp.text().map_err(|e| e.to_string())
     }
 
     /// 转发事件轮询：GET /api/events。
@@ -213,6 +264,7 @@ impl Bridge {
         if !resp.status().is_success() {
             return Err(format!("服务器返回 HTTP {}", resp.status()));
         }
+        self.capture_cookie(&resp);
         resp.text().map_err(|e| e.to_string())
     }
 
@@ -226,6 +278,7 @@ impl Bridge {
         if !resp.status().is_success() {
             return Err(format!("服务器返回 HTTP {}", resp.status()));
         }
+        self.capture_cookie(&resp);
         resp.text().map_err(|e| e.to_string())
     }
 }

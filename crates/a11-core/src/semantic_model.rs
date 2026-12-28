@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::resource::fixed_resource_id;
+use crate::model::resource::{fixed_resource_id, RESOURCE_ID_SERVER_LLM};
 
 /// 本地语言模型资源类型号（id 即插件号，固定小整数）。
 pub const RESOURCE_TYPE_LLM: i64 = 6;
@@ -108,6 +108,78 @@ pub const LLM_CHAT_PLUGIN_NAME: &str = "设备大模型聊天";
 pub const LLM_CHAT_PLUGIN_FILE: &str = "a11_llm_plugin.json";
 /// 本机回环推理默认端口（llama-server.exe --host 127.0.0.1）。
 pub const LLM_CHAT_ENDPOINT: &str = "127.0.0.1:8080";
+
+// ===== 服务器定制大模型插件（2026-12-28 定调）=====
+// 与客户端插件配置分开存放：客户端用 a11_semantic_plugin.json / a11_llm_plugin.json，
+// 服务器用 a11_server_llm.json；同属资源类型 6 / local_llm，但持有独立锚点 ID
+// RESOURCE_ID_SERVER_LLM(5)、独立回环端口 8081、独立 llama-server 实例。
+// 问答复用 chat_message 流程单，记忆归客户端 a11_llm.db，服务器不建记忆库。
+
+/// 服务器定制大模型插件配置文件名（落在服务端安装目录，与客户端配置隔离）。
+pub const SERVER_LLM_PLUGIN_FILE: &str = "a11_server_llm.json";
+/// 服务器定制大模型代号：与客户端 `qwen3_1_7b` 区分，标明是服务端实例。
+pub const SERVER_LLM_MODEL_CODE: &str = "server_qwen3_1_7b";
+/// 服务器定制大模型显示名。
+pub const SERVER_LLM_MODEL_NAME: &str = "A11服务大模型 · Qwen3 1.7B";
+/// 服务器本机回环推理端口（避开客户端 8080）。
+pub const SERVER_LLM_DEFAULT_PORT: u16 = 8081;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServerLlmPluginView {
+    pub type_id: i64,
+    pub code: String,
+    pub name: String,
+    pub model_code: String,
+    pub model_name: String,
+    /// GGUF 权重文件名（与客户端同款 1.7B，服务端独立部署一份）。
+    pub gguf_file: String,
+    /// 服务端 llama-server 监听的本机回环端口。
+    pub port: u16,
+    /// 固定资源锚点 5 的 wire 串；客户端用它作会话目标与本地记忆分区键。
+    pub resource_id: String,
+    pub saved_at: i64,
+}
+
+pub fn default_server_llm_plugin() -> ServerLlmPluginView {
+    ServerLlmPluginView {
+        type_id: RESOURCE_TYPE_LLM,
+        code: "server_llm".to_string(),
+        name: "服务器定制大模型".to_string(),
+        model_code: SERVER_LLM_MODEL_CODE.to_string(),
+        model_name: SERVER_LLM_MODEL_NAME.to_string(),
+        gguf_file: DEFAULT_MODEL_FILE.to_string(),
+        port: SERVER_LLM_DEFAULT_PORT,
+        resource_id: crate::util::to_wire(RESOURCE_ID_SERVER_LLM.as_i64()),
+        saved_at: 0,
+    }
+}
+
+pub fn server_llm_plugin_file(dir: &Path) -> PathBuf {
+    dir.join(SERVER_LLM_PLUGIN_FILE)
+}
+
+/// 读取服务端大模型插件；无文件时返回默认插件（不擅自写盘）。
+pub fn load_server_llm_plugin(dir: &Path) -> Result<ServerLlmPluginView, String> {
+    let path = server_llm_plugin_file(dir);
+    if !path.is_file() {
+        return Ok(default_server_llm_plugin());
+    }
+    let text = fs::read_to_string(&path)
+        .map_err(|e| format!("读取服务器大模型插件失败：{e}"))?;
+    serde_json::from_str(&text)
+        .map_err(|e| format!("服务器大模型插件格式错误：{e}"))
+}
+
+/// 保存服务端大模型插件到服务端安装目录（与客户端插件文件互不覆盖）。
+pub fn save_server_llm_plugin(dir: &Path, view: &ServerLlmPluginView) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("创建服务端目录失败：{e}"))?;
+    fs::write(
+        server_llm_plugin_file(dir),
+        serde_json::to_string_pretty(view)
+            .map_err(|e| format!("序列化服务器大模型插件失败：{e}"))?,
+    )
+    .map_err(|e| format!("保存服务器大模型插件失败：{e}"))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LlmChatPluginView {
@@ -307,6 +379,34 @@ mod tests {
         assert_eq!(chat.installed_by, "pangu");
         assert_eq!(chat.model_code, SEMANTIC_MODEL_QWEN_4B);
         assert_eq!(chat.endpoint, LLM_CHAT_ENDPOINT);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn server_llm_plugin_is_separate_from_client() {
+        let def = default_server_llm_plugin();
+        assert_eq!(def.type_id, RESOURCE_TYPE_LLM);
+        assert_eq!(def.model_code, SERVER_LLM_MODEL_CODE);
+        assert_eq!(def.gguf_file, DEFAULT_MODEL_FILE);
+        assert_eq!(def.port, SERVER_LLM_DEFAULT_PORT);
+        assert_eq!(def.resource_id, crate::util::to_wire(RESOURCE_ID_SERVER_LLM.as_i64()));
+        // 与客户端设备派生 service_res_id 来源不同，绝不撞
+        let device_derived =
+            crate::DefaultTimeId::new(123456).to_id(crate::model::id::IdKind::Resource);
+        assert_ne!(RESOURCE_ID_SERVER_LLM.as_i64(), device_derived.as_i64());
+
+        let dir = std::env::temp_dir().join(format!("a11_server_llm_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        // 无文件时读默认，不写盘
+        assert_eq!(load_server_llm_plugin(&dir).unwrap(), def);
+        assert!(!server_llm_plugin_file(&dir).is_file());
+        let mut edited = def.clone();
+        edited.saved_at = 12345;
+        save_server_llm_plugin(&dir, &edited).unwrap();
+        assert_eq!(load_server_llm_plugin(&dir).unwrap(), edited);
+        // 与客户端插件文件互不覆盖
+        save_plugin(&dir, SEMANTIC_MODEL_QWEN_1_7B).unwrap();
+        assert_eq!(load_server_llm_plugin(&dir).unwrap(), edited);
         let _ = fs::remove_dir_all(&dir);
     }
 }

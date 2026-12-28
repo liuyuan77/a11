@@ -13,8 +13,8 @@ use crate::{DefaultId, DefaultTimeId};
 // 固定资源锚点 ID（包级 resource_id，2026-12-15 增量库合并定稿）
 // ============================================================
 //
-// 信息中心 / 资源调度中心 / 人事 / IT 各分配一个固定 ID，
-// kind = Resource(0x0002)、time = 1/2/3/4。它们是这几份「广义资源」在上层
+// 信息中心 / 资源调度中心 / 人事 / IT / 服务器定制大模型各分配一个固定 ID，
+// kind = Resource(0x0002)、time = 1/2/3/4/5。它们是这几份「广义资源」在上层
 // 归属 / 分发 / 接收比对中的真源：增量自带 resource_id = 「这是谁的货」，
 // 与 resources.owner_id（拥有者，随移交变）是两个维度。
 // int 编码 = (0x0002 << 48) | time。
@@ -22,10 +22,14 @@ use crate::{DefaultId, DefaultTimeId};
 // 2026-12-15 编号重排（配合 a11_chain.db 四链合并为单表 deltas、重新开天）：
 // info=1、schedule=2、hr=3、it=4。旧编号 1=identity、2=it 已废弃——旧链库
 // 归档保留、不迁移，新库空启动按本表写入。
+//
+// 2026-12-28 新增锚点 5：服务器定制大模型。与客户端按 device_id.time_bits()
+// 派生的 service_res_id 来源不同，专用于 A11服务侧按需拉起的大模型会话
+// （复用 chat_message 流程单承载问答，记忆归客户端）。
 
 /// 固定资源锚点：高位 = Resource kind(0x0002)，低位 = 序号。
 ///
-/// 这几份系统资源没有建立时间，低位是固定序号（1/2/3/4），不按时区解读。
+/// 这几份系统资源没有建立时间，低位是固定序号（1/2/3/4/5），不按时区解读。
 pub const fn fixed_resource_id(time: i64) -> Id {
     Id::from_raw(((IdKind::Resource as i64) << 48) | time)
 }
@@ -38,6 +42,12 @@ pub const RESOURCE_ID_SCHEDULE: Id = fixed_resource_id(2);
 pub const RESOURCE_ID_HR: Id = fixed_resource_id(3);
 /// IT 资源库固定资源 ID（序号 = 4，旧值 2 已废弃）。
 pub const RESOURCE_ID_IT: Id = fixed_resource_id(4);
+/// 服务器定制大模型固定资源 ID（序号 = 5，2026-12-28 定调）。
+///
+/// 与客户端 `TimeId::from_id(device_id).to_id(IdKind::Resource)` 派生出的
+/// `service_res_id` 分开：服务器侧定制模型专用，前端设备聊天界面用它作
+/// 会话目标，问答复用 `chat_message` 流程单，记忆仍归客户端本地库。
+pub const RESOURCE_ID_SERVER_LLM: Id = fixed_resource_id(5);
 
 /// 兼容别名：资源调度中心锚点（见 [`RESOURCE_ID_SCHEDULE`]）。
 /// 保留此名只减小调用面改动；新代码一律用 `RESOURCE_ID_SCHEDULE`。

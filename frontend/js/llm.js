@@ -1,13 +1,21 @@
 /* ============================================================
    设备大模型聊天插件（工具列「大模型」）
    ------------------------------------------------------------
-   走 A11 桌面本机命令 llm_status / llm_history / llm_chat，
-   模型请求只到 127.0.0.1 回环，不经过A11服务、不写流程单。
-   记忆按发问人 + service_res_id 落本机 a11_llm.db。
+   双目标：
+   - local：本机回环 127.0.0.1:8080（llm_chat），不经A11服务；
+   - server：服务器定制大模型（锚点 5，llm_server_chat），经
+     A11 SendMessage 走 chat_message 流程单，服务器按需拉起独立
+     1.7B 实例（8081）并用回程签收闭环，服务器不建记忆库。
+   两端记忆统一按发问人 + service_res_id 落客户端 a11_llm.db。
    ============================================================ */
+
+// 服务器定制大模型固定资源锚点 5 = (0x0002 << 48) | 5；< 2^53，JS 安全整数
+const SERVER_LLM_RES_ID = 562949953421317;
 
 const LlmChat = {
   status: null,
+  serverStatus: null,
+  target: 'local',       // 'local' 本机回环 | 'server' 服务器定制大模型
   msgs: [],
   busy: false,
   mdSeq: 0,
@@ -86,6 +94,8 @@ const LlmChat = {
     if (devList) devList.addEventListener('click', e => {
       const label = e.target.closest('[data-toggle]');
       if (label) { this.toggleDir(label.dataset.toggle); return; }
+      const entry = e.target.closest('.list-item[data-target]');
+      if (entry) { this.selectTarget(entry.dataset.target); return; }
       const item = e.target.closest('.list-item[data-dev]');
       if (item) this.selectDevice(item.dataset.dev);
     });
@@ -147,30 +157,68 @@ const LlmChat = {
   async refresh() {
     try {
       this.status = await this.invoke('llm_status');
-      this.renderStatus();
       if (this.status && this.status.state === 'ready') this.clearRetry();
       else this.scheduleRetry();
     } catch (e) {
       this.status = { state: 'unavailable', model_name: '—', endpoint: '—', hint: String(e) };
-      this.renderStatus();
       this.scheduleRetry();
     }
+    try {
+      const ev = await this.invoke('llm_server_status');
+      this.serverStatus = {
+        state: ev && ev.state ? ev.state : 'unavailable',
+        endpoint: (ev && ev.endpoint) || '',
+        model_name: (ev && ev.model_name) || 'A11服务大模型',
+        hint: (ev && ev.hint) || ''
+      };
+    } catch (e) {
+      this.serverStatus = { state: 'unavailable', model_name: 'A11服务大模型', hint: String(e) };
+    }
+    this.renderStatus();
+  },
+
+  stateTextOf(s) {
+    return s && s.state === 'ready' ? '就绪'
+      : (s && s.state === 'stopped' ? '未启动（发消息自动拉起）' : '不可用');
   },
 
   renderStatus() {
     const s = this.status || {};
-    const stateText = s.state === 'ready' ? '就绪' : (s.state === 'stopped' ? '未启动（发消息自动拉起）' : '不可用');
-    const detail = stateText === '不可用' && s.hint ? ` · ${String(s.hint).slice(0, 80)}` : '';
+    const ss = this.serverStatus || {};
+    const stateText = this.stateTextOf(s);
+    const serverText = this.stateTextOf(ss);
+    const detail = serverText === '不可用' && ss.hint ? ` · ${String(ss.hint).slice(0, 80)}` : '';
     this.renderDeviceTree();
     const meta = $('llm-meta');
     const dev = this.selectedDevice;
     if (meta) {
-      meta.textContent = dev
-        ? `${s.model_name || '设备大模型'} · 本机回环 · 通讯录设备：${dev.brand_model || dev.terminal_kind || dev.id}（${this.ownerName(dev.owner)}）`
-        : `${s.model_name || '设备大模型'} · ${s.endpoint || ''} · ${stateText}${detail} · 本机回环，不经A11服务`;
+      if (this.target === 'server') {
+        meta.textContent = `${ss.model_name || 'A11服务大模型'} · ${ss.endpoint || ''} · ${serverText}${detail} · A11流程单通道，记忆保存在本机`;
+      } else if (dev) {
+        meta.textContent = `${s.model_name || '设备大模型'} · 本机回环 · 通讯录设备：${dev.brand_model || dev.terminal_kind || dev.id}（${this.ownerName(dev.owner)}）`;
+      } else {
+        meta.textContent = `${s.model_name || '设备大模型'} · ${s.endpoint || ''} · ${stateText} · 本机回环，不经A11服务`;
+      }
     }
     const title = $('llm-title');
-    if (title) title.textContent = `设备大模型聊天 · ${s.model_name || ''}`;
+    if (title) {
+      const name = this.target === 'server'
+        ? (ss.model_name || 'A11服务大模型')
+        : (s.model_name || '设备大模型');
+      title.textContent = `设备大模型聊天 · ${name}`;
+    }
+  },
+
+  /** 切换本机 / 服务器定制大模型：各自独立记忆分区，切换即刷新历史 */
+  async selectTarget(target) {
+    if (target !== 'local' && target !== 'server') return;
+    if (this.target === target) return;
+    this.target = target;
+    this.selectedDevice = null;
+    this.scrollTop = null;
+    this.renderDeviceTree();
+    this.renderStatus();
+    await this.loadHistory();
   },
 
   /** 读取本机 IT 源库设备，构建与聊天界面同构的树形设备通讯录 */
@@ -200,6 +248,7 @@ const LlmChat = {
   selectDevice(id) {
     const dev = this.devices.find(d => String(d.id) === String(id)) || null;
     this.selectedDevice = dev;
+    this.target = 'local';   // 设备条目仅展示通讯录信息，聊天仍走本机推理
     this.renderDeviceTree();
     this.renderStatus();
   },
@@ -239,14 +288,26 @@ const LlmChat = {
     const devices = this.devices || [];
     const countEl = $('llm-device-count');
     if (countEl) countEl.textContent = devices.length ? `${devices.length} 台` : '';
-    // 顶部固定：本机大模型推理入口
-    let html = `<div class="list-item${this.selectedDevice ? '' : ' active'}" data-local="1">
+    const ss = this.serverStatus || {};
+    const serverStateText = this.stateTextOf(ss);
+    const localActive = this.target === 'local' && !this.selectedDevice;
+    const serverActive = this.target === 'server';
+    // 顶部固定：本机大模型 / 服务器定制大模型两个独立入口（锚点 5，独立记忆分区）
+    let html = `<div class="list-item${localActive ? ' active' : ''}" data-target="local">
       <div class="avatar">◈</div>
       <div class="li-main">
         <div class="li-title">本机大模型 · ${esc(s.model_name || '—')}</div>
         <div class="li-sub">${esc((s.endpoint || '—') + ' · ' + stateText)}</div>
       </div>
       <span class="dot ${s.state === 'ready' ? 'on' : ''}"></span>
+    </div>
+    <div class="list-item${serverActive ? ' active' : ''}" data-target="server" title="服务器定制大模型 · 走A11流程单，记忆保存在本机">
+      <div class="avatar">▣</div>
+      <div class="li-main">
+        <div class="li-title">${esc(ss.model_name || 'A11服务大模型')}</div>
+        <div class="li-sub">${esc((ss.endpoint || '—') + ' · ' + serverStateText)}</div>
+      </div>
+      <span class="dot ${ss.state === 'ready' ? 'on' : ''}"></span>
     </div>`;
     if (devices.length) {
       // 与聊天界面同一棵部门树：按责任人主部门把设备挂到对应部门节点下
@@ -297,7 +358,9 @@ const LlmChat = {
 
   async loadHistory(toBottom = false) {
     try {
-      this.msgs = await this.invoke('llm_history', { userId: this.userId() }) || [];
+      const args = { userId: this.userId() };
+      if (this.target === 'server') args.serviceResId = SERVER_LLM_RES_ID;
+      this.msgs = await this.invoke('llm_history', args) || [];
       this.render(toBottom);
     } catch (e) {
       this.msgs = [];
@@ -318,7 +381,10 @@ const LlmChat = {
     box.innerHTML = this.msgs.map(m => {
       const mine = m.role === 'user';
       const who = mine ? '我' : '◈';
-      const whoName = mine ? '我' : (this.status && this.status.model_name ? this.status.model_name : '设备大模型');
+      const aiName = this.target === 'server'
+        ? ((this.serverStatus && this.serverStatus.model_name) || 'A11服务大模型')
+        : ((this.status && this.status.model_name) || '设备大模型');
+      const whoName = mine ? '我' : aiName;
       const time = (m.time_text || '').slice(11) || '';
       const pending = m.seq < 0;
       const id = pending ? '' : 'llm-' + m.seq;
@@ -370,8 +436,9 @@ const LlmChat = {
     this.msgs.push({ seq: -2, role: 'assistant', content: '正在思考…', time_text: '' });
     this.render(true);
     try {
-      await this.invoke('llm_chat', { userId: this.userId(), content: text });
-      await this.loadHistory(true);   // 以本机记忆库为准，回显提问与完整回复
+      const cmd = this.target === 'server' ? 'llm_server_chat' : 'llm_chat';
+      await this.invoke(cmd, { userId: this.userId(), content: text });
+      await this.loadHistory(true);   // 以客户端本机记忆库为准，回显提问与完整回复
       await this.refresh();
     } catch (e) {
       toast(String(e), 'err');

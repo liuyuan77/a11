@@ -230,6 +230,8 @@ pub(crate) fn handle_msg(
         ClientMsg::IdCardQuery {} => api_admin::idcard_query(state, session),
         // 单人信息录入：网页端没有 Excel 导入，一个人一个人新建并检查严密
         ClientMsg::CreateUser { .. } => api_admin::create_user(state, session, &msg),
+        // 服务器定制大模型状态查询（只读，不拉起推理进程）
+        ClientMsg::ServerLlmStatus {} => api_chat::server_llm_status(state),
     }
 }
 

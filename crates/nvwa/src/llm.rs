@@ -352,7 +352,7 @@ pub fn history(user_id: i64, service_res_id: i64, limit: usize) -> Result<Vec<Ll
     Ok(out)
 }
 
-fn append_message(
+pub(crate) fn append_message(
     user_id: i64,
     service_res_id: i64,
     model: &str,
@@ -406,7 +406,7 @@ fn bounded_history(user_id: i64, service_res_id: i64) -> Result<Vec<LlmMessage>,
     Ok(picked)
 }
 
-fn delete_message(seq: i64) {
+pub(crate) fn delete_message(seq: i64) {
     if let Ok(conn) = open_db() {
         let _ = conn.execute("DELETE FROM messages WHERE seq = ?1", params![seq]);
     }

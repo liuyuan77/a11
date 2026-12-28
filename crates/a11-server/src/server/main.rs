@@ -49,6 +49,7 @@ mod api_chat;
 mod api_flow;
 mod api_migration;
 mod flow_engine;
+mod llm;
 mod api_resource;
 mod api_sync;
 mod api_md;
@@ -335,5 +336,6 @@ async fn run() -> Result<()> {
     } else {
         bootlog::log_line("[A11服务] 已优雅关停");
     }
+    llm::stop_service();
     Ok(())
 }
