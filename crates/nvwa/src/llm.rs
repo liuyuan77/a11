@@ -31,6 +31,10 @@ const HISTORY_MAX_CHARS: usize = 1600;
 const MAX_TOKENS: u32 = 384;
 const CHAT_TIMEOUT_MS: u64 = 240_000;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// 固定身份锚定：1.7B 小模型无 system 角色时易把上一轮话题主语误当成"我"，
+/// 或复述旧模型历史里的参数幻觉；每轮请求前置此消息收口身份与事实边界。
+const SYSTEM_PROMPT: &str = "你是 A11 桌面的本地 AI 助手，基于通义千问 Qwen3 1.7B（Q4_K_M）模型，运行在用户本机设备上，不联网。请简明、准确地回答用户问题；不要误把上一轮对话中的普通名词当成自己的身份，也不要编造模型参数或能力。";
+const TEMPERATURE: f32 = 0.4;
 
 static LLM_CHILD: Mutex<Option<Child>> = Mutex::new(None);
 static LAST_FAIL: Mutex<Option<Instant>> = Mutex::new(None);
@@ -408,6 +412,24 @@ fn delete_message(seq: i64) {
     }
 }
 
+/// 构造推理请求体：固定身份锚定 + 有界历史 + 低温度，抑制小模型身份漂移与事实幻觉。
+fn chat_body(model_name: &str, history: Vec<LlmMessage>) -> serde_json::Value {
+    let mut payload_msgs = Vec::with_capacity(history.len() + 1);
+    payload_msgs.push(serde_json::json!({"role": "system", "content": SYSTEM_PROMPT}));
+    for m in history {
+        payload_msgs.push(serde_json::json!({"role": m.role, "content": m.content}));
+    }
+    serde_json::json!({
+        "model": model_name,
+        "messages": payload_msgs,
+        "stream": false,
+        "temperature": TEMPERATURE,
+        "max_tokens": MAX_TOKENS,
+        // Qwen3.5 模板默认开启思考链，content 会长时间为空；关闭后直接输出正文。
+        "chat_template_kwargs": { "enable_thinking": false }
+    })
+}
+
 /// 一次本机对话：先落提问（防丢）→ 按需拉起 → 有界历史请求 → 回复落盘；失败回滚该提问。
 pub fn chat(user_id: Option<i64>, content: &str) -> Result<LlmMessage, String> {
     let text = content.trim();
@@ -424,19 +446,7 @@ pub fn chat(user_id: Option<i64>, content: &str) -> Result<LlmMessage, String> {
         ensure_service()?;
         // 3) 拼有界历史（模型服务无状态；含刚落盘的这条提问）
         let history = bounded_history(user_id, service_res_id)?;
-        let mut payload_msgs = Vec::with_capacity(history.len());
-        for m in history {
-            payload_msgs.push(serde_json::json!({"role": m.role, "content": m.content}));
-        }
-        let body = serde_json::json!({
-            "model": model_name,
-            "messages": payload_msgs,
-            "stream": false,
-            "temperature": 0.7,
-            "max_tokens": MAX_TOKENS,
-            // Qwen3.5 模板默认开启思考链，content 会长时间为空；关闭后直接输出正文。
-            "chat_template_kwargs": { "enable_thinking": false }
-        });
+        let body = chat_body(&model_name, history);
         let url = format!("http://{}/v1/chat/completions", endpoint());
         let resp = client(CHAT_TIMEOUT_MS)
             .post(&url)
@@ -494,5 +504,27 @@ mod tests {
         let s = status();
         assert_eq!(s.endpoint, "127.0.0.1:8080");
         assert!(["ready", "stopped", "unavailable"].contains(&s.state.as_str()));
+    }
+
+    #[test]
+    fn chat_body_anchors_identity_before_history() {
+        let history = vec![LlmMessage {
+            seq: 1,
+            role: "user".into(),
+            content: "你是谁".into(),
+            model: "qwen3_1_7b".into(),
+            created_at: 0,
+            time_text: String::new(),
+        }];
+        let body = chat_body("Qwen3-1.7B-Q4_K_M.gguf", history);
+        assert_eq!(body["model"], "Qwen3-1.7B-Q4_K_M.gguf");
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert!(body["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Qwen3 1.7B"));
+        assert_eq!(body["messages"][1]["content"], "你是谁");
+        assert_eq!(body["temperature"], TEMPERATURE);
+        assert_eq!(body["max_tokens"], MAX_TOKENS);
     }
 }
