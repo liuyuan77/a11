@@ -21,7 +21,7 @@ async function syncContent() {
 
   for (const src of CONTENT_ANCHORS) {
     // 装载按设备蓝本：本机副本只有一份，以「这台机器给谁用」为准，不随登录人变。
-    // 登录人的可读范围只影响展示（scopeAllowed），不影响这里拉什么。
+    // 展示/编辑入口按 scopeAllowed（read_resources 已由服务器取设备∩本人交集）。
     if (typeof deviceAllows === 'function' && !deviceAllows(src.id)) continue;
     try {
       const cur = await tauri.invoke('content_cursor', { resourceId: src.id });

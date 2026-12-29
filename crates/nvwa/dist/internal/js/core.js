@@ -5,10 +5,11 @@
    ============================================================ */
 
 /* ---------- A11 客户端内部页面：代码端通讯通道 ----------
-   设备验证越过分水岭后，A11 客户端加载本地打包的页面并注入 window.__A11_INTERNAL__=true。
-   此时 invoke / takeEvents 不再走浏览器 fetch（本地页面 origin 与服务器不同、
-   拿不到 HttpOnly 会话 cookie），而是经 Tauri command → Rust 桥 → 服务器，
-   cookie 由 Rust cookie jar 维护。外链网页壳该标记为 false，行为完全不变。 */
+   桌面端登录通道 3 改 2：不再有外链网页壳，启动即加载本地打包的页面并注入
+   window.__A11_INTERNAL__=true。此时 invoke / takeEvents 不再走浏览器 fetch
+   （本地页面 origin 与服务器不同、拿不到 HttpOnly 会话 cookie），而是经
+   Tauri command → Rust 桥 → 服务器，cookie 由 Rust cookie jar 维护，
+   登录设备身份也只由后端决定。纯浏览器网页版该标记为 false，走 fetch。 */
 const INTERNAL = typeof window !== 'undefined' && window.__A11_INTERNAL__ === true;
 
 /* ---------- A11 离线版：隐藏背景舞台的「配套工具」下载区 ----------

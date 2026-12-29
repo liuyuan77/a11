@@ -62,13 +62,12 @@ $('btn-login').onclick = async () => {
     }
     // 应用并持久化折叠区里的服务器地址；留空 = 同源直连当前服务器
     setApiBase($('server').value);
-    // 设备身份是登录的必要条件（用户 2026-12-07 定调）：A11桌面壳注入 MachineGuid，
-    // 浏览器直连没有这个值，A11服务会拒绝登录。
-    const dev = (typeof window !== 'undefined' && window.__A11_MACHINE_GUID__) || '';
+    // 登录通道 3 改 2（用户 2026-12-29 定调）：前端不传设备身份。
+    // 桌面端由 Rust 桥按认证结果注入（已认证真实 GUID / 未认证空 guid → Terminal:0），
+    // 网页版无 guid → 服务器同样回落 Terminal:0 保底设备（只读，仅可提交确认）。
     await invokeEvents('login', {
       id: $('user').value.replace(/[\s\-]/g, '').trim(),
-      password: $('pass').value,
-      machineGuid: dev
+      password: $('pass').value
     });
     // 成功后由 app.js 的 ready 事件切换界面
   } catch (e) {

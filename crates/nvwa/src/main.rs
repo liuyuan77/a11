@@ -1,29 +1,22 @@
 //! a11：本地桌面客户端。
 //!
-//! # 定位（2026-12-02 用户定调：设备验证是否决权，不是准入证）
+//! # 定位（2026-12-29 用户定调：登录通道 3 改 2）
 //!
-//! 两态由「离线约定时间」决定，方向是反过来的：
+//! 桌面端只有一种主窗：本地打包的内部页面（`dist/internal/`），所有与 A11 服务的
+//! 通讯一律经 Tauri command → Rust `Bridge`（reqwest + cookie jar）发出，
+//! **不再有外链网页壳，也不再有前端直连服务器的登录可能**。
 //!
-//! - **约定时间内**（本地有未过期凭据）：**直接起 APP 端**（内部页面，离线模式），
-//!   不等服务器验证；凭据来自上一次在线认证，落盘 `a11_grant.json`。
-//! - **超过约定时间 / 无凭据**：退回网页版（外链壳——`WebviewUrl::External`
-//!   直连服务器，浏览器管 cookie，登录与主界面复用服务器网页）。
-//! - **心跳保此**：APP 端后台定时探测服务器；在线即重新获取认证、续期凭据；失联
-//!   不算否决，约定时间内继续用 APP 端；服务器明确否决设备或凭据超时则切断，
-//!   退回网页版。
+//! 登录设备身份只有两态：
+//! - 已认证设备（confirmed，拥有人/被授权人）→ 后端随登录带真实 `machine_guid`，
+//!   服务器认定真实终端 id，可签发离线凭据；
+//! - 未认证（网页直连 / 未握手 / 待确认 / 异常 / 未授权）→ 后端以空 guid 登录，
+//!   服务器回落 `Terminal:0` 保底设备（Pending，只读 + 仅可提交 IT 确认）。
 //!
-//! 设备验证的分水岭语义保留，但用途改为「否决」：confirmed 才有资格签发/续期
-//! 离线凭据，pending / builtin 一律不签发。内部页面加载本地打包的前端
-//! （`dist/internal/`），此后 `invoke` / `takeEvents` 走 Tauri command → Rust 桥
-//! 直连服务器，cookie 由 Rust cookie jar 维护。
+//! `terminal_hello` / `submit_flow` 仍带真实机器指纹，与登录身份分离，
+//! 让新设备能自行提交 IT 确认流程；离线约定时间内可直接读取本机通讯录副本。
 //!
 //! 设置窗口始终是本地页面，服务器网址保存在 exe 同目录的 `a11_settings.json`。
-//!
-//! # 两种通讯通道
-//!
-//! - 外链壳：前端 fetch → 服务器（浏览器 cookie）；
-//! - 内部页面：前端 `window.__A11_INTERNAL__` → Tauri `bridge_cmd` / `bridge_events`
-//!   → Rust reqwest + cookie jar → 服务器。前端一份代码两用，按标记分流。
+//! 网页版（纯浏览器）沿用前端 fetch，与桌面端共用同一份登录页与主界面。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -41,7 +34,7 @@ mod plugin;
 mod plugin_sync;
 
 use bridge::{AppRuntime, Bridge, DeviceVerdict};
-use offline::{days_to_ms, decide_beat, decide_start, BeatAction, OfflineGrant, Probe, StartMode, DEFAULT_VALID_DAYS};
+use offline::{days_to_ms, OfflineGrant, DEFAULT_VALID_DAYS};
 use a11_terminal::CollectedData;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -52,8 +45,9 @@ use std::sync::{Mutex, OnceLock};
 /// 本机指纹只采集一次（PowerShell 有成本），壳与后续握手共用同一份结果。
 static LOCAL_TERMINAL: OnceLock<CollectedData> = OnceLock::new();
 
-/// 心跳只允许一条：start / recheck 都可能触发进 APP 端，避免重复探测。
+/// 设备线只允许一条：改设置时递增 epoch，旧线在下一次唤醒时自行退出。
 static HEARTBEAT_RUNNING: AtomicBool = AtomicBool::new(false);
+static DEVICE_LOOP_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn local_terminal() -> &'static CollectedData {
     LOCAL_TERMINAL.get_or_init(a11_terminal::collect)
 }
@@ -162,98 +156,49 @@ fn normalize_url(input: &str) -> Result<String, String> {
     Ok(url)
 }
 
-/// 主窗（internal / main 两态）建窗串行锁：防止托盘连点并发建出两个主窗。
+/// 主窗建窗串行锁：防止托盘连点并发建出两个主窗。
 static MAIN_WINDOW_LOCK: Mutex<()> = Mutex::new(());
 
-/// 任一主窗已存在则只显示聚焦，绝不另建新窗（托盘「打开 A11」的单窗口径）。
+/// 主窗已存在则只显示聚焦，绝不另建新窗（托盘「打开 A11」的单窗口径）。
 fn focus_existing_main(app: &AppHandle) -> bool {
-    for label in ["internal", "main"] {
-        if let Some(w) = app.get_webview_window(label) {
-            let _ = w.show();
-            let _ = w.set_focus();
-            return true;
-        }
+    if let Some(w) = app.get_webview_window("internal") {
+        let _ = w.show();
+        let _ = w.set_focus();
+        return true;
     }
     false
 }
 
-/// 打开（或聚焦）主窗口：WebView 直连服务器，前端完全复用（用当前设置）。
+/// 打开（或聚焦）内部主窗：桌面端唯一主窗，所有服务器通讯由 Rust 桥转发。
+/// 登录页与网页版共用同一份前端；设备身份只由后端在 bridge_cmd 决定，
+/// 页面不再注入 __A11_MACHINE_GUID__，前端无从发起直连登录。
 fn open_main(app: &AppHandle) -> Result<(), String> {
-    open_main_url(app, &Settings::load())
+    enter_internal_mode(app)
 }
 
-/// 打开（或聚焦）外链网页壳，明确使用传入的设置（心跳回退时避免重读磁盘）。
-fn open_main_url(app: &AppHandle, s: &Settings) -> Result<(), String> {
+fn enter_internal_mode(app: &AppHandle) -> Result<(), String> {
     let _guard = MAIN_WINDOW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if focus_existing_main(app) {
         return Ok(());
     }
-    if s.server_url.is_empty() {
-        open_settings_window(app);
-        return Ok(());
-    }
-    let url = Url::parse(&s.server_url)
-        .map_err(|e| format!("设置的地址无效（{}）：{e}", s.server_url))?;
-    // 网页版也要有设备身份：每次页面加载/导航都补注入（eval 不跨导航保留），
-    // 否则登录会被A11服务当成「浏览器直连」直接拒绝。
-    let guid = local_terminal().machine_guid.clone();
-    let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-        .title("A11 合一")
-        .inner_size(1180.0, 780.0)
-        .min_inner_size(900.0, 600.0)
-        .on_page_load(move |w, _payload| {
-            let lit = serde_json::to_string(&guid).unwrap_or_else(|_| "\"\"".to_string());
-            let _ = w.eval(&format!("window.__A11_MACHINE_GUID__ = {lit};"));
-        });
+    let s = Settings::load();
+    let init = "window.__A11_INTERNAL__ = true;";
+    let mut builder = WebviewWindowBuilder::new(
+        app,
+        "internal",
+        WebviewUrl::App("internal/index.html".into()),
+    )
+    .title("A11 合一")
+    .inner_size(1180.0, 780.0)
+    .min_inner_size(900.0, 600.0)
+    // 注入标记：前端 core.js 据此把 invoke/takeEvents 切到代码端通道。
+    .initialization_script(init);
     if s.trust_self_signed {
-        // WebView2 启动参数放行自签证书；默认参数一并保留（关闭部分系统 UI 接管）
         builder = builder.additional_browser_args(
             "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --ignore-certificate-errors --no-sandbox",
         );
     }
     builder.build().map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-/// 进入内部页面模式（越过设备验证后的"另一个时间"）：
-/// 先建/显示内部窗，再关外链壳。顺序很重要——先建内部窗，
-/// 关外链 main 时 `internal_exists == true`，关闭事件才不会误判为退出。
-fn enter_internal_mode(app: &AppHandle) -> Result<(), String> {
-    let _guard = MAIN_WINDOW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(w) = app.get_webview_window("internal") {
-        let _ = w.show();
-        let _ = w.set_focus();
-    } else {
-        let s = Settings::load();
-        // 注入标记 + 本机 MachineGuid：前端 core.js 据此切代码端通道，
-        // 登录、设备确认与资源绑定都用同一个 machine_guid（浏览器直连没有这个值，
-        // A11服务会直接拒绝登录）。
-        let dev = local_terminal().machine_guid.clone();
-        let init = format!(
-            "window.__A11_INTERNAL__ = true; window.__A11_MACHINE_GUID__ = {};",
-            serde_json::to_string(&dev).unwrap_or_else(|_| "\"\"".to_string())
-        );
-        let mut builder = WebviewWindowBuilder::new(
-            app,
-            "internal",
-            WebviewUrl::App("internal/index.html".into()),
-        )
-        .title("A11 合一")
-        .inner_size(1180.0, 780.0)
-        .min_inner_size(900.0, 600.0)
-        // 注入标记：前端 core.js 据此把 invoke/takeEvents 切到代码端通道。
-        .initialization_script(&init);
-        if s.trust_self_signed {
-            builder = builder.additional_browser_args(
-                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --ignore-certificate-errors --no-sandbox",
-            );
-        }
-        builder.build().map_err(|e| e.to_string())?;
-    }
-    // 内部窗已就位，关掉外链网页壳。
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.close();
-    }
     Ok(())
 }
 
@@ -325,7 +270,6 @@ fn spawn_health_watch(app: AppHandle, label: String) {
             spawn_window_build("健康自愈重建主窗", move || {
                 let res = match lbl.as_str() {
                     "internal" => enter_internal_mode(&app3),
-                    "main" => open_main(&app3),
                     _ => Ok(()),
                 };
                 SELF_HEALING.store(false, Ordering::SeqCst);
@@ -363,20 +307,17 @@ fn show_render_error_dialog() {
 #[cfg(not(windows))]
 fn show_render_error_dialog() {}
 
-/// 后台握手：异步采指纹 → 发 `terminal_hello` → 在线认可才签发离线凭据。
-/// 用于网页版首次取得离线资格（约定时间从零开始）。失败静默留在网页壳。
-/// 指纹采集有成本（PowerShell/WMI），放在本后台线程里做；OnceLock 保证只采一次。
-/// 网页版期间的设备线程：**后台提交 + 等 IT 确认**（用户 2026-12-06 定调）。
-///
-/// 一轮循环做两件事：
-/// 1. `terminal_hello` —— 未确认时服务器只把本机放进待确认暂存并回 `pending`；
-/// 2. 未确认就把采集增量**从页面里发出去**（`fetch` 由 webview 执行，自带登录
-///    cookie）——等价于「第一登录人在后台提交终端数据给 IT 拥有者」。
-///    未登录时A11服务拒绝，脚本静默，下一轮再试；登录后自然成功。
-///
-/// 一旦拿到 `confirmed`（IT 确认入库）→ 签发离线凭据（约定时长来自设置页）
-/// → 切到离线版（APP 端）并启动心跳。约定时间过了仍会退回网页版重新认证。
-fn spawn_device_check(app: AppHandle, s: Settings) {
+/// 后台设备线（登录通道 3 改 2）：指纹只采一次（OnceLock），全程经 Rust 桥通讯。
+/// - `terminal_hello` 始终带真实 `machine_guid`（IT 认定新设备的唯一依据）；
+/// - `confirmed` → 签发/续期离线凭据、落设备 id，按健康度退避心跳；
+/// - 未认证 → 清凭据、以 Terminal:0 保底身份继续用内部页登录，
+///   并在登录后经同一 Rust 桥（共享 cookie jar）提交 IT 确认流程。
+/// 桌面端不再往页面注入 JS、不再有前端 fetch 直连服务器的可能。
+fn spawn_device_loop(app: AppHandle, s: Settings) {
+    if HEARTBEAT_RUNNING.swap(true, Ordering::SeqCst) {
+        return; // 只允许一条设备线
+    }
+    let epoch = DEVICE_LOOP_EPOCH.load(Ordering::SeqCst);
     std::thread::spawn(move || {
         let fp = local_terminal();
         eprintln!(
@@ -387,91 +328,102 @@ fn spawn_device_check(app: AppHandle, s: Settings) {
                 "MachineGuid 已就绪"
             }
         );
-        // 提交节奏：首次立即，其后每 6 轮（约 60s）重提一次——换人登录后A11服务
-        // 会把「提交人」更新成新的第一登录人，IT 看到的默认归属跟着变。
-        let mut tick: u32 = 0;
-        loop {
-            tick = tick.wrapping_add(1);
-            let bridge = match Bridge::new(&s.server_url, s.trust_self_signed) {
-                Ok(b) => b,
-                Err(e) => {
-                    eprintln!("[a11] 建桥失败（留在网页版）：{e}");
-                    return;
+        let bridge = match Bridge::new(&s.server_url, s.trust_self_signed) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("[a11] 建桥失败：{e}");
+                if DEVICE_LOOP_EPOCH.load(Ordering::SeqCst) == epoch {
+                    HEARTBEAT_RUNNING.store(false, Ordering::SeqCst);
                 }
-            };
+                return;
+            }
+        };
+        // 与 bridge_cmd 共享同一桥（含 cookie jar），登录后 submit_flow 才能带上会话。
+        if DEVICE_LOOP_EPOCH.load(Ordering::SeqCst) != epoch {
+            return; // 设置已变更，让新线接管
+        }
+        app.state::<AppRuntime>().set_bridge(bridge.clone());
+        let mut interval_ms = 10_000; // 未认证 10s 高频重试；确认后转 60s 起步并退避
+        let mut last_terminal_id: Option<String> = None;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(interval_ms));
+            if DEVICE_LOOP_EPOCH.load(Ordering::SeqCst) != epoch {
+                return; // 旧线退出，不重置新线的运行标记
+            }
+            let now = a11::util::datetime_i64();
             let verdict = match bridge.verify_device(&fp.client_msg()) {
                 Ok(v) => v,
                 Err(e) => {
-                    // 网络抖动不算否决：留在网页版，稍后重试。
-                    eprintln!("[a11] 设备验证失败（稍后重试）：{e}");
-                    std::thread::sleep(std::time::Duration::from_secs(10));
+                    // 失联不算否决：保持内部页，离线登录仍可用本地副本。
+                    eprintln!("[a11] 设备握手失联（稍后重试）：{e}");
+                    interval_ms = 10_000;
                     continue;
                 }
             };
             if verdict.approved {
-                // IT 已确认：签发离线凭据（约定时间起算），切离线版。
-                let now = a11::util::datetime_i64();
-                let grant =
-                    OfflineGrant::issue(&verdict, &s.server_url, days_to_ms(s.offline_valid_days), now);
+                persist_device_id(&verdict);
+                let grant = OfflineGrant::issue(
+                    &verdict,
+                    &s.server_url,
+                    days_to_ms(s.offline_valid_days),
+                    now,
+                );
                 if let Err(e) = grant.save() {
                     eprintln!("[a11] 保存离线凭据失败：{e}");
-                    return;
                 }
-                eprintln!(
-                    "[a11] IT 已确认（terminal={}），按约定 {} 天切离线版",
-                    verdict.terminal_id, s.offline_valid_days
-                );
-                grant_ready(&app, bridge, verdict, s);
-                return;
+                let healthy = last_terminal_id
+                    .as_deref()
+                    .map_or(true, |id| id == verdict.terminal_id)
+                    && !verdict.review
+                    && verdict.offline_allowed;
+                last_terminal_id = Some(verdict.terminal_id.clone());
+                interval_ms = if last_terminal_id.is_some() && healthy && interval_ms > HEARTBEAT_BASE_MS {
+                    next_heartbeat_interval(interval_ms, true, s.offline_valid_days)
+                } else {
+                    HEARTBEAT_BASE_MS
+                };
+                app.state::<AppRuntime>().set_verdict(verdict);
+                eprintln!("[a11] 设备已确认，心跳下次间隔 {}ms", interval_ms);
+            } else {
+                eprintln!("[a11] 设备未认证（status={}）：以 Terminal:0 保底运行", verdict.status);
+                OfflineGrant::clear();
+                app.state::<AppRuntime>().set_verdict(verdict.clone());
+                interval_ms = 10_000;
+                last_terminal_id = None;
+                submit_device_via_bridge(&app, fp, &verdict.terminal_id);
             }
-            // 网页版里也要知道本机设备 id：IT 在网页版确认设备、用户勾选资源绑定
-            // 都要用它（页面导航会丢全局变量，所以每轮补一次）。
-            inject_machine_guid(&app, &fp.machine_guid.to_wire());
-            // 未确认：后台提交（pending / builtin 都提交，兜底设备A11服务会拒）。
-            if tick == 1 || tick % 6 == 0 {
-                submit_device_via_page(&app, fp, &verdict.terminal_id);
-            }
-            std::thread::sleep(std::time::Duration::from_secs(10));
         }
     });
 }
 
-/// 把本机 MachineGuid 注入网页版上下文（页面导航后需要重注入）。
-///
-/// 注入的是 **GUID** 而不是终端 id：登录、设备确认、资源绑定用的是同一个
-/// `machine_guid`（机器身份），三者必须同口径（用户 2026-12-07 定调）。
-fn inject_machine_guid(app: &AppHandle, machine_guid: &str) {
-    let Some(w) = app.get_webview_window("main") else { return };
-    let lit = serde_json::to_string(machine_guid).unwrap_or_else(|_| "\"\"".to_string());
-    let _ = w.eval(&format!("window.__A11_MACHINE_GUID__ = {lit};"));
-}
-
-/// 在网页版窗口里执行一次提交（页面自带会话 cookie，身份就是当前登录人）。
-///
-/// 不在页面里改任何 UI：未登录时 `/api/cmd` 直接拒绝，脚本静默吞掉错误，
-/// 下一轮再试。这样「后台收集、后台发送」对用户完全无感。
-fn submit_device_via_page(app: &AppHandle, fp: &CollectedData, terminal_id: &str) {
+/// 经 Rust 桥提交 IT 确认流程（真实 machine_guid + 登录人 cookie，绝不走页面 JS）。
+/// 未登录时服务器返回拒绝，静默忽略，下一轮或下次登录成功后重试。
+fn submit_device_via_bridge(app: &AppHandle, fp: &CollectedData, terminal_id: &str) {
     let Ok(tid) = terminal_id.parse::<i64>() else { return };
-    let Some(w) = app.get_webview_window("main") else { return };
     let block = fp.asset_block(tid, a11::util::datetime_i64());
     let body = serde_json::json!({
         "cmd": "submit_flow",
         "machine_guid": fp.machine_guid,
         "delta": block,
-    });
-    let js = format!(
-        "try{{fetch('/api/cmd',{{method:'POST',credentials:'include',\
-         headers:{{'Content-Type':'application/json'}},body:JSON.stringify({})}})\
-         .catch(function(){{}});}}catch(e){{}}",
-        body
-    );
-    if let Err(e) = w.eval(&js) {
-        eprintln!("[a11] 注入提交脚本失败：{e}");
+    })
+    .to_string();
+    match app.state::<AppRuntime>().with_bridge(|b| b.cmd(&body)) {
+        Ok(raw) => {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if v.get("ok") == Some(&serde_json::Value::Bool(false)) {
+                    let err = v.get("error").and_then(|e| e.as_str()).unwrap_or("未知错误");
+                    if !err.contains("登录") {
+                        eprintln!("[a11] 提交设备确认未受理：{err}");
+                    }
+                }
+            }
+        }
+        Err(e) => eprintln!("[a11] 提交设备确认失败（稍后重试）：{e}"),
     }
 }
 
 /// 设备确认后把服务器配发的 i64 设备 id 落盘到资源区（与离线凭据分离，不随凭据清除）。
-/// 只认 confirmed；pending/builtin 的预分配 id 不算真正身份，不写。失败只记日志，不影响登录。
+/// 只认 confirmed；Terminal:0 保底 id 不算真正身份，不写。失败只记日志，不影响登录。
 fn persist_device_id(verdict: &DeviceVerdict) {
     if !verdict.approved {
         return;
@@ -480,23 +432,6 @@ fn persist_device_id(verdict: &DeviceVerdict) {
         Ok(p) => eprintln!("[a11] 设备 id 已落本地：{}", p.display()),
         Err(e) => eprintln!("[a11] 设备 id 落盘失败（不影响登录）：{e}"),
     }
-}
-
-/// 凭据就位：把桥/结论装进运行时，切到 APP 端并启动心跳。
-fn grant_ready(app: &AppHandle, bridge: Bridge, verdict: DeviceVerdict, s: Settings) {
-    persist_device_id(&verdict);
-    let runtime = app.state::<AppRuntime>();
-    runtime.set_bridge(bridge);
-    runtime.set_verdict(verdict);
-    let app2 = app.clone();
-    spawn_window_build("凭据就位 → APP 端内部页", move || {
-        if let Err(e) = enter_internal_mode(&app2) {
-            eprintln!("[a11] 切换 APP 端失败：{e}");
-            health::log(&format!("切换 APP 端失败：{e}"));
-            return;
-        }
-        spawn_heartbeat(app2, s);
-    });
 }
 
 /// 正常心跳起步间隔：60000ms（1 分钟）。连续正常认可逐次翻倍，
@@ -512,104 +447,6 @@ fn next_heartbeat_interval(current_ms: u64, healthy: bool, offline_valid_days: i
     }
     let cap = (days_to_ms(offline_valid_days) / 2).max(HEARTBEAT_BASE_MS as i64) as u64;
     current_ms.saturating_mul(2).min(cap)
-}
-
-/// APP 端心跳（后台线程，全程不阻塞 UI）：定时探测服务器维持离线资格。
-/// - 在线认可 → 重新获取认证、续期凭据（Reset 约定时间），间隔翻倍；
-/// - 服务器明确否决 → 清凭据、切回网页版；
-/// - 失联 → 不算否决，约定时间内保持 APP 端，超时才切断，间隔复位 60000ms。
-/// 起步 60000ms；首次探测前先休眠一个起步间隔，之后按健康度退避/复位。
-fn spawn_heartbeat(app: AppHandle, s: Settings) {
-    if HEARTBEAT_RUNNING.swap(true, Ordering::SeqCst) {
-        return; // 已有一条心跳在跑
-    }
-    std::thread::spawn(move || {
-        let mut interval_ms = HEARTBEAT_BASE_MS;
-        let mut last_terminal_id: Option<String> = None;
-        loop {
-            std::thread::sleep(std::time::Duration::from_millis(interval_ms));
-
-            let now = a11::util::datetime_i64();
-            let grant = OfflineGrant::load();
-            // 一次握手拿到三态：失联(Err) / 被否(Ok 但 !approved) / 认可(Ok 且 approved)。
-            // 认可时把结论带出来供续期复用，避免第二次握手。
-            let probe_result = Bridge::new(&s.server_url, s.trust_self_signed)
-                .and_then(|b| b.verify_device(&local_terminal().client_msg()));
-            let approved: Option<DeviceVerdict> = match &probe_result {
-                Ok(v) if v.approved => Some(v.clone()),
-                Ok(v) => {
-                    eprintln!("[a11] 心跳：设备未认可（status={}）", v.status);
-                    None
-                }
-                Err(e) => {
-                    eprintln!("[a11] 心跳失联（不切断）：{e}");
-                    None
-                }
-            };
-            let probe = match (&probe_result, &approved) {
-                (_, Some(_)) => Probe::Approved,
-                (Ok(_), None) => Probe::Denied,
-                (Err(_), None) => Probe::Offline,
-            };
-            let action = decide_beat(grant.as_ref(), probe, &s.server_url, now);
-            // 仅 confirmed、非 review、允许离线且终端 id 未变算「正常」：间隔翻倍；
-            // 失联 / 被否 / 待核实 / 终端变更立刻复位 60000ms 高频探测。
-            let healthy = match &approved {
-                Some(v) => {
-                    let same_terminal = last_terminal_id
-                        .as_deref()
-                        .map_or(true, |id| id == v.terminal_id);
-                    last_terminal_id = Some(v.terminal_id.clone());
-                    !v.review && v.offline_allowed && same_terminal
-                }
-                None => false,
-            };
-            interval_ms = next_heartbeat_interval(interval_ms, healthy, s.offline_valid_days);
-            eprintln!(
-                "[a11] 心跳下次间隔 {}ms（healthy={}）",
-                interval_ms, healthy
-            );
-            match action {
-                BeatAction::Keep => {}
-                BeatAction::Renew => {
-                    // 在线重新获取认证：用刚拿到的结论续期，重置约定时间。
-                    if let Some(v) = approved {
-                        persist_device_id(&v);
-                        let g = OfflineGrant::issue(
-                            &v,
-                            &s.server_url,
-                            days_to_ms(s.offline_valid_days),
-                            now,
-                        );
-                        if let Err(e) = g.save() {
-                            eprintln!("[a11] 心跳续期失败：{e}");
-                        }
-                        app.state::<AppRuntime>().set_verdict(v);
-                    }
-                }
-                BeatAction::Cut => {
-                    eprintln!("[a11] 心跳切断：设备被否或凭据超时，退回网页版");
-                    OfflineGrant::clear();
-                    app.state::<AppRuntime>().clear_verdict();
-                    let app2 = app.clone();
-                    let s2 = s.clone();
-                    spawn_window_build("心跳切断 → 退回网页版", move || enter_web_mode(&app2, &s2));
-                    HEARTBEAT_RUNNING.store(false, Ordering::SeqCst);
-                    return;
-                }
-            }
-        }
-    });
-}
-
-/// 退回网页版：先关内部页，再开外链壳（顺序避免把两个主窗都关掉误判退出）。
-fn enter_web_mode(app: &AppHandle, s: &Settings) {
-    if let Some(w) = app.get_webview_window("internal") {
-        let _ = w.close();
-    }
-    if let Err(e) = open_main_url(app, s) {
-        eprintln!("[a11] 退回网页版失败：{e}");
-    }
 }
 
 /// 设置页 JS 加载完成后的回报标记，用于判定设置窗是否真渲染（非白屏）。
@@ -805,7 +642,7 @@ fn load_settings() -> Settings {
     Settings::load()
 }
 
-/// 保存设置并立即连接：旧凭据作废（地址/约定时间可能变了），回网页版重新握手取资格。
+/// 保存设置并立即连接：旧凭据作废（地址/约定时间可能变了），重建后端桥重启设备线。
 #[tauri::command]
 fn save_settings(
     app: AppHandle,
@@ -823,27 +660,28 @@ fn save_settings(
         semantic_model: Settings::load().semantic_model,
     };
     settings.save()?;
-    // 配置变了：旧凭据与新地址/约定时间不再匹配，清掉并回网页版重新取认证。
     OfflineGrant::clear();
     app.state::<AppRuntime>().clear_verdict();
+    DEVICE_LOOP_EPOCH.fetch_add(1, Ordering::SeqCst); // 让旧设备线退出
     // 同步 Tauri 命令里直接建主窗会在主线程卡死 WebView2，故整段切窗走后台线程；
     // 本命令立即返回，设置窗的 invoke 不会悬着。
-    spawn_window_build("保存并连接 → 外链主窗", move || {
+    spawn_window_build("保存并连接 → 内部主窗", move || {
         SELF_HEALING.store(true, Ordering::SeqCst);
-        for label in ["internal", "main"] {
-            if let Some(w) = app.get_webview_window(label) {
-                let _ = w.close();
-            }
+        if let Some(w) = app.get_webview_window("internal") {
+            let _ = w.close();
         }
-        let opened = open_main(&app);
+        if let Ok(bridge) = Bridge::new(&settings.server_url, settings.trust_self_signed) {
+            app.state::<AppRuntime>().set_bridge(bridge);
+        }
+        let opened = enter_internal_mode(&app);
         SELF_HEALING.store(false, Ordering::SeqCst);
         if let Err(e) = opened {
             eprintln!("[a11] 保存并连接打开主窗失败：{e}");
             health::log(&format!("保存并连接打开主窗失败：{e}"));
             return; // 保留设置窗，便于改地址重试
         }
-        spawn_health_watch(app.clone(), "main".into());
-        spawn_device_check(app.clone(), settings);
+        spawn_health_watch(app.clone(), "internal".into());
+        spawn_device_loop(app.clone(), settings);
         if let Some(w) = app.get_webview_window("settings") {
             let _ = w.close();
         }
@@ -1025,7 +863,7 @@ fn device_verdict(app: AppHandle) -> Option<DeviceVerdict> {
     app.state::<AppRuntime>().verdict()
 }
 
-/// 手动重新获取认证（IT 处置后重试）：认可则签发/续期凭据并进 APP 端，被否则切断。
+/// 手动重新获取设备认证（IT 处置后重试）：认可则签发/续期凭据，未认证以 Terminal:0 保底。
 #[tauri::command]
 fn recheck_device(app: AppHandle) -> Result<Option<DeviceVerdict>, String> {
     let s = Settings::load();
@@ -1034,30 +872,48 @@ fn recheck_device(app: AppHandle) -> Result<Option<DeviceVerdict>, String> {
     }
     let bridge = Bridge::new(&s.server_url, s.trust_self_signed)?;
     let verdict = bridge.verify_device(&local_terminal().client_msg())?;
+    let runtime = app.state::<AppRuntime>();
+    runtime.set_bridge(bridge);
     if !verdict.approved {
-        // 明确被否：切断离线模式。
         OfflineGrant::clear();
-        app.state::<AppRuntime>().clear_verdict();
-        let app2 = app.clone();
-        let s2 = s.clone();
-        spawn_window_build("设备被否 → 退回网页版", move || enter_web_mode(&app2, &s2));
+        runtime.set_verdict(verdict.clone());
         return Ok(Some(verdict));
     }
-    // 认可：续期凭据，装桥/结论，进 APP 端。
     let now = a11::util::datetime_i64();
     let g = OfflineGrant::issue(&verdict, &s.server_url, days_to_ms(s.offline_valid_days), now);
     g.save()?;
-    grant_ready(&app, bridge, verdict.clone(), s);
+    persist_device_id(&verdict);
+    runtime.set_verdict(verdict.clone());
     Ok(Some(verdict))
 }
 
-// ---- 代码端通讯（内部页面经此转发，外链壳不走这里） ----
+// ---- 代码端通讯（桌面端唯一通道：内部页面 → Tauri command → Rust 桥） ----
 
-/// 前端 invoke 的代码端通道：body 为 ClientMsg JSON 字符串，原样转发。
+/// 桌面端登录身份只由后端决定：已认证设备带真实 MachineGuid，
+/// 未认证一律空 guid（服务器据此回落 Terminal:0 保底设备）。
+/// 前端无法指定或伪造设备身份，也不再有前端直连登录的可能。
+fn login_body_for_device(body: &str, approved: bool, machine_guid: &a11::I128) -> String {
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return body.to_string();
+    };
+    if v.get("cmd").and_then(|c| c.as_str()) != Some("login") {
+        return body.to_string();
+    }
+    let guid = if approved { machine_guid.to_wire() } else { String::new() };
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("machine_guid".to_string(), serde_json::Value::String(guid));
+    }
+    v.to_string()
+}
+
+/// 前端 invoke 的代码端通道：body 为 ClientMsg JSON 字符串，经 Rust 桥转发。
 /// 响应若含 `ready`（login/resume 成功），顺手把通讯录快照落到本地副本库，
 /// 供断网时离线查看。缓存失败只记日志，绝不影响在线响应。
 #[tauri::command]
 fn bridge_cmd(body: String, app: AppHandle) -> Result<String, String> {
+    let runtime = app.state::<AppRuntime>();
+    let approved = runtime.verdict().map(|v| v.approved).unwrap_or(false);
+    let body = login_body_for_device(&body, approved, &local_terminal().machine_guid);
     // 服务号会话的推理耗时可能超过通用桥 6s 超时，单独走长超时通道。
     let svc_wire = a11::util::to_wire(a11::model::resource::RESOURCE_ID_SERVER_LLM.as_i64());
     let is_service_llm = serde_json::from_str::<serde_json::Value>(&body)
@@ -1067,7 +923,7 @@ fn bridge_cmd(body: String, app: AppHandle) -> Result<String, String> {
                 && v.get("conv_id").and_then(|c| c.as_str()) == Some(svc_wire.as_str())
         })
         .unwrap_or(false);
-    let raw = app.state::<AppRuntime>().with_bridge(|b| {
+    let raw = runtime.with_bridge(|b| {
         if is_service_llm {
             b.cmd_long(&body, 240)
         } else {
@@ -1081,11 +937,19 @@ fn bridge_cmd(body: String, app: AppHandle) -> Result<String, String> {
     if let Err(e) = cache_ready_if_any(&raw, &s.server_url) {
         eprintln!("[a11] 通讯录本地缓存失败（不影响在线）：{e}");
     }
-    // 登录 ready 后补报一次本机大模型选项：服务重建/换新库时自动把 11 号设备的列补齐。
-    if raw.contains("\"evt\":\"ready\"")
-        && !LLM_OPTION_REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed)
-    {
-        report_local_llm_option(&app);
+    // 登录成功后立即从后端补提一次 IT 确认流程（不等下一轮 10s 轮询）。
+    if raw.contains("\"evt\":\"ready\"") {
+        if !approved {
+            let app2 = app.clone();
+            let tid = runtime.verdict().map(|v| v.terminal_id).unwrap_or_default();
+            std::thread::spawn(move || {
+                submit_device_via_bridge(&app2, local_terminal(), &tid);
+            });
+        }
+        // 补报一次本机大模型选项：服务重建/换新库时自动把 11 号设备的列补齐。
+        if !LLM_OPTION_REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            report_local_llm_option(&app);
+        }
     }
     Ok(raw)
 }
@@ -1387,41 +1251,27 @@ fn it_export_devices_xlsx() -> Result<Option<String>, String> {
     it_flow::export_devices_xlsx()
 }
 
-/// 退出登录：内部页面走桥、外链壳注入 JS。
+/// 退出登录：经 Rust 桥发 logout，再让前端刷新回登录页。
 fn logout_via_main(app: &AppHandle) {
-    // 内部页面：直接经桥发 logout，再让前端刷新回登录页。
-    if app.get_webview_window("internal").is_some() {
-        let ok = app.state::<AppRuntime>().with_bridge(|b| {
-            b.cmd(r#"{"cmd":"logout"}"#).map(|_| ())
-        });
-        if ok.is_ok() {
-            if let Some(w) = app.get_webview_window("internal") {
-                let _ = w.eval("location.reload()");
-            }
+    let ok = app
+        .state::<AppRuntime>()
+        .with_bridge(|b| b.cmd(r#"{"cmd":"logout"}"#).map(|_| ()));
+    if ok.is_ok() {
+        if let Some(w) = app.get_webview_window("internal") {
+            let _ = w.eval("location.reload()");
         }
-        return;
-    }
-    // 外链壳：Tauri 命令用不了，注入 JS 走服务器网页的 /api/cmd。
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.eval(concat!(
-            "fetch('/api/cmd',{method:'POST',headers:{'Content-Type':'application/json'},",
-            "body:JSON.stringify({cmd:'logout'})}).then(()=>location.reload())"
-        ));
     }
 }
 
 /// 关闭某个窗口时是否应真正退出进程（可单测的纯判定）。
 ///
-/// - `main`（外链壳）/ `internal`（内部页）：只要还有任一主窗就不退出——
-///   两态切换时会短暂共存，关掉其一不能误杀进程；两个都关了才退出；
-/// - `settings`：仅当两个主窗都不存在（首次配置 / 未连接）时退出；
+/// - `internal`（唯一主窗）：关掉即退出；
+/// - `settings`：仅当主窗不存在（首次配置 / 未连接）时退出；
 /// - 其它窗口：放行。
-fn should_exit_on_close(label: &str, main_exists: bool, internal_exists: bool) -> bool {
+fn should_exit_on_close(label: &str, internal_exists: bool) -> bool {
     match label {
-        // 关掉的窗口本身此刻仍算 exists，故判据是「另一个主窗是否还在」。
-        "main" => !internal_exists,
-        "internal" => !main_exists,
-        "settings" => !main_exists && !internal_exists,
+        "internal" => internal_exists,
+        "settings" => !internal_exists,
         _ => false,
     }
 }
@@ -1503,7 +1353,7 @@ fn main() {
             content_stats
         ])
         // 关闭窗口 = 真正退出，不留在托盘里当“幽灵进程”。
-        // 外链壳 / 内部页两态切换时会短暂共存，关掉其一不误杀进程。
+        // 唯一主窗 internal 与设置窗短暂共存时关设置窗不误杀。
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 // 自愈重建时关窗是内部行为，不触发退出。
@@ -1511,9 +1361,8 @@ fn main() {
                     return;
                 }
                 let app = window.app_handle();
-                let main_exists = app.get_webview_window("main").is_some();
                 let internal_exists = app.get_webview_window("internal").is_some();
-                if should_exit_on_close(window.label(), main_exists, internal_exists) {
+                if should_exit_on_close(window.label(), internal_exists) {
                     api.prevent_close();
                     llm::stop_service();
                     app.exit(0);
@@ -1521,66 +1370,37 @@ fn main() {
             }
         })
         .setup(|app| {
-            // 启动决策（用户定调，方向反过来）：
-            // 有服务器地址时先看本地离线凭据——约定时间内直接起 APP 端（不等验证），
-            // 超时 / 无凭据才开外链网页版，并后台握手争取离线资格。
+            // 桌面端启动只有一条路径：建内部主窗 + Rust 桥常驻 + 后台设备线。
+            // 有未过期离线凭据先用它认定已确认（约定时间内离线可直接读本地副本）；
             // 没地址进设置窗。指纹采集与握手都在后台线程，绝不占 setup/UI 路径。
             let settings = Settings::load();
-            // 健康检测要盯的主窗口 label（P0 自愈）；建窗成功后记下，统一挂 watcher。
-            // App 端与回落均失败时保持 None（不挂检测，交给托盘重试）。
-            let mut watch_label: Option<String> = None;
-            if settings.server_url.is_empty() {
+            let watch_label = if settings.server_url.is_empty() {
                 open_settings_window(app.handle());
-                watch_label = Some("settings".into());
+                "settings".to_string()
             } else {
-                let now = a11::util::datetime_i64();
+                let runtime = app.state::<AppRuntime>();
+                if let Ok(bridge) = Bridge::new(&settings.server_url, settings.trust_self_signed) {
+                    runtime.set_bridge(bridge);
+                }
                 let grant = OfflineGrant::load();
-                match decide_start(grant.as_ref(), &settings.server_url, now) {
-                    StartMode::App => {
-                        // 约定时间内：直接用凭据起 APP 端，不碰服务器。
-                        let g = grant.expect("App 模式必有有效凭据");
-                        let runtime = app.state::<AppRuntime>();
-                        if let Ok(bridge) = Bridge::new(&settings.server_url, settings.trust_self_signed) {
-                            runtime.set_bridge(bridge);
-                        }
+                if let Some(g) = grant {
+                    if g.is_valid(&settings.server_url, a11::util::datetime_i64()) {
                         runtime.set_verdict(g.to_verdict());
-                        if let Err(e) = with_webview_retry("起 APP 端", || {
-                            enter_internal_mode(app.handle())
-                        }) {
-                            eprintln!("[a11] 起 APP 端失败，回落网页版：{e}");
-                            if let Err(e2) =
-                                with_webview_retry("回落网页版", || open_main(app.handle()))
-                            {
-                                // 回落也失败：不要擅自切设置窗（用户本来在 APP 模式，
-                                // 冷启动失败时切到设置页只会让人以为"界面坏了"）。
-                                // with_webview_retry 已尽力，交给托盘"打开 A11"再试。
-                                eprintln!("[a11] 回落网页版也失败：{e2}");
-                                health::log("APP 端与回落网页版建窗均失败，等待托盘手动重试");
-                            } else {
-                                watch_label = Some("main".into());
-                            }
-                        } else {
-                            watch_label = Some("internal".into());
-                            spawn_heartbeat(app.handle().clone(), settings);
-                        }
-                    }
-                    StartMode::Web => {
-                        if let Err(e) = with_webview_retry("打开网页版", || open_main(app.handle())) {
-                            eprintln!("[a11] 打开网页版失败：{e}");
-                            open_settings_window(app.handle());
-                            watch_label = Some("settings".into());
-                        } else {
-                            watch_label = Some("main".into());
-                            // 过期 / 无凭据：后台握手取得在线认可后签发新凭据。
-                            spawn_device_check(app.handle().clone(), settings);
-                        }
+                    } else {
+                        OfflineGrant::clear();
                     }
                 }
-            }
-            if let Some(label) = watch_label {
-                health::log(&format!("启动建窗完成，挂健康检测：{label}"));
-                spawn_health_watch(app.handle().clone(), label);
-            }
+                if let Err(e) = with_webview_retry("起内部页", || enter_internal_mode(app.handle())) {
+                    eprintln!("[a11] 起内部页失败，打开设置窗：{e}");
+                    open_settings_window(app.handle());
+                    "settings".to_string()
+                } else {
+                    spawn_device_loop(app.handle().clone(), settings);
+                    "internal".to_string()
+                }
+            };
+            health::log(&format!("启动建窗完成，挂健康检测：{watch_label}"));
+            spawn_health_watch(app.handle().clone(), watch_label);
 
             // 托盘：随时改服务器地址 / 重新打开 / 退出登录 / 退出程序
             let open_item =
@@ -1604,8 +1424,6 @@ fn main() {
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open-main" => {
-                        // 主窗始终唯一：已存在就只聚焦，不另起后台建窗（否则 APP 模式
-                        // 下 internal 已在，open_main 只认 main 会多开一个外链网页窗）。
                         if focus_existing_main(app) {
                             health::log("托盘打开 A11：已有主窗，仅聚焦");
                         } else {
@@ -1642,50 +1460,51 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{next_heartbeat_interval, should_exit_on_close, HEARTBEAT_BASE_MS};
-
-    /// 外链壳是唯一主窗 → 点 X 退出。
-    #[test]
-    fn close_main_alone_exits() {
-        assert!(should_exit_on_close("main", true, false));
-    }
-
-    /// 切内部页时两窗短暂共存，关外链壳不误杀。
-    #[test]
-    fn close_main_with_internal_keeps_running() {
-        assert!(!should_exit_on_close("main", true, true));
-    }
+    use super::{login_body_for_device, next_heartbeat_interval, should_exit_on_close, HEARTBEAT_BASE_MS};
 
     /// 内部页是唯一主窗 → 点 X 退出。
     #[test]
     fn close_internal_alone_exits() {
-        assert!(should_exit_on_close("internal", false, true));
-    }
-
-    /// 切换中共存时关内部页也不误杀。
-    #[test]
-    fn close_internal_with_main_keeps_running() {
-        assert!(!should_exit_on_close("internal", true, true));
+        assert!(should_exit_on_close("internal", true));
     }
 
     /// 设置窗 + 有主窗 → 放行（保存设置后关设置窗是正常操作）。
     #[test]
     fn close_settings_with_main_keeps_running() {
-        assert!(!should_exit_on_close("settings", true, false));
-        assert!(!should_exit_on_close("settings", false, true));
+        assert!(!should_exit_on_close("settings", true));
     }
 
-    /// 设置窗 + 无任何主窗（首次配置 / 未连接）→ 退出。
+    /// 设置窗 + 无主窗（首次配置 / 未连接）→ 退出。
     #[test]
     fn close_settings_without_main_exits() {
-        assert!(should_exit_on_close("settings", false, false));
+        assert!(should_exit_on_close("settings", false));
     }
 
     /// 未知窗口放行，不误伤。
     #[test]
     fn close_unknown_label_keeps_running() {
-        assert!(!should_exit_on_close("other", true, false));
-        assert!(!should_exit_on_close("other", false, false));
+        assert!(!should_exit_on_close("other", true));
+        assert!(!should_exit_on_close("other", false));
+    }
+
+    /// 登录设备身份由后端决定：未认证一律空 guid（服务器回落 Terminal:0），
+    /// 已认证带真实 MachineGuid；前端传什么都覆盖掉。
+    #[test]
+    fn login_guid_is_backend_controlled() {
+        let guid = a11::I128::from_hex("11111111-2222-3333-4444-555555555555");
+        let body = r#"{"cmd":"login","id":"11","password":"x","machine_guid":"spoofed"}"#;
+        let unapproved: serde_json::Value =
+            serde_json::from_str(&login_body_for_device(body, false, &guid)).unwrap();
+        assert_eq!(unapproved["machine_guid"], "");
+        assert_eq!(unapproved["id"], "11");
+
+        let approved: serde_json::Value =
+            serde_json::from_str(&login_body_for_device(body, true, &guid)).unwrap();
+        assert_eq!(approved["machine_guid"], guid.to_wire());
+
+        // 非 login 命令原样透传（submit_flow 仍带真实 machine_guid）
+        let submit = r#"{"cmd":"submit_flow","machine_guid":"real"}"#;
+        assert_eq!(login_body_for_device(submit, false, &guid), submit);
     }
 
     /// 正常心跳从 60000ms 起步逐次翻倍，封顶在离线凭据期限的一半（严格低于期限）。

@@ -12,7 +12,7 @@ use a11::model::{Message, ServerMsg, UserInfo};
 
 use crate::db::find_login;
 use crate::query::{conversations_snapshot, departments_snapshot, users_snapshot};
-use crate::state::{broadcast_users, AppState, Session};
+use crate::state::{broadcast_users, AppState, DeviceRole, Session};
 use crate::util::{hash_password, to_raw, to_wire, verify_password};
 
 /// 登录：校验密码 → 绑定会话 → 下发 Ready（含用户/会话快照）+ 离线消息。
@@ -95,8 +95,9 @@ pub(crate) fn login(
     for (key, _) in &fail_keys {
         state.clear_login_failure(key);
     }
-    // 设备身份是登录的必要条件（用户 2026-12-07 定调）：拥有人完整权限、
-    // 被授权人只读（写权不随授权转移）、未确认设备只放行「提交确认」。1 号仅保留 collector 匿名通道。
+    // 登录通道 3 改 2（用户 2026-12-29 定调）：命中已确认设备的拥有人/被授权人 →
+    // 真实设备；其余（网页直连、未握手、暂存待确认、异常、未授权）统一以 Terminal:0
+    // 保底身份登录（Pending，只读 + 仅可提交确认），不再拒绝登录。1 号仅保留 collector 匿名通道。
     let device = match crate::api_device::resolve_device(state, id_raw, machine_guid) {
         Ok(d) => d,
         Err(e) => {
@@ -108,7 +109,12 @@ pub(crate) fn login(
             return Err(e);
         }
     };
-    state.audit("login_ok", peer_ip, &format!("登录成功：工号 {input}"));
+    let fallback = device.as_ref().map(|d| d.role == DeviceRole::Pending).unwrap_or(false);
+    state.audit(
+        if fallback { "login_fallback" } else { "login_ok" },
+        peer_ip,
+        &format!("登录成功：工号 {input}（{}）", if fallback { "Terminal:0 保底" } else { "已确认设备" }),
+    );
     let id = to_wire(id_raw);
 
     // 换人登录时先丢掉上一次的设备身份，再按本次解析结果重新绑定。
@@ -120,11 +126,14 @@ pub(crate) fn login(
     let device_info = device
         .as_ref()
         .map(|d| crate::api_device::device_info(state, d));
-    // 权限分工（用户 2026-12-07 定调，当日澄清）：以「设备用于人的权限」为蓝本，副本只 1 份。
-    // 这里下发**登录人自己**的可读范围，只用于「展示 / 编辑入口」这一段；
-    // 「装载」（拉增量落本地）那一段按 `device.resource_ids`，不随登录人变化。
-    // 两段各管一段，交集自然成立（展示 ⊆ 本机副本 ⊆ 设备），服务器不据此拒人。
-    let read_resources = crate::api_device::readable_resources(state, id_raw).unwrap_or_default();
+    // 权限取公共部分（用户 2026-12-29 定调）：服务器认设备权限，客户端仅展示/实现登录人权限。
+    // `can_read_resource` 以刚绑定的设备为准；这里把登录人可读清单与设备可读取交集下发，
+    // Terminal:0 / Pending 因此得到空清单（IT 等按钮不显示，后端也全拒）。
+    let read_resources: Vec<i64> = crate::api_device::readable_resources(state, id_raw)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|rid| crate::api_device::can_read_resource(state, session, *rid).unwrap_or(false))
+        .collect();
 
     let users = users_snapshot(state)?;
     let conversations = conversations_snapshot(state, &id)?;

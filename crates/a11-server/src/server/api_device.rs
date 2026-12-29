@@ -1,37 +1,42 @@
-//! 设备身份与使用授权（用户 2026-12-07 定调）。
+//! 设备身份与使用授权（用户 2026-12-29 定调：登录通道 3 改 2）。
 //!
 //! # 规则
 //!
-//! 1. **设备身份是登录的必要条件**：`Login.machine_guid` 携带机器 MachineGuid，
-//!    浏览器直连拿不到设备指纹 → 拒绝登录，必须在A11桌面内。
-//! 2. **写权唯一属设备拥有人**（`terminals.owner`）。非拥有人要在这台机器上登录，
-//!    必须由拥有人授权；授权只给「读」，写权不随授权转移（与人的读范围无关）。
-//! 3. **设备未确认（暂存 `terminal_requests`）可以登录**，否则新机永远无法提交
-//!    IT 确认、死锁。但此时只读，且只放行「提交设备确认」这一件事。
+//! 1. **登录只有两态设备身份**：命中 `main.terminals` 且是拥有人 / 被授权人 →
+//!    真实终端 id；其余一切（网页直连、未握手、暂存待确认、核实异常、未授权）
+//!    统一以 `Terminal:0`（保底设备，`1<<48`，不落库）身份登录，最低权限。
+//!    不再因「没有设备身份」拒绝登录。
+//! 2. **权限取公共部分**：服务器认设备权限（`can_read_resource` / `require_writable`，
+//!    Terminal:0 = Pending 只读），`Ready.read_resources` 下发 `设备可读 ∩ 登录人可读`；
+//!    客户端程序仅展示和实现登录人有的权限。
+//! 3. **Terminal:0 只放行提交 IT 确认与查看**，否则新机永远无法提交确认、死锁。
+//!    `terminal_hello` / `submit_flow` 仍带真实 `machine_guid`，与登录身份分离。
 //! 4. **1 号是占位账号**：没有客户端登录权，也不能被指定为设备拥有者；
 //!    只保留 collector 工具的无设备匿名通道（报送用）。
-//!
-//! # 设备这一维怎么判
-//!
-//! `can_read_scope(scope) = is_reader(设备拥有人, scope)`——只看这台机器的
-//! 拥有人能不能读（未确认设备直接拒）。**不替登录人做判断**：登录人自己的
-//! 读范围由服务器在 `Ready.read_resources` 如实下发，客户端照单执行，双方不取交集。
-//! `is_reader` 的既有语义：资源拥有人或 `block_readers` 的 read 行。
 
 use anyhow::{anyhow, bail, Result};
 use rusqlite::params;
 
 use a11::db::{ASSET_ANON_ID, PANGU_ID};
 use a11::model::{DeviceInfo, DeviceUserView, ServerMsg};
-use a11::terminal::STATE_ABNORMAL;
+use a11::terminal::{STATE_ABNORMAL, TERMINAL_FALLBACK_ID};
 use a11::util::{to_raw, to_wire};
 
 use crate::state::{AppState, DeviceCtx, DeviceRole, Session};
 
-/// 解析登录设备：返回 `None` 仅表示 1 号 collector 匿名通道（无设备）。
+/// 保底设备 `Terminal:0`：协议内置哨兵，不属于任何人、无锚点资源、只读。
+pub(crate) fn fallback_device() -> DeviceCtx {
+    DeviceCtx {
+        guid: a11::I128::ZERO,
+        terminal_id: TERMINAL_FALLBACK_ID,
+        owner: 0,
+        role: DeviceRole::Pending,
+    }
+}
+
+/// 解析登录设备：返回 `None` 仅表示 1 号 collector / 盘古匿名通道（无设备）。
 ///
-/// 其余任何情况都要求设备身份可识别；无法识别的三种情形分别给明确提示：
-/// 未登记（需先握手）、未确认（暂存可登录）、已入库但不是我的（需授权）。
+/// 两态：已确认入库且为拥有人/被授权人 → 真实设备；否则一律回落 `Terminal:0`。
 pub(crate) fn resolve_device(
     state: &AppState,
     me: i64,
@@ -39,15 +44,11 @@ pub(crate) fn resolve_device(
 ) -> Result<Option<DeviceCtx>> {
     let guid = a11::terminal::normalize_guid_i128(*machine_guid);
     if guid.is_zero() {
-        if me == ASSET_ANON_ID {
-            return Ok(None); // collector 资产报送的匿名通道
-        }
-        if me == a11::db::PANGU_ID {
-            // 盘古通道：盘古是起源工具，跑在服务器本机、不受设备准入限制
-            // （用户 2026-12-07 定调）。只用来发起定向分发等起源动作。
+        if me == ASSET_ANON_ID || me == PANGU_ID {
+            // collector 资产报送 / 盘古起源通道（用户 2026-12-07 定调）
             return Ok(None);
         }
-        bail!("请在A11桌面内登录：浏览器直连没有设备身份，登录被拒绝");
+        return Ok(Some(fallback_device()));
     }
     if me == ASSET_ANON_ID {
         bail!("1 号是系统占位账号，没有客户端登录权；资产报送请使用 collector 工具");
@@ -55,7 +56,7 @@ pub(crate) fn resolve_device(
     let blob = guid.to_sql();
     let db = state.db.lock().unwrap();
 
-    // ① 已确认入库：拥有人 / 被授权人 / 都不是
+    // 已确认入库：拥有人 / 被授权人；核实异常、未授权一律回落保底设备
     let confirmed: Option<(i64, i64, i64)> = db
         .query_row(
             "SELECT id, owner, state FROM main.terminals WHERE machine_guid=?1",
@@ -64,56 +65,32 @@ pub(crate) fn resolve_device(
         )
         .ok();
     if let Some((terminal_id, owner, state_bits)) = confirmed {
-        if state_bits & STATE_ABNORMAL != 0 {
-            bail!("这台设备被标记为核实异常（terminal={}），请联系 IT 核实", to_wire(terminal_id));
+        if state_bits & STATE_ABNORMAL == 0 {
+            if owner == me {
+                return Ok(Some(DeviceCtx {
+                    guid,
+                    terminal_id,
+                    owner,
+                    role: DeviceRole::Owner,
+                }));
+            }
+            let granted: i64 = db.query_row(
+                "SELECT COUNT(*) FROM main.device_users \
+                 WHERE terminal_id=?1 AND user_id=?2 AND state=0",
+                params![terminal_id, me],
+                |r| r.get(0),
+            )?;
+            if granted > 0 {
+                return Ok(Some(DeviceCtx {
+                    guid,
+                    terminal_id,
+                    owner,
+                    role: DeviceRole::Granted,
+                }));
+            }
         }
-        if owner == me {
-            return Ok(Some(DeviceCtx {
-                guid,
-                terminal_id,
-                owner,
-                role: DeviceRole::Owner,
-            }));
-        }
-        let granted: i64 = db.query_row(
-            "SELECT COUNT(*) FROM main.device_users \
-             WHERE terminal_id=?1 AND user_id=?2 AND state=0",
-            params![terminal_id, me],
-            |r| r.get(0),
-        )?;
-        if granted > 0 {
-            return Ok(Some(DeviceCtx {
-                guid,
-                terminal_id,
-                owner,
-                role: DeviceRole::Granted,
-            }));
-        }
-        bail!(
-            "这台设备属于 {}，未授权你使用；请设备拥有人在「设备授权」里把你加入名单",
-            to_wire(owner)
-        );
     }
-
-    // ② 待确认暂存：允许登录（否则无法提交 IT 确认），只读 + 仅可提交
-    let pending: Option<(i64, i64)> = db
-        .query_row(
-            "SELECT id, submitter FROM main.terminal_requests \
-             WHERE machine_guid=?1 AND state IN (0,2)",
-            params![blob],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .ok();
-    if let Some((terminal_id, submitter)) = pending {
-        return Ok(Some(DeviceCtx {
-            guid,
-            terminal_id,
-            owner: submitter,
-            role: DeviceRole::Pending,
-        }));
-    }
-
-    bail!("这台设备尚未登记：请先启动A11桌面完成设备采集，再由 IT 确认入库")
+    Ok(Some(fallback_device()))
 }
 
 /// 设备上下文 → 下发给前端的 `DeviceInfo`（带拥有人姓名）。
@@ -180,26 +157,24 @@ pub(crate) fn readable_resources(state: &AppState, principal: i64) -> Result<Vec
     Ok(out)
 }
 
-/// 权限分工（用户 2026-12-07 定调，当日修正）：**服务器判设备，客户端只执行登录人权限**。
+/// 设备维度闸门（用户 2026-12-29 定调）：**服务器判设备，客户端展示/实现登录人权限**。
 ///
-/// 服务器这一环只看「这台设备可不可读这个 scope」——即设备拥有人是否可读；
-/// 登录人自己的读范围由 `Ready.read_resources` 如实下发，客户端照单执行，
-/// **双方不取交集**，服务器判无权限即拒、客户端收到拒绝就停。
-/// 服务器不替人做业务判断，但设备边界必须守：给了谁机器，就等于给了那台机器
-/// 所能承载的数据。
+/// 最终有效权限 = 设备可读 ∩ 登录人可读：`Ready.read_resources` 在登录时按此下发，
+/// 服务器这里守设备边界（Terminal:0 / Pending 一律不可读锚点资源），
+/// 客户端只展示与执行交集内的入口。
 pub(crate) fn can_read_resource(
     state: &AppState,
     session: &Session,
     resource_id: i64,
 ) -> Result<bool> {
-    // 权限分工（用户 2026-12-07 定调）：**服务器判设备，客户端只执行登录人权限**。
     // 服务器这一环只看「这台设备可不可读这个锚点资源」——即设备拥有人是否可读；
-    // 登录人自己的读范围由 `Ready.read_resources` 如实下发，客户端照单执行，不取交集。
+    // 登录人自己的那一份在 api_auth::login 下发时取交集。
     match session.current_device() {
         // 未确认设备只能提交确认，不参与读写。
         Some(d) if d.role == DeviceRole::Pending => Ok(false),
         Some(d) => resource_readable(state, resource_id, d.owner),
-        // 无设备身份 = 盘古/服务器本机通道（库就在这台机器上），不设限。
+        // 无设备身份 = 盘古/服务器本机通道（库就在这台机器上），不设限；
+        // 普通网页/未认证设备不是 None，而是 Terminal:0 的 Pending，已在上支拦下。
         None => Ok(true),
     }
 }
@@ -425,11 +400,21 @@ mod tests {
     }
 
     #[test]
-    fn login_requires_device_for_real_users() {
+    fn login_without_device_falls_back_to_zero() {
         let (st, dir) = test_state("req");
         add_user(&st, 100, "张三");
-        let e = resolve_device(&st, 100, &a11::I128::ZERO).unwrap_err();
-        assert!(e.to_string().contains("A11桌面"), "{e}");
+        let ctx = resolve_device(&st, 100, &a11::I128::ZERO)
+            .unwrap()
+            .expect("应有 Terminal:0 保底设备");
+        assert_eq!(ctx.role, DeviceRole::Pending);
+        assert_eq!(ctx.terminal_id, TERMINAL_FALLBACK_ID);
+        assert_eq!(ctx.owner, 0);
+        assert!(ctx.guid.is_zero());
+        assert!(device_info(&st, &ctx).resource_ids.is_empty());
+        let s = session_of(&st, "100");
+        s.bind_device(ctx);
+        assert!(s.require_writable().is_err());
+        assert!(!can_read_resource(&st, &s, crate::api_resource::RES_IT).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -440,9 +425,10 @@ mod tests {
         let guid = a11::I128::from_hex("11111111-2222-3333-4444-555555555555");
         add_pending(&st, 5001, 100, guid);
 
+        // 暂存设备也算未认证：登录身份统一回落 Terminal:0，不再借用暂存预分配 id
         let ctx = resolve_device(&st, 100, &guid).unwrap().expect("应有设备");
         assert_eq!(ctx.role, DeviceRole::Pending);
-        assert_eq!(ctx.terminal_id, 5001);
+        assert_eq!(ctx.terminal_id, TERMINAL_FALLBACK_ID);
 
         let s = session_of(&st, "100");
         s.bind_device(ctx);
@@ -466,9 +452,10 @@ mod tests {
         s100.bind_device(owner_ctx);
         s100.require_writable().unwrap();
 
-        // 未授权的人：登录被拒
-        let e = resolve_device(&st, 200, &guid).unwrap_err();
-        assert!(e.to_string().contains("未授权"), "{e}");
+        // 未授权的人：以 Terminal:0 保底身份登录（最低权限）
+        let f = resolve_device(&st, 200, &guid).unwrap().expect("应有保底设备");
+        assert_eq!(f.role, DeviceRole::Pending);
+        assert_eq!(f.terminal_id, TERMINAL_FALLBACK_ID);
 
         // 授权后：可登录；服务器不再替人拦写（权限分工：写由客户端按登录人判）
         grant_device_user(&st, &s100, "200").unwrap();
@@ -487,9 +474,10 @@ mod tests {
         assert!(grant_device_user(&st, &s100, "1").is_err());
         assert!(grant_device_user(&st, &s100, "0").is_err());
 
-        // 被授权人可以自行退出；退出后又被拒
+        // 被授权人可以自行退出；退出后回落 Terminal:0
         revoke_device_user(&st, &s200, "200").unwrap();
-        assert!(resolve_device(&st, 200, &guid).is_err());
+        let after = resolve_device(&st, 200, &guid).unwrap().expect("应有保底设备");
+        assert_eq!(after.terminal_id, TERMINAL_FALLBACK_ID);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -512,8 +500,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 权限分工（2026-12-07，当日修正）：**服务器只判设备**——只看「设备拥有人可不可读」；
-    /// 登录人自己的范围如实下发（`read_resources`），客户端照单执行，双方不取交集。
+    /// 设备维度（2026-12-29 收口）：服务器只判设备拥有人可不可读；
+    /// `Ready.read_resources` 由登录时取设备∩本人交集下发，客户端照单执行。
+    #[test]
+    fn login_read_resources_is_device_person_intersection() {
+        let (st, dir) = test_state("intersect");
+        crate::api_resource::ensure_tables(&st).unwrap();
+        let it = crate::api_resource::RES_IT;
+        let hash = crate::util::hash_password("pw123456").unwrap();
+        {
+            let db = st.db.lock().unwrap();
+            for (id, name) in [(100i64, "张三"), (200i64, "李四")] {
+                db.execute(
+                    "INSERT INTO main.users (id,password,name,phone,email) VALUES (?1,?2,?3,'','')",
+                    params![id, hash, name],
+                )
+                .unwrap();
+            }
+            // 200 是 IT 读者，100 不是
+            db.execute(
+                "INSERT INTO main.block_readers (resource_id,principal_id,role) VALUES (?1,200,2)",
+                params![it],
+            )
+            .unwrap();
+        }
+        let guid = a11::I128::from_hex("11111111-2222-3333-4444-555555555555");
+        // 设备归 200（IT 读者），被授权给 100 → 设备维度可读 IT，但登录人 100 本人不可读
+        add_terminal(&st, 5001, 200, guid);
+        let s200 = session_of(&st, "200");
+        s200.bind_device(resolve_device(&st, 200, &guid).unwrap().unwrap());
+        grant_device_user(&st, &s200, "100").unwrap();
+
+        let s = Arc::new(Session::default());
+        let out = crate::api_auth::login(
+            &st,
+            "t-intersect",
+            &s,
+            "100",
+            "pw123456",
+            &guid,
+            "127.0.0.1",
+        )
+        .unwrap();
+        let ready = out.iter().find_map(|m| match m {
+            a11::model::ServerMsg::Ready { read_resources, .. } => Some(read_resources.clone()),
+            _ => None,
+        })
+        .expect("应有 Ready");
+        assert!(!ready.contains(&it), "设备可读但登录人不可读 → 交集不含 IT");
+        assert!(ready.contains(&crate::api_resource::RES_HR), "双方共有部分保留");
+
+        // 无设备身份（网页直连）→ Terminal:0 保底 → 交集为空
+        let s2 = Arc::new(Session::default());
+        let out2 = crate::api_auth::login(
+            &st,
+            "t-fallback",
+            &s2,
+            "100",
+            "pw123456",
+            &a11::I128::ZERO,
+            "127.0.0.1",
+        )
+        .unwrap();
+        let ready2 = out2.iter().find_map(|m| match m {
+            a11::model::ServerMsg::Ready { read_resources, device, .. } => Some((read_resources.clone(), device.clone())),
+            _ => None,
+        })
+        .expect("应有 Ready");
+        assert!(ready2.0.is_empty(), "Terminal:0 保底设备交集为空");
+        let dev = ready2.1.unwrap();
+        assert_eq!(dev.terminal_id, a11::util::to_wire(TERMINAL_FALLBACK_ID));
+        assert_eq!(dev.role, "pending");
+        assert!(dev.read_only);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn server_gates_device_only_user_side_goes_to_client() {
         let (st, dir) = test_state("device_gate");

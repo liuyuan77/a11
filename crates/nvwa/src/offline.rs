@@ -103,62 +103,6 @@ impl OfflineGrant {
     }
 }
 
-/// 启动决策：有约定时间内的凭据 → 先起 APP 端；否则网页版。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StartMode {
-    App,
-    Web,
-}
-
-pub fn decide_start(grant: Option<&OfflineGrant>, server_url: &str, now: i64) -> StartMode {
-    match grant {
-        Some(g) if g.is_valid(server_url, now) => StartMode::App,
-        _ => StartMode::Web,
-    }
-}
-
-/// 心跳探测结果：服务器在线与否 + 设备结论。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Probe {
-    /// 连不上 / 协议无结论（失联）——不算否决
-    Offline,
-    /// 连上但设备被否
-    Denied,
-    /// 连上且认可
-    Approved,
-}
-
-/// 心跳动作。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BeatAction {
-    /// 保持 APP 端，什么都不做
-    Keep,
-    /// 在线重新获取认证：续期凭据、保持 APP 端
-    Renew,
-    /// 切断：清凭据回网页版（设备被否 / 凭据过期）
-    Cut,
-}
-
-/// 心跳决策（纯函数，可单测）。
-///
-/// 次序：设备被否 > 在线认可续期 > 失联时看本地时限。
-/// - `Denied` → 立即 Cut（「验证不过后切断」）；
-/// - `Approved` → Renew（「在线了重新获取认证」）；
-/// - `Offline` → 凭据仍在约定时间内 Keep，过期则 Cut。
-pub fn decide_beat(grant: Option<&OfflineGrant>, probe: Probe, server_url: &str, now: i64) -> BeatAction {
-    if probe == Probe::Denied {
-        return BeatAction::Cut;
-    }
-    if probe == Probe::Approved {
-        return BeatAction::Renew;
-    }
-    // 失联：只认本地约定时间，不因连不上就否定设备。
-    match grant {
-        Some(g) if g.is_valid(server_url, now) => BeatAction::Keep,
-        _ => BeatAction::Cut,
-    }
-}
-
 pub fn days_to_ms(days: i64) -> i64 {
     days.max(0).saturating_mul(MS_PER_DAY)
 }
@@ -185,56 +129,14 @@ mod tests {
     }
 
     #[test]
-    fn start_app_within_grace() {
+    fn grant_valid_only_when_confirmed_same_server_and_within_grace() {
         let g = grant(7);
-        assert_eq!(decide_start(Some(&g), URL, T0), StartMode::App);
-        assert_eq!(decide_start(Some(&g), URL, T0 + days_to_ms(7) - 1), StartMode::App);
-    }
-
-    #[test]
-    fn start_web_after_grace() {
-        let g = grant(7);
-        assert_eq!(decide_start(Some(&g), URL, T0 + days_to_ms(7)), StartMode::Web);
-    }
-
-    #[test]
-    fn start_web_without_grant_or_wrong_server() {
-        assert_eq!(decide_start(None, URL, T0), StartMode::Web);
-        let g = grant(7);
-        assert_eq!(decide_start(Some(&g), "https://other:42024", T0), StartMode::Web);
-    }
-
-    #[test]
-    fn start_web_when_grant_not_confirmed() {
-        let g = OfflineGrant::issue(&verdict("pending", "T:1"), URL, days_to_ms(7), T0);
-        assert_eq!(decide_start(Some(&g), URL, T0), StartMode::Web);
-    }
-
-    #[test]
-    fn beat_denied_cuts_even_within_grace() {
-        assert_eq!(decide_beat(Some(&grant(7)), Probe::Denied, URL, T0), BeatAction::Cut);
-    }
-
-    #[test]
-    fn beat_approved_renews() {
-        assert_eq!(decide_beat(Some(&grant(7)), Probe::Approved, URL, T0), BeatAction::Renew);
-        // 即便凭据已过期，在线认可也能重新取得认证
-        assert_eq!(
-            decide_beat(Some(&grant(1)), Probe::Approved, URL, T0 + days_to_ms(2)),
-            BeatAction::Renew
-        );
-    }
-
-    #[test]
-    fn beat_offline_keeps_within_grace_cuts_after() {
-        let g = grant(7);
-        assert_eq!(decide_beat(Some(&g), Probe::Offline, URL, T0 + days_to_ms(6)), BeatAction::Keep);
-        assert_eq!(decide_beat(Some(&g), Probe::Offline, URL, T0 + days_to_ms(8)), BeatAction::Cut);
-    }
-
-    #[test]
-    fn beat_offline_without_grant_cuts() {
-        assert_eq!(decide_beat(None, Probe::Offline, URL, T0), BeatAction::Cut);
+        assert!(g.is_valid(URL, T0));
+        assert!(g.is_valid(URL, T0 + days_to_ms(7) - 1));
+        assert!(!g.is_valid(URL, T0 + days_to_ms(7)));
+        assert!(!g.is_valid("https://other:42024", T0));
+        let pending = OfflineGrant::issue(&verdict("pending", "T:1"), URL, days_to_ms(7), T0);
+        assert!(!pending.is_valid(URL, T0));
     }
 
     #[test]
