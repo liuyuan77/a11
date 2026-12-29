@@ -40,13 +40,11 @@ const IS_TERMINAL = typeof window !== 'undefined' && !!window.__TAURI__;
   if (note) note.textContent = IS_TERMINAL
     ? '读取本机通讯录副本，仅可查看'
     : '网页版不可离线登录';
-  const user = $('user'), pass = $('pass'), server = $('server'), btn = $('btn-login');
+  // 勾选离线登录只改变按钮动作，不禁用工号/密码/服务器地址：
+  // 输入框始终可编辑，取消勾选即可用已填内容直接在线登录（用户 2026-12-29 定调）。
+  const btn = $('btn-login');
   box.onchange = () => {
-    const off = box.checked;
-    if (user) user.disabled = off;
-    if (pass) pass.disabled = off;
-    if (server) server.disabled = off;
-    if (btn) btn.textContent = off ? '离线登录' : '登录';
+    if (btn) btn.textContent = box.checked ? '离线登录' : '登录';
   };
 })();
 
