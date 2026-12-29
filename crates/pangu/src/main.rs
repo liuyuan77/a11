@@ -132,14 +132,14 @@ fn seed_local_terminals(
     let it_path = it_path_override.unwrap_or_else(|| a11::db::resource_db_path(db_path));
     if let Ok(it_conn) = a11::rusqlite::Connection::open(&it_path) {
         let _ = a11::db::ensure_guid_le_format(&it_conn, "main");
-        match a11_terminal::seed_local_terminal(&it_conn, ids, source) {
+        match a11_terminal::seed_local_terminal_as_pangu(&it_conn, ids, source) {
             Ok(Some(msg)) => log(format!("[设备/IT源库] {msg}")),
             Ok(None) => log("[设备/IT源库] 未补录（已存在或无 MachineGuid）".to_string()),
             Err(e) => log(format!("[设备/IT源库] 补录失败（不影响建库）：{e:#}")),
         }
     }
     if let Some(conn) = center {
-        match a11_terminal::seed_local_terminal(conn, ids, source) {
+        match a11_terminal::seed_local_terminal_as_pangu(conn, ids, source) {
             Ok(Some(msg)) => log(format!("[设备/中心库] {msg}")),
             Ok(None) => log("[设备/中心库] 未补录（已存在或无 MachineGuid）".to_string()),
             Err(e) => log(format!("[设备/中心库] 补录失败（不影响建库）：{e:#}")),
@@ -865,9 +865,9 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         Err(e) => anyhow::bail!("建库前保护失败（未动任何库）：{e:#}"),
     }
     let mut ids = SystemTimeId::new(0);
-    // 2026-12-21 定调：调度中心 terminals 收敛 slim 10 列；CLI 开天与 GUI 开天口径统一。
+    // 2026-12-21 定调：调度中心 terminals 收敛 slim 11 列（含 llm_option）；CLI 与 GUI 口径统一。
     let mut conn = a11::db::create_db_at_slim(db_path, &mut ids).context("建库失败")?;
-    println!("[pangu] 三源 + 资源调度中心(slim 10列) + 增量链 + 独立流程库就绪：{db_path}");
+    println!("[pangu] 三源 + 资源调度中心(slim 11列) + 增量链 + 独立流程库就绪：{db_path}");
     println!(
         "[pangu] 三源：人事 {} / IT {} / 信息中心 {}",
         a11::db::hr_db_path(db_path).display(),
@@ -916,7 +916,7 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
             Ok(_) => {}
             Err(e) => eprintln!("[pangu] 清理幽灵账号失败：{e:#}"),
         }
-        let (n, _skipped) = write_users(&hr_conn, &mut ids, &users)?;
+        let (n, _skipped) = write_users(&hr_conn, &users)?;
         created = n;
         println!("[pangu] 花名册写入人事库 {created} 人，落选 {} 行", skipped.len());
         match a11::hr_xlsx::import_hr(&hr_conn, &mut ids, &bytes) {
@@ -962,7 +962,7 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 瘦身建库：terminals 10 列、monitors 外迁资源库。
+/// 瘦身建库：terminals 11 列（含 llm_option）、monitors 外迁资源库。
 /// 须停服重建，不做在线迁移；数据搬库是独立工作，本命令只建空结构。
 /// 现行库仍用 `--init`。
 fn cli_init_slim(args: &[String]) -> anyhow::Result<()> {
@@ -976,7 +976,7 @@ fn cli_init_slim(args: &[String]) -> anyhow::Result<()> {
     let mut ids = SystemTimeId::new(0);
     let conn = a11::db::create_db_at_slim(db_path, &mut ids)
         .with_context(|| format!("瘦身建库失败：{db_path}"))?;
-    // 瘦库中心库 terminals 仅 10 列、装不下补录字段，只写 IT 源库（完整字段）。
+    // 瘦库中心库 terminals 仅 11 列、装不下补录字段，只写 IT 源库（完整字段）。
     // 终端信息非必需：采不到（无 MachineGuid/WMI）不影响建库与移交。
     seed_local_terminals(db_path, None, &mut ids, "pangu", |s| println!("[pangu] {s}"), None);
     a11::db::project_sources_from_hr(&conn).context("本机终端投影进身份副本失败")?;
@@ -1494,7 +1494,7 @@ impl PanguApp {
                     Ok(_) => {}
                     Err(e) => send(Progress::Log(format!("[清理] 幽灵账号失败：{e:#}"))),
                 }
-                let (created, skipped) = write_users(&hr_conn, &mut ids, &users)?;
+                let (created, skipped) = write_users(&hr_conn, &users)?;
                 send(Progress::Log(format!(
                     "[写入] 人事库成功 {created} 人，落选 {} 行（原因见预览表）",
                     skipped.len()

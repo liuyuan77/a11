@@ -3,7 +3,7 @@
 //! # 口径（2026-12-28 定调）
 //!
 //! - 与客户端 `nvwa/src/llm.rs` 完全分开：独立插件文件 `a11_server_llm.json`、
-//!   独立锚点 ID `RESOURCE_ID_SERVER_LLM(5)`、独立回环端口（默认 8081）、
+//!   独立锚点 ID `RESOURCE_ID_SERVER_LLM(5)`、独立回环端口（默认 42023）、
 //!   独立 `llama-server.exe` 子进程。权重可与客户端同款（Qwen3-1.7B-Q4_K_M）。
 //! - 推理进程无状态，不建任何服务器侧记忆库；问答正文走 `chat_message` 流程单
 //!   在途流转、回程由发件人默认终端签收，长期记忆归客户端 `a11_llm.db`。
@@ -16,7 +16,6 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use a11::semantic_model::ServerLlmPluginView;
-use serde::{Deserialize, Serialize};
 
 const HEALTH_TIMEOUT_MS: u64 = 1200;
 const START_WAIT_SECS: u64 = 180;
@@ -34,14 +33,10 @@ static LAST_FAIL: Mutex<Option<Instant>> = Mutex::new(None);
 static LAST_USED: Mutex<Option<Instant>> = Mutex::new(None);
 static IDLE_WATCHER_STARTED: Mutex<bool> = Mutex::new(false);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ServerLlmStatus {
-    pub state: String,
-    pub endpoint: String,
-    pub model_code: String,
-    pub model_name: String,
-    pub resource_id: String,
-    pub hint: String,
+/// 服务端大模型插件开关（配置显式启用；无配置按默认 `true` 兼容）。
+/// 服务号会话注入以此为准。
+pub(crate) fn enabled() -> bool {
+    plugin().enabled
 }
 
 /// 服务端安装目录（server.exe 同级），插件文件与模型目录都在这里。
@@ -57,6 +52,11 @@ fn plugin() -> ServerLlmPluginView {
     a11::semantic_model::load_server_llm_plugin(&dir).unwrap_or_else(|_| {
         a11::semantic_model::default_server_llm_plugin()
     })
+}
+
+/// 服务号在通讯录/会话列表中展示的名字（取自插件配置）。
+pub(crate) fn display_name() -> String {
+    plugin().model_name
 }
 
 fn port() -> u16 {
@@ -125,52 +125,6 @@ fn health_ok() -> bool {
     }
 }
 
-/// 状态查询：只读，不拉起推理进程。
-/// `/api/cmd` 运行在 tokio runtime 上，reqwest::blocking 必须在独立系统线程中调用。
-pub fn status() -> ServerLlmStatus {
-    std::thread::spawn(status_blocking)
-        .join()
-        .unwrap_or_else(|_| ServerLlmStatus {
-            state: "unavailable".into(),
-            endpoint: endpoint(),
-            model_code: a11::semantic_model::SERVER_LLM_MODEL_CODE.into(),
-            model_name: a11::semantic_model::SERVER_LLM_MODEL_NAME.into(),
-            resource_id: a11::util::to_wire(
-                a11::model::resource::RESOURCE_ID_SERVER_LLM.as_i64(),
-            ),
-            hint: "服务器大模型状态检查线程异常".into(),
-        })
-}
-
-fn status_blocking() -> ServerLlmStatus {
-    let p = plugin();
-    let ep = endpoint();
-    if health_ok() {
-        return ServerLlmStatus {
-            state: "ready".into(),
-            endpoint: ep,
-            model_code: p.model_code,
-            model_name: p.model_name,
-            resource_id: p.resource_id,
-            hint: "服务器定制大模型已就绪".into(),
-        };
-    }
-    let hint = match (server_exe(), model_file()) {
-        (None, _) => "服务端未部署 llama-server.exe；请先在服务端安装推理程序".to_string(),
-        (_, None) => format!("服务端未找到 GGUF 权重（{}）", p.gguf_file),
-        (Some(_), Some(_)) => "服务器大模型未启动；收到提问时将按需拉起".to_string(),
-    };
-    let unavailable = server_exe().is_none() || model_file().is_none();
-    ServerLlmStatus {
-        state: if unavailable { "unavailable" } else { "stopped" }.into(),
-        endpoint: ep,
-        model_code: p.model_code,
-        model_name: p.model_name,
-        resource_id: p.resource_id,
-        hint,
-    }
-}
-
 fn set_fail() {
     if let Ok(mut g) = LAST_FAIL.lock() {
         *g = Some(Instant::now());
@@ -205,6 +159,18 @@ fn ensure_idle_watcher() {
     });
 }
 
+/// 同机客户端本机模型（42123）是否仍在线：防双开兜底判据。
+fn local_client_llm_online() -> bool {
+    client(HEALTH_TIMEOUT_MS)
+        .get("http://127.0.0.1:42123/health")
+        .send()
+        .ok()
+        .filter(|r| r.status().is_success())
+        .and_then(|r| r.text().ok())
+        .map(|t| t.contains("\"ok\""))
+        .unwrap_or(false)
+}
+
 /// 按需拉起服务端 llama-server.exe（仅监听 127.0.0.1，不对外开端口）。
 fn ensure_service() -> Result<(), String> {
     ensure_idle_watcher();
@@ -212,10 +178,13 @@ fn ensure_service() -> Result<(), String> {
         touch();
         return Ok(());
     }
+    if local_client_llm_online() {
+        return Err("同机设备大模型仍在线，请先按「一设备仅一模型」避让下线".to_string());
+    }
     if let Ok(fail) = LAST_FAIL.lock() {
         if let Some(t) = *fail {
             if t.elapsed() < Duration::from_secs(FAIL_COOLDOWN_SECS) {
-                return Err(status().hint);
+                return Err("服务器大模型启动失败，请稍后重试".to_string());
             }
         }
     }
@@ -360,13 +329,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn server_llm_default_endpoint_is_8081() {
-        assert_eq!(a11::semantic_model::SERVER_LLM_DEFAULT_PORT, 8081);
-        assert_eq!(endpoint(), "127.0.0.1:8081");
-        assert_eq!(
-            status().resource_id,
-            a11::util::to_wire(a11::model::resource::RESOURCE_ID_SERVER_LLM.as_i64())
-        );
+    fn server_llm_default_endpoint_is_42023() {
+        assert_eq!(a11::semantic_model::SERVER_LLM_DEFAULT_PORT, 42023);
+        assert_eq!(endpoint(), "127.0.0.1:42023");
     }
 
     #[test]

@@ -611,6 +611,26 @@ pub fn seed_local_terminal_with(
     source: &str,
     d: &CollectedData,
 ) -> Result<Option<String>> {
+    seed_local_terminal_inner(conn, ids, source, d, None)
+}
+
+/// 盘古开天期本机设备补录：新建分支固定用 `Terminal:11`（281474976710667，owner=PANGU 11）。
+/// IT 源库与中心库走同一锚点，客户端与服务器同机不另立服务器设备。
+pub fn seed_local_terminal_as_pangu(
+    conn: &Connection,
+    ids: &mut SystemTimeId,
+    source: &str,
+) -> Result<Option<String>> {
+    seed_local_terminal_inner(conn, ids, source, &collect(), Some(a11::terminal::TERMINAL_ID_PANGU))
+}
+
+fn seed_local_terminal_inner(
+    conn: &Connection,
+    ids: &mut SystemTimeId,
+    source: &str,
+    d: &CollectedData,
+    fixed_id: Option<i64>,
+) -> Result<Option<String>> {
     if d.machine_guid.is_zero() {
         return Ok(None);
     }
@@ -766,7 +786,8 @@ pub fn seed_local_terminal_with(
     }
 
     // ---- 路径三：全新设备，建 confirmed 记录（id 即信任根，登记即可离线）----
-    let id = ids.next_id(IdKind::Terminal).as_i64();
+    // 盘古开天传 Some(TERMINAL_ID_PANGU) 固定 Terminal:11；其余调用仍按时间戳分配。
+    let id = fixed_id.unwrap_or_else(|| ids.next_id(IdKind::Terminal).as_i64());
     let audit = serde_json::json!({"type":"seed_local","at":at,"by":by}).to_string();
     conn.execute(
         "INSERT INTO terminals \
@@ -1074,6 +1095,24 @@ mod tests {
             memory: "16GB".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn pangu_seed_uses_fixed_terminal_11_anchor() {
+        let c = test_conn();
+        let mut ids = SystemTimeId::new(0);
+        let d = dev(
+            "11111111-1111-1111-1111-111111111111",
+            "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "0000000000000001",
+        );
+        seed_local_terminal_inner(&c, &mut ids, "pangu", &d, Some(a11::terminal::TERMINAL_ID_PANGU))
+            .unwrap();
+        let (id, owner): (i64, i64) = c
+            .query_row("SELECT id, owner FROM terminals", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(id, 281474976710667);
+        assert_eq!(owner, a11::db::PANGU_ID);
     }
 
     #[test]

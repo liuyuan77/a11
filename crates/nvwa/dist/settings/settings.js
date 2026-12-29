@@ -71,6 +71,19 @@ function showPlugin(view) {
   }
 }
 
+function showYieldPolicy(p) {
+  const banner = $('semantic-yield');
+  const radios = document.querySelectorAll('input[name="semantic-model"]');
+  if (!banner) return;
+  if (p && p.yielded) {
+    banner.textContent = '本机 A11 服务在运行（管理口 42025 可达）：客户端大模型载入通道已关闭（安装保留、停用不卸载）；关闭 A11 服务后自动恢复。请到通讯录置顶「A11服务大模型」会话对话。';
+    radios.forEach(r => { r.disabled = true; });
+  } else {
+    banner.textContent = '';
+    radios.forEach(r => { r.disabled = false; });
+  }
+}
+
 function initSemanticPlugin() {
   document.querySelectorAll('input[name="semantic-model"]').forEach(radio => {
     radio.onchange = async () => {
@@ -89,6 +102,7 @@ function initSemanticPlugin() {
     };
   });
   invoke('load_semantic_plugin').then(showPlugin).catch(() => {});
+  invoke('llm_policy').then(showYieldPolicy).catch(() => {});
 }
 
 async function init() {

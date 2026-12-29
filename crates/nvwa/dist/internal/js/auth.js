@@ -24,8 +24,42 @@ function groupDigits(raw) {
   };
 })();
 
+/* ---------- 离线登录选项：网页版禁止选，终端版可勾选 ----------
+   登录界面共用一份（网页版 / 终端内部页），按是否运行在 A11 桌面壳
+   （window.__TAURI__）分流：纯浏览器没有本机通讯录副本与离线命令，禁用；
+   A11 桌面终端允许用本机副本离线进入只读查看态，不另立离线登录界面。 */
+const IS_TERMINAL = typeof window !== 'undefined' && !!window.__TAURI__;
+(function initOfflineLoginOption() {
+  const box = $('offline-login');
+  const label = $('offline-opt');
+  const note = $('offline-note');
+  if (!box) return;
+  box.disabled = !IS_TERMINAL;
+  box.checked = false;
+  if (label) label.classList.toggle('disabled', !IS_TERMINAL);
+  if (note) note.textContent = IS_TERMINAL
+    ? '读取本机通讯录副本，仅可查看'
+    : '网页版不可离线登录';
+  const user = $('user'), pass = $('pass'), server = $('server'), btn = $('btn-login');
+  box.onchange = () => {
+    const off = box.checked;
+    if (user) user.disabled = off;
+    if (pass) pass.disabled = off;
+    if (server) server.disabled = off;
+    if (btn) btn.textContent = off ? '离线登录' : '登录';
+  };
+})();
+
 $('btn-login').onclick = async () => {
   try {
+    const offBox = $('offline-login');
+    if (offBox && offBox.checked) {
+      if (typeof enterOfflineFromLocal === 'function') {
+        await enterOfflineFromLocal();
+        return;
+      }
+      throw '离线登录仅 A11 桌面终端可用';
+    }
     // 应用并持久化折叠区里的服务器地址；留空 = 同源直连当前服务器
     setApiBase($('server').value);
     // 设备身份是登录的必要条件（用户 2026-12-07 定调）：A11桌面壳注入 MachineGuid，

@@ -48,6 +48,15 @@ pub const RESOURCE_ID_IT: Id = fixed_resource_id(4);
 /// `service_res_id` 分开：服务器侧定制模型专用，前端设备聊天界面用它作
 /// 会话目标，问答复用 `chat_message` 流程单，记忆仍归客户端本地库。
 pub const RESOURCE_ID_SERVER_LLM: Id = fixed_resource_id(5);
+/// 大模型资源类型锚点（time = `RESOURCE_TYPE_LLM = 6`，kind = Resource(0x0002)）。
+///
+/// 2026-12-29 定调：「大模型是否安装」不是 IT 源库属性，而是用户对软件配置的决定；
+/// 中心库 `terminals.llm_option` 存 `0`（无/默认）或本 ID（已配置大模型）。
+/// 与锚点 1~5 同域不重复（1=info / 2=schedule / 3=hr / 4=it / 5=server_llm）；
+/// 本 ID 亦为 `semantic_model::plugin_resource_dir_name()` 的大模型插件目录名，天然一致。
+/// 低位是固定序号，不按时区解读。
+pub const RESOURCE_ID_LOCAL_LLM: Id =
+    fixed_resource_id(crate::semantic_model::RESOURCE_TYPE_LLM);
 
 /// 兼容别名：资源调度中心锚点（见 [`RESOURCE_ID_SCHEDULE`]）。
 /// 保留此名只减小调用面改动；新代码一律用 `RESOURCE_ID_SCHEDULE`。
@@ -133,5 +142,38 @@ mod tests {
         let k = ResourceKind::new(1, "通讯录", "json");
         assert_eq!(k.id.kind(), Some(IdKind::ResourceKind));
         assert_eq!(k.name, "通讯录");
+    }
+
+    /// 2026-12-29 定调：大模型资源类型锚点 = Resource kind + time=6，与 1~5 锚点及插件目录名一致无重号。
+    #[test]
+    fn local_llm_anchor_uses_free_resource_time_slot() {
+        assert_eq!(RESOURCE_ID_LOCAL_LLM.as_i64(), 562949953421318);
+        assert_eq!(RESOURCE_ID_LOCAL_LLM.kind(), Some(IdKind::Resource));
+        assert_eq!(RESOURCE_ID_LOCAL_LLM.time_bits(), crate::semantic_model::RESOURCE_TYPE_LLM);
+        let anchors = [
+            RESOURCE_ID_INFO,
+            RESOURCE_ID_SCHEDULE,
+            RESOURCE_ID_HR,
+            RESOURCE_ID_IT,
+            RESOURCE_ID_SERVER_LLM,
+        ];
+        for a in anchors {
+            assert_ne!(a, RESOURCE_ID_LOCAL_LLM);
+            assert_ne!(a.time_bits(), RESOURCE_ID_LOCAL_LLM.time_bits());
+        }
+        assert_eq!(crate::semantic_model::plugin_resource_dir_name(), "562949953421318");
+    }
+
+    /// Terminal:11（盘古本机设备锚点）与 User:11（PANGU 账号）同号不同 kind，不串身份。
+    #[test]
+    fn pangu_terminal_anchor_is_distinct_from_pangu_user() {
+        let tid = Id::from_raw(crate::terminal::TERMINAL_ID_PANGU);
+        assert_eq!(crate::terminal::TERMINAL_ID_PANGU, 281474976710667);
+        assert_eq!(tid.kind(), Some(IdKind::Terminal));
+        assert_eq!(tid.time_bits(), 11);
+        assert!(!tid.is_user());
+        assert!(!tid.is_pangu());
+        assert_ne!(tid, Id::from_raw(11));
+        assert_ne!(tid, Id::from_raw(crate::terminal::TERMINAL_FALLBACK_ID));
     }
 }

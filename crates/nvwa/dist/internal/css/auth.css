@@ -30,6 +30,33 @@
 .auth-sub { color: var(--muted); font-size: 12px; margin: 4px 0 24px; }
 .btn-row { display: flex; gap: 10px; margin-top: 18px; }
 .btn-row .btn-primary { flex: 1; }
+/* ---------- 离线登录选项：网页版禁用、终端版可勾选 ---------- */
+.offline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.offline-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+.offline-opt input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--brand);
+  cursor: pointer;
+}
+.offline-opt.disabled { cursor: not-allowed; opacity: .55; }
+.offline-opt.disabled input { cursor: not-allowed; }
+.offline-note { font-size: 11px; opacity: .8; text-align: right; }
 .forgot-row { text-align: center; margin-top: 10px; }
 .hint {
   margin-top: 16px;

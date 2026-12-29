@@ -392,8 +392,12 @@ pub enum ClientMsg {
         #[serde(default)]
         monitors: String,
     },
-    /// 查询服务器定制大模型状态（只读，不拉起推理进程；锚点 5）。
-    ServerLlmStatus {},
+    /// 客户端保存/清除语义模型插件后上报中心库 `terminals.llm_option`。
+    /// `option` = "0"（无）或大模型资源类型 ID 的十进制串（`RESOURCE_ID_LOCAL_LLM`）；
+    /// 服务端已启用且与客户端同机时，服务端按「一设备仅一模型」改写为 `RESOURCE_ID_SERVER_LLM`。
+    ReportLlmOption { option: String },
+    /// 查询中心库中已配置大模型的设备清单（大模型按钮下「设备」组的数据源）。
+    ListLlmDevices,
 }
 
 /// A11服务 -> 客户端
@@ -582,15 +586,23 @@ pub enum ServerMsg {
     Returns {
         items: Vec<FlowReturnView>,
     },
-    /// 服务器定制大模型状态（独立插件、独立锚点 5、本机回环按需拉起）。
-    ServerLlmStatus {
-        state: String,
-        endpoint: String,
-        model_code: String,
-        model_name: String,
-        resource_id: String,
-        hint: String,
+    /// 中心库中已配置大模型的设备清单（大模型按钮下「设备」组）。
+    LlmDevices {
+        devices: Vec<LlmDeviceView>,
     },
+}
+
+/// 已安装大模型的设备视图（数据源 = 中心库 `main.terminals.llm_option`，非 IT 源库）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LlmDeviceView {
+    /// 终端完整领域 id 的十进制串（盘古开天本机 = Terminal:11）
+    pub id: String,
+    /// 拥有人 id 的十进制串（盘古开天 = 11）
+    pub owner: String,
+    /// 拥有人显示名（join main.users）
+    pub owner_name: String,
+    /// 已配置的大模型资源类型 ID 十进制串（= RESOURCE_ID_LOCAL_LLM）
+    pub llm_option: String,
 }
 
 /// 流程回程快照（`flow.flow_returns` 一行，参考 Delta 全量包）：

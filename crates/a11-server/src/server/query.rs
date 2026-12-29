@@ -7,8 +7,8 @@ use anyhow::Result;
 use rusqlite::params;
 
 use a11::model::{
-    is_department_root, DepartmentView, IdKind, ServerConversation as Conversation, UserInfo,
-    DEPARTMENT_ROOT_ID,
+    is_department_root, resource::RESOURCE_ID_SERVER_LLM, DepartmentView, IdKind,
+    ServerConversation as Conversation, UserInfo, DEPARTMENT_ROOT_ID,
 };
 
 use crate::state::AppState;
@@ -91,9 +91,23 @@ pub(crate) fn departments_snapshot(state: &AppState) -> Result<Vec<DepartmentVie
     Ok(out)
 }
 
-/// 某用户参与的全部会话（含成员列表），按创建时间倒序。
+/// 服务号会话：固定会话 id = 锚点 5（与大模型记忆分区同 id），
+/// 成员含登录者与服务号本身；不是数据库部门，不写盘，不占 IdKind。
+pub(crate) fn server_llm_service_conversation(uid: &str) -> Conversation {
+    let svc_wire = to_wire(RESOURCE_ID_SERVER_LLM.as_i64());
+    Conversation {
+        id: svc_wire.clone(),
+        name: crate::llm::display_name(),
+        members: vec![uid.to_string(), svc_wire],
+        created_at: datetime_of_id(RESOURCE_ID_SERVER_LLM.as_i64()),
+    }
+}
+
+/// 某用户参与的全部会话（含成员列表），按创建时间倒序；服务号会话置顶。
 ///
 /// 群=部门、好友=员工：会话即用户所在的部门，成员即部门成员，无独立组表。
+/// 另注入一个虚拟的「A11服务大模型」服务号会话，使服务端大模型与真人聊天共用
+/// 同一套 Conversation / SendMessage / list_messages / 回程签收通道。
 pub(crate) fn conversations_snapshot(state: &AppState, uid: &str) -> Result<Vec<Conversation>> {
     let uid_raw = to_raw(uid)?;
     let db = state.db.lock().unwrap();
@@ -124,6 +138,10 @@ pub(crate) fn conversations_snapshot(state: &AppState, uid: &str) -> Result<Vec<
             members,
             created_at,
         });
+    }
+    // 服务号会话置顶：仅服务端大模型启用时注入；走标准会话列表呈现，不落库、不改组织表。
+    if crate::llm::enabled() {
+        out.insert(0, server_llm_service_conversation(uid));
     }
     Ok(out)
 }

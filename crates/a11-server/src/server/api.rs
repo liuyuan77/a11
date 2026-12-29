@@ -230,8 +230,12 @@ pub(crate) fn handle_msg(
         ClientMsg::IdCardQuery {} => api_admin::idcard_query(state, session),
         // 单人信息录入：网页端没有 Excel 导入，一个人一个人新建并检查严密
         ClientMsg::CreateUser { .. } => api_admin::create_user(state, session, &msg),
-        // 服务器定制大模型状态查询（只读，不拉起推理进程）
-        ClientMsg::ServerLlmStatus {} => api_chat::server_llm_status(state),
+
+        // 设备大模型选项：中心库 terminals.llm_option 的唯一写入口与已安装设备清单
+        ClientMsg::ReportLlmOption { option } => {
+            crate::api_llm_device::report_llm_option(state, session, &option)
+        }
+        ClientMsg::ListLlmDevices => crate::api_llm_device::list_llm_devices(state, session),
     }
 }
 
@@ -268,6 +272,7 @@ fn needs_write(msg: &ClientMsg) -> bool {
             | ClientMsg::SendNotice { .. }
             | ClientMsg::AckNotice { .. }
             | ClientMsg::CloseNotice { .. }
+            | ClientMsg::ReportLlmOption { .. }
     )
 }
 

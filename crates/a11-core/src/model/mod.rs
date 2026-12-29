@@ -44,14 +44,15 @@ pub use principal::{
 
 pub use resource::{
     fixed_resource_id, Resource, ResourceKind, RESOURCE_ID_HR, RESOURCE_ID_IDENTITY,
-    RESOURCE_ID_INFO, RESOURCE_ID_IT, RESOURCE_ID_SCHEDULE,
+    RESOURCE_ID_INFO, RESOURCE_ID_IT, RESOURCE_ID_LOCAL_LLM, RESOURCE_ID_SCHEDULE,
+    RESOURCE_ID_SERVER_LLM,
 };
 
 pub use sync::{normalize_changes, Delta, Flow, RawChange};
 
 pub use messages::{
     ClientMsg, DepartmentView, DeviceInfo, DeviceUserView, DispatchView, FlowReturnView, FlowView,
-    IdCardRecord, ImportSkipped, ImportUser, MdFileView, MigrationView, PluginPackageView,
+    IdCardRecord, ImportSkipped, ImportUser, LlmDeviceView, MdFileView, MigrationView, PluginPackageView,
     PluginVersion, ResourceTypeView, ResourceView, ServerMsg, UserView,
 };
 // 身份内核：身份证 i64 压缩 + 企业邮箱完整地址规范化

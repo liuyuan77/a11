@@ -20,6 +20,13 @@ use crate::{I128, I64};
 /// **不落库、不属于任何人**，终端表只存真实设备。
 pub const TERMINAL_FALLBACK_ID: i64 = 1i64 << 48; // 281474976710656
 
+/// 盘古开天期捕获的本机设备锚点（IdKind::Terminal = 0x0001，time = 11，owner = PANGU_ID 11）。
+///
+/// 与用户域 `User:11`（PANGU 账号）同号不同 kind：`Id::is_pangu()` / `is_user()` 均限定
+/// `kind == User`，故 `Terminal:11` 不会被误判为盘古账号，也不与哨兵 `Terminal:0` 冲突。
+/// 客户端与服务器同机，不给服务器软件身份另立设备条目；低位 11 是固定序号，不按时区解读。
+pub const TERMINAL_ID_PANGU: i64 = (1i64 << 48) | 11; // 281474976710667
+
 // ---- state 位图（terminals.state，机器产生的设备身份/信任状态）----
 /// bit0：核实异常（原 `review`），锚点漂移时置位；只标记，权限不衰减。
 pub const STATE_ABNORMAL: i64 = 1 << 0;

@@ -7,6 +7,10 @@
    ============================================================ */
 
 /* A11 图标配置菜单：界面配置持久化在本机 localStorage，不上传服务器、不随登录人变化 */
+/* IT 资源锚点：与服务器 RESOURCE_ID_IT 同值。服务器 Ready.read_resources
+   只对 IT 资源拥有人 / block_readers 读者下发这一锚点，是入口可见性的唯一真源。 */
+const RESOURCE_ID_IT = 562949953421316;
+
 const A11_UI_CFG_KEY = 'a11_ui_cfg';
 const A11_UI_CFG_DEFAULT = {
   railPinned: false,
@@ -132,16 +136,33 @@ const Workbench = {
     try { localStorage.setItem(A11_UI_CFG_KEY, JSON.stringify(this.uiCfg)); } catch (e) {}
   },
 
+  /** 工具入口的展示权：仅 IT 按钮按登录人可读资源过滤。
+      隐藏只是 UX（让用户只看到自己能用的入口），服务器仍逐命令鉴权，
+      不因界面隐藏而放宽任何读写权限。本地 UI 配置只是「愿不愿显示」，
+      不能越过这一步把没权限的按钮打开。 */
+  toolAllowed(tool) {
+    if (tool === 'it' && typeof scopeAllowed === 'function') {
+      return scopeAllowed(RESOURCE_ID_IT);
+    }
+    return true;
+  },
+
   applyUiCfg() {
     const cfg = this.uiCfg;
     const layout = document.querySelector('.layout');
     if (layout) layout.classList.toggle('rail-pinned', !!cfg.railPinned);
     document.querySelectorAll('.rail-btn[data-tool]').forEach(btn => {
       const t = btn.dataset.tool;
-      const show = t === 'contacts' ? true : cfg.tools[t] !== false;
+      const allowed = this.toolAllowed(t);
+      const show = allowed && (t === 'contacts' ? true : cfg.tools[t] !== false);
       btn.style.display = show ? '' : 'none';
       const cb = document.querySelector(`#a11-menu [data-tool-cfg="${t}"]`);
-      if (cb) cb.checked = show;
+      if (cb) {
+        cb.checked = show;
+        cb.disabled = !allowed;
+        const row = cb.closest('.a11-menu-item');
+        if (row) row.style.display = allowed ? '' : 'none';
+      }
     });
     const pinCb = document.querySelector('#a11-menu [data-cfg="railPinned"]');
     if (pinCb) pinCb.checked = !!cfg.railPinned;
@@ -149,7 +170,9 @@ const Workbench = {
     if (contactsCb) contactsCb.checked = !!cfg.showContacts;
     this.hidden = !cfg.showContacts;
     this.renderContacts();
-    if (!cfg.tools[this.tool] && this.tool !== 'contacts') this.switchTool('contacts');
+    if (!this.toolAllowed(this.tool) || (!cfg.tools[this.tool] && this.tool !== 'contacts')) {
+      this.switchTool('contacts');
+    }
     const target = $('a11-menu-target');
     if (target && typeof apiTarget === 'function') target.textContent = apiTarget().replace(/^https?:\/\//, '');
   },
@@ -255,7 +278,7 @@ const Workbench = {
 
   /** 切换工具：面板列与公用对话列一起换。聊天已并入 contacts。 */
   switchTool(tool) {
-    if (!this.PANELS[tool]) tool = 'contacts';
+    if (!this.PANELS[tool] || !this.toolAllowed(tool)) tool = 'contacts';
     this.tool = tool;
     S.tool = tool;
 

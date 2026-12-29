@@ -159,10 +159,12 @@ async function takeEvents() {
   return data.ok ? data.events : [];
 }
 
-/** 断网回退：仅内部页面可用。从本地通讯录副本库读回 ready 事件数组，
- *  让断网时也能查看上次在线同步过的通讯录。无副本 / 换服务器 / 库损坏返回空数组。 */
+/** 断网回退与登录页「离线登录」：仅 A11 桌面终端可用（Tauri 壳）。
+ *  从本地通讯录副本库读回 ready 事件数组，让断网时也能查看上次在线同步过的
+ *  通讯录；纯浏览器网页版无本机命令，返回空数组。无副本 / 换服务器 / 库损坏
+ *  同样返回空数组。 */
 async function takeOfflineReady() {
-  if (!INTERNAL || !window.__TAURI__) return [];
+  if (!window.__TAURI__) return [];
   try {
     const raw = await window.__TAURI__.core.invoke('offline_ready');
     const data = typeof raw === 'string' ? JSON.parse(raw) : raw;

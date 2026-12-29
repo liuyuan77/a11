@@ -287,6 +287,28 @@ function hideBoot() {
   if (boot) boot.remove();
 }
 
+/** 用本地通讯录副本进入离线只读态：断网自动回退与登录页「离线登录」共用一条路径。
+ *  没有副本 / 与当前服务器不匹配时留在登录页并给出明确提示。 */
+async function enterOfflineFromLocal() {
+  const events = await takeOfflineReady();
+  const localReady = events.find(e => e.evt === 'ready');
+  if (!localReady) {
+    toast('本地无可用通讯录副本：请先联网在线登录一次', 'err');
+    return false;
+  }
+  // 不走 handleEvent 的在线 ready 分支（那会清掉离线标记、触发在线专属动作），
+  // 只填通讯录状态，交给 enterWorkbench 按离线态渲染。
+  S.offline = true;
+  S.me = localReady.me;
+  S.users = localReady.users;
+  S.departments = localReady.departments || [];
+  S.convs = localReady.conversations || [];
+  hideBoot();
+  $('auth').style.display = 'none';
+  enterWorkbench();
+  return true;
+}
+
 /* ---------- 页面刷新后的会话恢复 ----------
    A11服务会话仍在 Cookie 中有效，但 ready 事件只在登录那一刻产生一次；
    刷新后前端状态清零，若不自举就会停在登录页。启动时调用 resume，
@@ -315,21 +337,8 @@ function hideBoot() {
     //      发送按钮一直灰，且没有任何提示——历史多次被误报为"按钮坏了"。
     const msg = String((err && err.message) || err || '');
     const networkDown = /无法连接|连接服务器|网络|ECONN|timeout|Failed to fetch|fetch failed/i.test(msg);
-    if (networkDown) {
-      const offlineEvents = await takeOfflineReady();
-      const localReady = offlineEvents.find(e => e.evt === 'ready');
-      if (localReady) {
-        // 不走 handleEvent 的在线 ready 分支（那会清掉离线标记、触发在线专属动作），
-        // 只填通讯录状态，交给 enterWorkbench 按离线态渲染。
-        S.offline = true;
-        S.me = localReady.me;
-        S.users = localReady.users;
-        S.departments = localReady.departments || [];
-        S.convs = localReady.conversations || [];
-        enterWorkbench();
-        toast('当前离线：仅可查看通讯录，联网并重新登录后可收发消息', 'err');
-        return;
-      }
+    if (networkDown && await enterOfflineFromLocal()) {
+      return;
     }
     // 服务器可达但未登录 / 会话过期 / 断网且无本地副本：显示登录页。
     const auth = $('auth');

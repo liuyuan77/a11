@@ -887,98 +887,6 @@ fn llm_chat(user_id: Option<i64>, content: String) -> Result<llm::LlmMessage, St
     llm::chat(user_id, &content)
 }
 
-/// 服务器定制大模型状态（固定锚点 5，经 /api/cmd 查询，只读不拉起推理）。
-#[tauri::command]
-fn llm_server_status(app: AppHandle) -> Result<serde_json::Value, String> {
-    let raw = app
-        .state::<AppRuntime>()
-        .with_bridge(|b| b.cmd(r#"{"cmd":"server_llm_status"}"#))?;
-    let json: serde_json::Value =
-        serde_json::from_str(&raw).map_err(|e| format!("服务器响应格式错误：{e}"))?;
-    if json.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-        return Err(json
-            .get("error")
-            .and_then(|v| v.as_str())
-            .unwrap_or("服务器未返回大模型状态")
-            .to_string());
-    }
-    let status = json["responses"]
-        .as_array()
-        .and_then(|rs| rs.iter().find(|r| r["evt"] == "server_llm_status"))
-        .cloned()
-        .ok_or_else(|| "服务器未返回大模型状态事件".to_string())?;
-    Ok(status)
-}
-
-/// 与服务器定制大模型对话：提问经 A11 `SendMessage` 走 chat_message 流程单，
-/// 服务器按需拉起独立 1.7B 实例并回程签收；提问与答复均落客户端本机记忆库。
-#[tauri::command]
-fn llm_server_chat(
-    user_id: Option<i64>,
-    content: String,
-    app: AppHandle,
-) -> Result<llm::LlmMessage, String> {
-    let text = content.trim();
-    if text.is_empty() {
-        return Err("消息不能为空".to_string());
-    }
-    let uid = user_id.unwrap_or(0);
-    let res_id = a11::model::resource::RESOURCE_ID_SERVER_LLM.as_i64();
-    let conv_wire = a11::util::to_wire(res_id);
-    let model_code = a11::semantic_model::SERVER_LLM_MODEL_CODE;
-
-    let asked = llm::append_message(uid, res_id, model_code, "user", text)?;
-    let msg = a11::model::ClientMsg::SendMessage {
-        conv_id: conv_wire.clone(),
-        content: text.to_string(),
-    };
-    let body = serde_json::to_string(&msg).map_err(|e| e.to_string())?;
-    let result = (|| -> Result<String, String> {
-        let raw = app
-            .state::<AppRuntime>()
-            .with_bridge(|b| b.cmd_long(&body, 240))?;
-        let json: serde_json::Value =
-            serde_json::from_str(&raw).map_err(|e| format!("服务器响应格式错误：{e}"))?;
-        if json.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-            return Err(json
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("服务器大模型对话失败")
-                .to_string());
-        }
-        let me_wire = a11::util::to_wire(uid);
-        let answer = json["responses"]
-            .as_array()
-            .and_then(|rs| {
-                rs.iter().find_map(|r| {
-                    if r.get("evt")?.as_str()? != "message" {
-                        return None;
-                    }
-                    let m = r.get("message")?;
-                    if m.get("conv_id")?.as_str()? != conv_wire {
-                        return None;
-                    }
-                    if m.get("sender_id")?.as_str()? == me_wire {
-                        return None;
-                    }
-                    m.get("content")?.as_str().map(|s| s.to_string())
-                })
-            })
-            .ok_or_else(|| "服务器未返回大模型答复".to_string())?;
-        if answer.trim().is_empty() {
-            return Err("服务器大模型返回了空回复".to_string());
-        }
-        Ok(answer)
-    })();
-    match result {
-        Ok(answer) => llm::append_message(uid, res_id, model_code, "assistant", &answer),
-        Err(e) => {
-            llm::delete_message(asked.seq);
-            Err(e)
-        }
-    }
-}
-
 #[tauri::command]
 fn llm_stop() -> llm::LlmStatus {
     llm::stop_service();
@@ -1006,13 +914,78 @@ fn load_semantic_plugin() -> Result<a11::semantic_model::SemanticPluginView, Str
     }
 }
 
-/// 语义模型单选：选一个即把该模型保存为本机插件（不上传服务器）。
+/// 本机大模型选项已上报标记（登录 ready 后自动补报一次，服务重建后列值自动补齐）。
+static LLM_OPTION_REPORTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 设置窗/面板读取当前避让策略：直接探 127.0.0.1:42025（不依赖登录态）。
 #[tauri::command]
-fn save_semantic_plugin(model: String) -> Result<a11::semantic_model::SemanticPluginView, String> {
+fn llm_policy() -> serde_json::Value {
+    serde_json::json!({ "yielded": llm::yielded() })
+}
+
+/// 按本机运行态上报中心库 `terminals.llm_option`：
+/// 42025 可达（本机避让）= 锚点 5；否则有插件配置 = 锚点 6、无配置 = `0`。
+fn report_local_llm_option(app: &AppHandle) {
+    let option = if llm::yielded() {
+        a11::model::RESOURCE_ID_SERVER_LLM.as_i64().to_string()
+    } else {
+        let configured = exe_dir()
+            .ok()
+            .and_then(|d| a11::semantic_model::load_plugin(&d).ok().flatten())
+            .is_some();
+        if configured {
+            a11::model::RESOURCE_ID_LOCAL_LLM.as_i64().to_string()
+        } else {
+            "0".to_string()
+        }
+    };
+    let body = serde_json::json!({"cmd":"report_llm_option","option":option}).to_string();
+    if let Err(e) = app.state::<AppRuntime>().with_bridge(|b| b.cmd(&body)) {
+        eprintln!("[a11] 上报本机大模型选项失败（不影响本机配置）：{e}");
+    }
+}
+
+/// 语义模型单选：选一个即把该模型保存为本机插件，并上报中心库 `llm_option`。
+#[tauri::command]
+fn save_semantic_plugin(
+    model: String,
+    app: AppHandle,
+) -> Result<a11::semantic_model::SemanticPluginView, String> {
     let dir = exe_dir()?;
     let view = a11::semantic_model::save_plugin(&dir, &model)?;
     health::log(&format!("语义模型插件已保存：{}（{}）", view.model_name, view.model_code));
+    report_local_llm_option(&app);
     Ok(view)
+}
+
+/// 大模型按钮下「设备」组的数据源：中心库已配置大模型的设备清单 + 本机避让态。
+#[tauri::command]
+fn llm_devices(app: AppHandle) -> Result<serde_json::Value, String> {
+    let raw = app
+        .state::<AppRuntime>()
+        .with_bridge(|b| b.cmd(r#"{"cmd":"list_llm_devices"}"#))?;
+    let json: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("服务器响应格式错误：{e}"))?;
+    if json.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(json
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("读取大模型设备清单失败")
+            .to_string());
+    }
+    let evt = json["responses"]
+        .as_array()
+        .and_then(|rs| rs.iter().find(|r| r["evt"] == "llm_devices"));
+    let devices = evt
+        .and_then(|r| r.get("devices"))
+        .cloned()
+        .unwrap_or(serde_json::Value::Array(Vec::new()));
+    let yielded = llm::yielded();
+    Ok(serde_json::json!({
+        "devices": devices,
+        "yielded": yielded,
+    }))
 }
 
 fn exe_dir() -> Result<std::path::PathBuf, String> {
@@ -1085,12 +1058,76 @@ fn recheck_device(app: AppHandle) -> Result<Option<DeviceVerdict>, String> {
 /// 供断网时离线查看。缓存失败只记日志，绝不影响在线响应。
 #[tauri::command]
 fn bridge_cmd(body: String, app: AppHandle) -> Result<String, String> {
-    let raw = app.state::<AppRuntime>().with_bridge(|b| b.cmd(&body))?;
+    // 服务号会话的推理耗时可能超过通用桥 6s 超时，单独走长超时通道。
+    let svc_wire = a11::util::to_wire(a11::model::resource::RESOURCE_ID_SERVER_LLM.as_i64());
+    let is_service_llm = serde_json::from_str::<serde_json::Value>(&body)
+        .ok()
+        .map(|v| {
+            v.get("cmd").and_then(|c| c.as_str()) == Some("send_message")
+                && v.get("conv_id").and_then(|c| c.as_str()) == Some(svc_wire.as_str())
+        })
+        .unwrap_or(false);
+    let raw = app.state::<AppRuntime>().with_bridge(|b| {
+        if is_service_llm {
+            b.cmd_long(&body, 240)
+        } else {
+            b.cmd(&body)
+        }
+    })?;
+    if is_service_llm {
+        cache_service_llm_memory(&raw, &svc_wire);
+    }
     let s = Settings::load();
     if let Err(e) = cache_ready_if_any(&raw, &s.server_url) {
         eprintln!("[a11] 通讯录本地缓存失败（不影响在线）：{e}");
     }
+    // 登录 ready 后补报一次本机大模型选项：服务重建/换新库时自动把 11 号设备的列补齐。
+    if raw.contains("\"evt\":\"ready\"")
+        && !LLM_OPTION_REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        report_local_llm_option(&app);
+    }
     Ok(raw)
+}
+
+/// 服务号会话走标准聊天通道；把返回的提问/答复镜像到客户端本机记忆库，
+/// 保持「记忆归客户端」的定调（服务端只有流程单，不建模型记忆库）。
+fn cache_service_llm_memory(raw: &str, svc_wire: &str) {
+    let json: serde_json::Value = match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => v,
+        _ => return,
+    };
+    let res_id = a11::model::resource::RESOURCE_ID_SERVER_LLM.as_i64();
+    let model = a11::semantic_model::SERVER_LLM_MODEL_CODE;
+    let mut me_wire: Option<String> = None;
+    let mut me_uid: i64 = 0;
+    for r in json["responses"].as_array().into_iter().flatten() {
+        if r.get("evt").and_then(|v| v.as_str()) != Some("message") {
+            continue;
+        }
+        let m = &r["message"];
+        if m.get("conv_id").and_then(|v| v.as_str()) != Some(svc_wire) {
+            continue;
+        }
+        let sender = m.get("sender_id").and_then(|v| v.as_str()).unwrap_or("");
+        let content = m.get("content").and_then(|v| v.as_str()).unwrap_or("");
+        if content.trim().is_empty() {
+            continue;
+        }
+        let role = if me_wire.as_deref() == Some(sender) {
+            "assistant"
+        } else {
+            me_wire = Some(sender.to_string());
+            me_uid = a11::util::to_raw(sender).unwrap_or(0);
+            "user"
+        };
+        if me_uid == 0 {
+            continue;
+        }
+        if let Err(e) = llm::append_message(me_uid, res_id, model, role, content) {
+            eprintln!("[a11] 服务号会话本地记忆落库失败（不影响聊天）：{e}");
+        }
+    }
 }
 
 /// 从响应串嗅探 ready 并落本地副本；无 ready 是 no-op。
@@ -1425,11 +1462,11 @@ fn main() {
             probe_server,
             load_semantic_plugin,
             save_semantic_plugin,
+            llm_devices,
+            llm_policy,
             llm_status,
-            llm_server_status,
             llm_history,
             llm_chat,
-            llm_server_chat,
             llm_stop,
             terminal_fingerprint,
             device_verdict,

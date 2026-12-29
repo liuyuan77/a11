@@ -193,27 +193,34 @@ pub(crate) fn create_conversation(
     }])
 }
 
-/// 发消息 = **上行流程**（客户端 → 服务器）。
-///
-/// 服务器定制大模型状态（只读，不拉起推理进程）。
-pub(crate) fn server_llm_status(_state: &AppState) -> Result<Vec<ServerMsg>> {
-    let s = crate::llm::status();
-    Ok(vec![ServerMsg::ServerLlmStatus {
-        state: s.state,
-        endpoint: s.endpoint,
-        model_code: s.model_code,
-        model_name: s.model_name,
-        resource_id: s.resource_id,
-        hint: s.hint,
-    }])
+/// 会话成员中是否含「A11服务大模型」服务号（收件人是服务号 → 触发服务端推理）。
+/// 判据是标准会话的成员集合，而不是裸 conv_id 魔法数字；服务号会话由
+/// `conversations_snapshot` 注入，id 与锚点 5 同值以兼容既有记忆分区。
+fn has_server_llm_service(state: &AppState, me: &str, conv_raw: i64) -> Result<bool> {
+    let svc = to_wire(RESOURCE_ID_SERVER_LLM.as_i64());
+    Ok(conversations_snapshot(state, me)?
+        .iter()
+        .any(|c| to_raw(&c.id).unwrap_or(0) == conv_raw && c.members.contains(&svc)))
 }
 
-/// 会话目标是否为服务器定制大模型（固定资源锚点 5）。
-/// 与客户端按 device_id 派生的 service_res_id 分开，专用于服务端按需拉起的实例。
-pub(crate) fn is_server_llm_conv(conv_id: &str) -> bool {
-    to_raw(conv_id)
-        .map(|v| v == RESOURCE_ID_SERVER_LLM.as_i64())
-        .unwrap_or(false)
+/// 标准会话成员判定：组织表优先，虚拟服务号会话走快照成员集合。
+fn is_conv_member(state: &AppState, conv_raw: i64, me_raw: i64, me: &str) -> Result<bool> {
+    let in_db: Option<i64> = {
+        let db = state.db.lock().unwrap();
+        db.query_row(
+            "SELECT 1 FROM department_members WHERE dept_id=?1 AND user_id=?2",
+            params![conv_raw, me_raw],
+            |r| r.get(0),
+        )
+        .optional()?
+    };
+    if in_db.is_some() {
+        return Ok(true);
+    }
+    let me_wire = to_wire(me_raw);
+    Ok(conversations_snapshot(state, me)?
+        .iter()
+        .any(|c| to_raw(&c.id).unwrap_or(0) == conv_raw && c.members.contains(&me_wire)))
 }
 
 /// 把一条服务器大模型问答存成 `chat` 流程单：复用真人聊天的同一张表与
@@ -290,18 +297,15 @@ pub(crate) fn server_llm_message(
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_default();
-    let (sender_name, model_name) = {
+    let sender_name: String = {
         let db = state.db.lock().unwrap();
-        let name: String = db.query_row(
+        db.query_row(
             "SELECT name FROM users WHERE id=?1",
             params![me_raw],
             |r| r.get(0),
-        )?;
-        let plugin = a11::semantic_model::load_server_llm_plugin(&dir).unwrap_or_else(|_| {
-            a11::semantic_model::default_server_llm_plugin()
-        });
-        (name, plugin.model_name)
+        )?
     };
+    let model_name = crate::llm::display_name();
 
     // 服务器侧知识库分流：/kb 指令管理文档；普通提问先检索 Top-K 再推理。
     // 知识库异常只降级为普通问答，不影响既有大模型通道。
@@ -418,7 +422,7 @@ pub(crate) fn send_message(
     if content.is_empty() {
         return Err(anyhow!("消息不能为空"));
     }
-    if is_server_llm_conv(conv_id) {
+    if has_server_llm_service(state, &me, conv_raw)? {
         return server_llm_message(state, session, &content);
     }
     ensure_chat_tables(state)?;
@@ -633,17 +637,8 @@ pub(crate) fn list_messages(
     let me = session.current_uid()?;
     let me_raw = to_raw(&me)?;
     let conv_raw = to_raw(conv_id)?;
-    // 必须是会话成员才能拉历史
-    let in_conv: Option<i64> = {
-        let db = state.db.lock().unwrap();
-        db.query_row(
-            "SELECT 1 FROM department_members WHERE dept_id=?1 AND user_id=?2",
-            params![conv_raw, me_raw],
-            |r| r.get(0),
-        )
-        .optional()?
-    };
-    if in_conv.is_none() {
+    // 必须是会话成员才能拉历史（含虚拟服务号会话）
+    if !is_conv_member(state, conv_raw, me_raw, &me)? {
         return Err(anyhow!("你不是该会话成员"));
     }
     let before_raw: Option<i64> = if before.is_empty() {
@@ -825,6 +820,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 守护（2026-12-29 会话一体）：服务号会话进入标准会话列表与历史通道，
+    /// 触发推理按「会话成员含服务号」判定，而不是裸 conv_id 魔法数字。
+    #[test]
+    fn service_llm_conv_uses_standard_channel() {
+        let (st, dir) = test_state("service_llm_conv");
+        add_user(&st, 100, "甲");
+        setup_conv(&st, 200, &[100]);
+        let me = to_wire(100);
+        let svc = to_wire(RESOURCE_ID_SERVER_LLM.as_i64());
+        let s = session(&st, "100");
+        let convs = conversations_snapshot(&st, &me).unwrap();
+        assert_eq!(convs[0].id, svc, "服务号会话置顶");
+        assert!(convs[0].members.contains(&svc), "服务号作为会话成员出现");
+        assert!(has_server_llm_service(&st, &me, RESOURCE_ID_SERVER_LLM.as_i64()).unwrap());
+        assert!(!has_server_llm_service(&st, &me, 200).unwrap());
+        // 标准 list_messages 应接受服务号会话成员身份
+        assert!(list_messages(&st, &s, &svc, "", 30).is_ok());
+        assert!(list_messages(&st, &s, &to_wire(200), "", 30).is_ok());
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 守护（2026-12-18 定调）：无默认终端时发送必须在流程库接收前阻断，错误回原网页。
     #[test]
     fn send_blocked_without_default_terminal() {
@@ -947,6 +964,9 @@ mod tests {
         assert_eq!(kind, 1, "会话部门 kind=1");
         assert_eq!(primary, org, "建会话不得覆写用户主部门");
         let convs = conversations_snapshot(&st, &to_wire(uid)).unwrap();
-        assert_eq!(convs.len(), 1, "会话快照只含 kind=1 会话，不含组织部门");
+        // 会话快照 = 1 个 kind=1 会话 + 置顶的「A11服务大模型」虚拟服务号会话
+        assert_eq!(convs.len(), 2, "会话快照含 kind=1 会话与服务号会话，不含组织部门");
+        assert_eq!(convs[0].id, to_wire(RESOURCE_ID_SERVER_LLM.as_i64()));
+        assert_eq!(convs[1].id, c.id);
     }
 }

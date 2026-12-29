@@ -5,7 +5,7 @@
 //! 本次收敛为单一真源，行为完全不变。
 //!
 //! - full 版（[`IDENTITY_SCHEMA`]）：terminals 24 列，兼容旧建库入口；
-//! - slim 版（[`IDENTITY_SCHEMA_SLIM`]）：terminals 10 列，生产在用；
+//! - slim 版（[`IDENTITY_SCHEMA_SLIM`]）：terminals 11 列（10 列认定锚点/归属/审计 + `llm_option`），生产在用；
 //! - 设备部门归属不再冗余存列：责任人 `owner` → 组织关系反查（2026-12-20 删除 terminals.department）。
 //! - 组织关系定稿（2026-12-25）：0 部门仅为 `DEPARTMENT_ROOT_ID` 根符号、不进库；
 //!   主部门进实体列（`users.primary_dept`、`departments.parent_id`），其余兼任/兼父进
@@ -411,8 +411,9 @@ pub const RESOURCE_MODEL_SCHEMA: &str = "
 /// 瘦身版资源调度中心主 schema（阶段二，须盘古重建库，不做在线迁移）。
 ///
 /// 相对现行 `IDENTITY_SCHEMA` 的差异：
-/// - `terminals` 24 列 → 10 列：保留 4 认定锚点（id/machine_guid/system_uuid/cpu）
-///   + 归属（owner/owner_suffix；部门走 department_members 反查）+ 状态审计（state/edit_mask/last_hello/audit）；
+/// - `terminals` 24 列 → 11 列：保留 4 认定锚点（id/machine_guid/system_uuid/cpu）
+///   + 归属（owner/owner_suffix；部门走 department_members 反查）+ 状态审计（state/edit_mask/last_hello/audit）
+///   + `llm_option`（大模型资源类型 ID / 0=无，用户对软件配置的决定，2026-12-29）；
 /// - 14 个资产参数列外迁到资源库 `res.it_assets`（列集与现行一致，由A11服务
 ///   `api_resource` 幂等建表、IT 增量投影写入；见定稿 4.3/7.2）；
 /// - `monitors` 整表外迁到 `res.monitors`（见 [`RESOURCE_SCHEMA_SLIM`]）；
@@ -460,7 +461,12 @@ pub const IDENTITY_SCHEMA_SLIM: &str = "PRAGMA journal_mode=WAL;
              state INTEGER NOT NULL DEFAULT 0,        -- 状态位（bit0 核实异常/bit1 软件ID变化/bit2 无终端ID拦截）
              edit_mask INTEGER NOT NULL DEFAULT 0,    -- 资产字段人工「改+确认」进度位；0=全部未确认
              last_hello INTEGER NOT NULL DEFAULT 0,   -- 最近握手时间，内部 i64 毫秒
-             audit TEXT NOT NULL DEFAULT '[]'         -- 事件流水 JSON（append-only，IT 核实依据）
+             audit TEXT NOT NULL DEFAULT '[]',        -- 事件流水 JSON（append-only，IT 核实依据）
+             -- 大模型选项（2026-12-29 定调）：用户对软件配置的决定，非 IT 源库属性。
+             -- 0=无（默认，IT 增量投影新设备时自动填 0）；否则为大模型资源类型 ID
+             -- RESOURCE_ID_LOCAL_LLM（Resource kind 0x0002 + time=6 = 562949953421318）。
+             -- project_sources 设备锚点 UPSERT 不触及本列，服务器上报改值不被全量包冲掉。
+             llm_option INTEGER NOT NULL DEFAULT 0
          );
          -- MAC 地址：认定锚点表（与主机多对 1）；id 为领域 Id（kind=Mac）。
          CREATE TABLE IF NOT EXISTS terminal_macs (
@@ -528,7 +534,7 @@ pub fn identity_schema() -> String {
     IDENTITY_SCHEMA.replace("__DEPT_ROOT__", &DEPARTMENT_ROOT_ID.to_string())
 }
 
-/// 现行建库 SQL：瘦身身份副本（terminals 10 列、无 monitors、无 hr_*）。
+/// 现行建库 SQL：瘦身身份副本（terminals 11 列、无 monitors、无 hr_*）。
 pub fn identity_schema_slim() -> String {
     IDENTITY_SCHEMA_SLIM.replace("__DEPT_ROOT__", &DEPARTMENT_ROOT_ID.to_string())
 }

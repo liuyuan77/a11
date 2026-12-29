@@ -7,8 +7,9 @@
 //! - 合并块改为「列值向下填充」：合并单元格在 xlsx 中只有左上角有值，
 //!   向下填充与解析合并区域等价，且对无合并块的普通表格同样有效。
 //! - 身份证校验沿用领域内核 `model::identity::valid_card`（GB11643）；只用于推导初始密码，
-//!   **a11 不存身份证、不按身份证查重**（已归人事库）。用户 ID 一律由 `TimeId::next_id` /
-//!   `add1_id` 生成。
+//!   **a11 不存身份证、不按身份证查重**（已归人事库）。盘古导入的人员/部门 ID 一律
+//!   从 100 起按 kind 各自顺序发号（`TimeId::add1_id`，不读当前时间），与后续按
+//!   const-time 当前毫秒录入的 12 位工号彻底分区。
 //! - 花名册 K 列「企业邮箱」**可选**（空 / `/` 视为未填），不是登录标识、不查重、
 //!   不建唯一索引；填了则须是小写完整地址。手机号保持字符串，便于 `LIKE` 查找。
 //!
@@ -48,6 +49,10 @@ use crate::model::valid_card;
 pub use crate::model::ImportUser as RosterUser;
 /// 未导入行（姓名 / 部门 / 电话 / 原因），供人工补录对照
 pub use crate::model::ImportSkipped;
+
+/// 盘古导入的人员/部门 ID 起始值（2026-12-29 定调）：
+/// 从 100 起按 kind 各自顺序发号，与后续按 const-time 当前毫秒录入的 12 位工号完全分区。
+pub const IMPORT_ID_FIRST: i64 = 100;
 
 const SHEET: &str = "花名册";
 
@@ -414,14 +419,34 @@ mod tests {
 // 入库（pangu 初始化工具用）
 // ============================================================
 
+/// 导入发号起点：取目标表内同 kind 实体的最大 time 位，至少 `IMPORT_ID_FIRST - 1`。
+/// 空库首次导入从 100 起顺序发号；在已有库上续导则从现有最大值 +1，不撞号。
+fn import_seq_start(
+    conn: &rusqlite::Connection,
+    table: &str,
+    kind: crate::model::IdKind,
+) -> Result<i64> {
+    use crate::model::id::{KIND_SHIFT, TIME_MASK};
+    let sql = format!(
+        "SELECT MAX(id & ?1) FROM main.\"{table}\" WHERE (id >> ?2) & 0x3FFF = ?3"
+    );
+    let max_time: Option<i64> = conn.query_row(
+        &sql,
+        rusqlite::params![TIME_MASK, KIND_SHIFT, kind.to_u16() as i64],
+        |r| r.get(0),
+    )?;
+    Ok(max_time.unwrap_or(0).max(IMPORT_ID_FIRST - 1))
+}
+
 /// 把预览确认后的用户清单写入数据库。
 ///
 /// 按 " / " 分隔的部门路径逐级建/查 departments，返回末端部门 id。
 /// 同名同父复用已有部门；根哨兵用 `DEPARTMENT_ROOT_ID`（高位 0x0004），
 /// 不用裸 `0`（裸 0 的 kind 是 User/PANGU）。末端部门写入 `users.primary_dept`。
+/// 部门 ID 由独立发号器 `add1_id(IdKind::Department)` 顺序分配，不读当前时间。
 fn ensure_dept_path(
     conn: &rusqlite::Connection,
-    ids: &mut crate::model::SystemTimeId,
+    dept_ids: &mut crate::model::SystemTimeId,
     path: &str,
 ) -> Result<Option<i64>> {
     use crate::model::{IdKind, DEPARTMENT_ROOT_ID};
@@ -440,7 +465,7 @@ fn ensure_dept_path(
         let id = match found {
             Some(id) => id,
             None => {
-                let id = ids.next_id(IdKind::Department).as_i64();
+                let id = dept_ids.add1_id(IdKind::Department).as_i64();
                 conn.execute(
                     "INSERT INTO departments (id,name,parent_id) VALUES (?1,?2,?3)",
                     params![id, name, parent],
@@ -461,17 +486,20 @@ fn ensure_dept_path(
 /// 部门路径建 departments 层级（parent_id=主父），末端写 users.primary_dept（主部门）；
 /// 兼任/兼父关系另存 relations，主关系不重复进关系表。
 ///
-/// 用户 ID 由 `SystemTimeId` 批量生成（首个校时、后续纯递增，严格单调）；
-/// 密码走 argon2 随机盐哈希，与 server 建号格式完全一致，导完即可登录。
+/// 用户与部门 ID 由各自独立的发号器从 `IMPORT_ID_FIRST`(100) 起纯递增生成，
+/// 不读当前时间；密码走 argon2 随机盐哈希，与 server 建号格式完全一致，导完即可登录。
 pub fn write_users(
     conn: &rusqlite::Connection,
-    ids: &mut crate::model::SystemTimeId,
     users: &[RosterUser],
 ) -> Result<(usize, Vec<ImportSkipped>)> {
     use rusqlite::params;
     use crate::model::IdKind;
     use crate::util::hash_password;
 
+    let mut user_ids =
+        crate::model::SystemTimeId::new(import_seq_start(conn, "users", IdKind::User)?);
+    let mut dept_ids =
+        crate::model::SystemTimeId::new(import_seq_start(conn, "departments", IdKind::Department)?);
     let mut created = 0usize;
     let mut skipped_rows: Vec<ImportSkipped> = Vec::new();
 
@@ -504,13 +532,13 @@ pub fn write_users(
         }
         // 身份证只参与初始密码推导，不落库、不查重（已归人事库）。
         let hash = hash_password(&password)?;
-        let id = ids.next_id(IdKind::User).as_i64();
+        let id = user_ids.add1_id(IdKind::User).as_i64();
         pending.push((id, hash, u.name.clone(), u.dept.clone(), phone, email));
     }
 
     for (id, hash, name, dept, phone, email) in pending {
         // 先按部门路径建/查 departments 层级，末端即该用户主部门。
-        let primary_dept = ensure_dept_path(conn, ids, &dept)?
+        let primary_dept = ensure_dept_path(conn, &mut dept_ids, &dept)?
             .unwrap_or(crate::model::DEPARTMENT_ROOT_ID);
         let res = conn.execute(
             "INSERT INTO users (id,password,name,phone,email,primary_dept) \
@@ -610,10 +638,18 @@ mod dept_tests {
             warning: "".into(),
         };
         let users = vec![mk("张三", "13800000001"), mk("李四", "13800000002")];
-        let mut ids = crate::model::SystemTimeId::new(0);
-        let (created, skipped) = write_users(&conn, &mut ids, &users).unwrap();
+        let (created, skipped) = write_users(&conn, &users).unwrap();
         assert_eq!(created, 2);
         assert!(skipped.is_empty(), "{skipped:?}");
+        // 导入工号从 100 起顺序发号，与 const-time 当前毫秒录入彻底分区
+        let uids: Vec<i64> = conn
+            .prepare("SELECT id FROM users ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(uids, vec![IMPORT_ID_FIRST, IMPORT_ID_FIRST + 1]);
 
         let depts: Vec<(i64, String, i64)> = conn
             .prepare("SELECT id,name,parent_id FROM departments ORDER BY id")
@@ -623,6 +659,17 @@ mod dept_tests {
             .collect::<std::result::Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(depts.len(), 3, "应建 3 级部门，实际 {depts:?}");
+        let dept_kind_shift = (crate::model::IdKind::Department as i64)
+            << crate::model::id::KIND_SHIFT;
+        assert_eq!(
+            depts.iter().map(|d| d.0).collect::<Vec<_>>(),
+            vec![
+                dept_kind_shift | IMPORT_ID_FIRST,
+                dept_kind_shift | (IMPORT_ID_FIRST + 1),
+                dept_kind_shift | (IMPORT_ID_FIRST + 2),
+            ],
+            "部门 ID 应从 100 起按 Department kind 顺序发号"
+        );
         assert_eq!(
             (&depts[0].1, depts[0].2),
             (&"设计部".to_string(), crate::model::DEPARTMENT_ROOT_ID),
@@ -659,5 +706,21 @@ mod dept_tests {
             .collect::<std::result::Result<Vec<_>, _>>()
             .unwrap();
         assert!(!users_cols.iter().any(|c| c == "dept"), "users 不应再有 dept 列");
+
+        // 同库续导：人员从 102 起、部门复用既有层级，不撞号
+        let more = vec![mk("王五", "13800000003")];
+        let (n2, skipped2) = write_users(&conn, &more).unwrap();
+        assert_eq!(n2, 1);
+        assert!(skipped2.is_empty());
+        let uids2: Vec<i64> = conn
+            .prepare("SELECT id FROM users ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(uids2, vec![100, 101, 102]);
+        let ndepts: i64 = conn.query_row("SELECT COUNT(*) FROM departments", [], |r| r.get(0)).unwrap();
+        assert_eq!(ndepts, 3, "同名同父部门应复用");
     }
 }

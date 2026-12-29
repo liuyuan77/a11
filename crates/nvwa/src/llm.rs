@@ -8,6 +8,7 @@
 //!   `a11_llm.db`，按「发问人 `user_id` + `service_res_id`」分区，换模型不丢。
 //! - `llama-server.exe` 与 GGUF 缺失时状态 `unavailable`，失败后冷却，不逐条反复 spawn。
 
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -20,7 +21,10 @@ use serde::{Deserialize, Serialize};
 use crate::device_id;
 
 const DB_FILE: &str = "a11_llm.db";
-const DEFAULT_PORT: u16 = 8080;
+const DEFAULT_PORT: u16 = 42123;
+/// 同机 A11 服务管理口：可达即视为服务端在跑，客户端关闭大模型载入通道。
+const SERVER_MANAGE_PORT: u16 = 42025;
+const MANAGE_PROBE_TIMEOUT_MS: u64 = 300;
 const HEALTH_TIMEOUT_MS: u64 = 1200;
 // 纯 CPU 机器首次加载 4B GGUF 可能耗时 80 秒以上，60 秒会误判超时并杀掉正在加载的进程。
 const START_WAIT_SECS: u64 = 180;
@@ -38,6 +42,19 @@ const TEMPERATURE: f32 = 0.4;
 
 static LLM_CHILD: Mutex<Option<Child>> = Mutex::new(None);
 static LAST_FAIL: Mutex<Option<Instant>> = Mutex::new(None);
+const YIELD_HINT: &str = "本机 A11 服务在运行（管理口 42025 可达），客户端大模型载入通道已关闭（安装保留、停用不卸载）；请到通讯录置顶的「A11服务大模型」会话对话，关闭 A11 服务后自动恢复。";
+
+/// 同机唯一性判据：直接 TCP 探测 127.0.0.1:42025（A11 服务管理口）。
+/// 可达即关闭客户端大模型载入通道；远端设备探测自己的 42025 不通，天然不触发。
+pub fn yielded() -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], SERVER_MANAGE_PORT));
+    let on = TcpStream::connect_timeout(&addr, Duration::from_millis(MANAGE_PROBE_TIMEOUT_MS)).is_ok();
+    if on {
+        // 关闭载入通道：若本机 42123 推理进程仍在，立即收掉（安装文件保留）。
+        stop_service();
+    }
+    on
+}
 
 /// 插件状态与身份（工具列插件面板回显）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -211,15 +228,19 @@ fn state_of(ready: bool) -> LlmStatus {
     }
 }
 
-/// 状态查询：只读，不拉起进程。缺 exe/GGUF 时标 `unavailable`。
+/// 状态查询：不拉起进程。缺 exe/GGUF 时标 `unavailable`；本机 42025 可达时标 `yielded`。
 pub fn status() -> LlmStatus {
+    let mut s = state_of(false);
+    if yielded() {
+        s.state = "yielded".into();
+        s.hint = YIELD_HINT.to_string();
+        return s;
+    }
     if health_ok() {
-        let mut s = state_of(true);
         s.state = "ready".into();
         s.hint = "本机回环服务就绪，可直接对话".into();
         return s;
     }
-    let mut s = state_of(false);
     if server_exe().is_none() || model_file().is_none() {
         s.state = "unavailable".into();
     }
@@ -228,6 +249,9 @@ pub fn status() -> LlmStatus {
 
 /// 按需拉起 llama-server.exe，并轮询 `/health` 直到就绪或超时。
 fn ensure_service() -> Result<(), String> {
+    if yielded() {
+        return Err(YIELD_HINT.to_string());
+    }
     if health_ok() {
         return Ok(());
     }
@@ -432,6 +456,9 @@ fn chat_body(model_name: &str, history: Vec<LlmMessage>) -> serde_json::Value {
 
 /// 一次本机对话：先落提问（防丢）→ 按需拉起 → 有界历史请求 → 回复落盘；失败回滚该提问。
 pub fn chat(user_id: Option<i64>, content: &str) -> Result<LlmMessage, String> {
+    if yielded() {
+        return Err(YIELD_HINT.to_string());
+    }
     let text = content.trim();
     if text.is_empty() {
         return Err("消息不能为空".to_string());
@@ -495,15 +522,17 @@ mod tests {
     }
 
     #[test]
-    fn default_endpoint_is_loopback() {
-        assert_eq!(endpoint(), "127.0.0.1:8080");
+    fn default_endpoint_is_loopback_42123() {
+        assert_eq!(DEFAULT_PORT, 42123);
+        assert_eq!(SERVER_MANAGE_PORT, 42025);
+        assert_eq!(endpoint(), "127.0.0.1:42123");
     }
 
     #[test]
     fn chat_plugin_status_fields_are_consistent() {
         let s = status();
-        assert_eq!(s.endpoint, "127.0.0.1:8080");
-        assert!(["ready", "stopped", "unavailable"].contains(&s.state.as_str()));
+        assert_eq!(s.endpoint, "127.0.0.1:42123");
+        assert!(["ready", "stopped", "unavailable", "yielded"].contains(&s.state.as_str()));
     }
 
     #[test]

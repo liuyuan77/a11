@@ -107,12 +107,12 @@ pub const LLM_CHAT_PLUGIN_CODE: &str = "local_llm_chat";
 pub const LLM_CHAT_PLUGIN_NAME: &str = "设备大模型聊天";
 pub const LLM_CHAT_PLUGIN_FILE: &str = "a11_llm_plugin.json";
 /// 本机回环推理默认端口（llama-server.exe --host 127.0.0.1）。
-pub const LLM_CHAT_ENDPOINT: &str = "127.0.0.1:8080";
+pub const LLM_CHAT_ENDPOINT: &str = "127.0.0.1:42123";
 
 // ===== 服务器定制大模型插件（2026-12-28 定调）=====
 // 与客户端插件配置分开存放：客户端用 a11_semantic_plugin.json / a11_llm_plugin.json，
 // 服务器用 a11_server_llm.json；同属资源类型 6 / local_llm，但持有独立锚点 ID
-// RESOURCE_ID_SERVER_LLM(5)、独立回环端口 8081、独立 llama-server 实例。
+// RESOURCE_ID_SERVER_LLM(5)、独立回环端口 42023、独立 llama-server 实例。
 // 问答复用 chat_message 流程单，记忆归客户端 a11_llm.db，服务器不建记忆库。
 
 /// 服务器定制大模型插件配置文件名（落在服务端安装目录，与客户端配置隔离）。
@@ -121,8 +121,8 @@ pub const SERVER_LLM_PLUGIN_FILE: &str = "a11_server_llm.json";
 pub const SERVER_LLM_MODEL_CODE: &str = "server_qwen3_1_7b";
 /// 服务器定制大模型显示名。
 pub const SERVER_LLM_MODEL_NAME: &str = "A11服务大模型 · Qwen3 1.7B";
-/// 服务器本机回环推理端口（避开客户端 8080）。
-pub const SERVER_LLM_DEFAULT_PORT: u16 = 8081;
+/// 服务器本机回环推理端口（避开客户端 42123 与业务/管理口 42024/42025）。
+pub const SERVER_LLM_DEFAULT_PORT: u16 = 42023;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ServerLlmPluginView {
@@ -137,7 +137,15 @@ pub struct ServerLlmPluginView {
     pub port: u16,
     /// 固定资源锚点 5 的 wire 串；客户端用它作会话目标与本地记忆分区键。
     pub resource_id: String,
+    /// 服务端大模型总开关：关闭后服务号会话撤销，服务端宿主设备的客户端本机模型恢复。
+    /// 老配置无此字段按 `true` 兼容（2026-12-29 同机唯一性定调）。
+    #[serde(default = "default_server_llm_enabled")]
+    pub enabled: bool,
     pub saved_at: i64,
+}
+
+fn default_server_llm_enabled() -> bool {
+    true
 }
 
 pub fn default_server_llm_plugin() -> ServerLlmPluginView {
@@ -150,7 +158,16 @@ pub fn default_server_llm_plugin() -> ServerLlmPluginView {
         gguf_file: DEFAULT_MODEL_FILE.to_string(),
         port: SERVER_LLM_DEFAULT_PORT,
         resource_id: crate::util::to_wire(RESOURCE_ID_SERVER_LLM.as_i64()),
+        enabled: true,
         saved_at: 0,
+    }
+}
+
+/// 服务端大模型是否启用：无配置文件按默认 `true`；配置显式 `enabled=false` 即停用。
+pub fn server_llm_enabled(dir: &Path) -> bool {
+    match load_server_llm_plugin(dir) {
+        Ok(view) => view.enabled,
+        Err(_) => false, // 配置损坏按停用处理，不误让客户端避让下线
     }
 }
 
@@ -407,6 +424,31 @@ mod tests {
         // 与客户端插件文件互不覆盖
         save_plugin(&dir, SEMANTIC_MODEL_QWEN_1_7B).unwrap();
         assert_eq!(load_server_llm_plugin(&dir).unwrap(), edited);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn server_llm_enabled_switch_defaults_true_and_honors_false() {
+        let dir = std::env::temp_dir().join(format!(
+            "a11_server_llm_switch_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(server_llm_enabled(&dir), "无配置文件按兼容默认启用");
+
+        let mut edited = default_server_llm_plugin();
+        edited.enabled = false;
+        save_server_llm_plugin(&dir, &edited).unwrap();
+        assert!(!server_llm_enabled(&dir), "显式关闭即停用");
+
+        // 老配置缺 enabled 字段仍按启用兼容
+        let mut raw: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(server_llm_plugin_file(&dir)).unwrap()).unwrap();
+        raw.as_object_mut().unwrap().remove("enabled");
+        fs::write(server_llm_plugin_file(&dir), raw.to_string()).unwrap();
+        assert!(server_llm_enabled(&dir), "老配置缺字段兼容启用");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

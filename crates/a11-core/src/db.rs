@@ -283,7 +283,8 @@ where
 
 /// A11服务开库前的结构校验：资源调度中心必须恰好是盘古建出的当前形态。
 /// 不做任何 ALTER/DROP；发现旧结构直接报错，让用户用盘古重建。
-fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
+/// `slim = true`（生产中心库 11 列）额外要求 `llm_option`；full（IT 源库 24 列）不变。
+fn verify_identity(conn: &Connection, slim: bool) -> Result<()> {
     // app_log 也在资源调度中心（v3.7 从资源库归位），与其余身份表一同校验。
     // monitors / it_terminals 已随 IT 资产副本废除，两版清单一致（只剩认定锚点）。
     let main_tables: &[&str] = &[
@@ -337,11 +338,14 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
             bail!("资源调度中心 users 含已废弃列 {col}；开发初期不做迁移，请用盘古工具重建库");
         }
     }
-    // 身份副本 terminals 恒为 10 列；IT 资产副本已废除，只剩认定锚点附表。
-    let terminal_need: Vec<&str> = vec![
+    // 身份副本 terminals 恒为 11 列（10 列认定锚点/归属/审计 + llm_option）；IT 源库 full 24 列不变。
+    let mut terminal_need: Vec<&str> = vec![
         "id", "machine_guid", "system_uuid", "cpu", "owner",
         "owner_suffix", "state", "edit_mask", "last_hello", "audit",
     ];
+    if slim {
+        terminal_need.push("llm_option");
+    }
     for (table, need) in [
         ("terminals", terminal_need),
         ("departments", vec!["id", "name", "parent_id", "kind"]),
@@ -373,9 +377,12 @@ fn verify_identity(conn: &Connection, _slim: bool) -> Result<()> {
             bail!("资源调度中心含已废弃列 terminals.terminal_sn；请用盘古工具重建库");
         }
     }
-    // 归属与枚举列必须是 i64：旧库把 terminals.owner 存成 TEXT，显示口径不同，拒绝打开。
-    // 身份副本 terminals 固定 10 列，整数列只有 owner；部门归属走 department_members。
-    let terminals_int: Vec<&str> = vec!["owner"];
+    // 归属与枚举/ID 列必须是 i64：旧库把 terminals.owner 存成 TEXT，显示口径不同，拒绝打开。
+    // 整数列除 owner 外，slim 中心库还含 llm_option；部门归属走 department_members。
+    let mut terminals_int: Vec<&str> = vec!["owner"];
+    if slim {
+        terminals_int.push("llm_option");
+    }
     let int_checks: Vec<(&str, Vec<&str>)> = vec![
         ("terminals", terminals_int),
         ("terminal_macs", vec!["mac", "net_type"]),
@@ -447,7 +454,7 @@ pub fn create_db_at_with_it_root(
     create_db_at_with_res_roots(db_path, res_root, ids)
 }
 
-/// 盘古工具专用（阶段二瘦身版）：建瘦资源调度中心（terminals 10 列、monitors 外迁资源库）。
+/// 盘古工具专用（阶段二瘦身版）：建瘦资源调度中心（terminals 11 列、monitors 外迁资源库）。
 ///
 /// 结构见 [`IDENTITY_SCHEMA_SLIM`] / [`RESOURCE_SCHEMA_SLIM`]。**须盘古重建库、
 /// 不做在线迁移**（定稿 4.3）——现行库仍走 [`create_db_at`]，两版并存、互不影响；
@@ -464,9 +471,9 @@ pub fn create_db_at_slim(db_path: &str, _ids: &mut SystemTimeId) -> Result<Conne
     )
 }
 
-/// 盘古开天正式入口（服务/终端分离部署）：中心库 slim 10 列 + HR/IT 源库落终端目录资源区。
+/// 盘古开天正式入口（服务/终端分离部署）：中心库 slim 11 列 + HR/IT 源库落终端目录资源区。
 ///
-/// 2026-12-21 定调：调度中心只存调度数据、terminals 收敛 slim 10 列；
+/// 2026-12-21 定调：调度中心只存调度数据、terminals 收敛 slim 11 列；
 /// GUI 开天与 CLI `--init` 统一走本函数，`--init-slim` 为其同目录兼容别名。
 /// 中心库/链库/流程库/info 从 db_path（服务目录）派生，HR/IT 属用户侧可移交资源、
 /// 落 res_root（终端目录），A11服务只从链库投影、不读本地源库。
@@ -714,7 +721,7 @@ struct ChainProjection {
     departments: std::collections::BTreeMap<i64, (String, i64, i64)>,
     /// 非主关系 (from_id,to_id)：用户兼任部门 / 部门兼父部门
     relations: std::collections::BTreeSet<(i64, i64)>,
-    /// terminal id → 10 列锚点/归属/审计（machine_guid/system_uuid 为 BLOB 字节）
+    /// terminal id → 11 列锚点/归属/审计/大模型选项（machine_guid/system_uuid 为 BLOB 字节）
     terminals: std::collections::BTreeMap<i64, TerminalProjection>,
     /// terminal id → 写权指纹锚点（IT 全量包携带；投影时按 GUID 命中后的中心库 id 归位）
     fingerprints: std::collections::BTreeMap<i64, FingerprintProjection>,
@@ -960,7 +967,7 @@ fn replay_resource_chain(conn: &Connection, resource_id: crate::DefaultId) -> Re
 /// 拥有者把编辑压缩成增量上传 chain.deltas，服务器读链提取人员/部门/设备锚点投影到
 /// 中心库——这才是「服务器从链库提取到中心库」的权威路径，取代旧版直接读本地 hr 表。
 /// - users / departments / relations ← `chain.deltas` HR 包（整份替换，保留种子）；
-/// - terminals（10 列锚点+归属+审计）← `chain.deltas` IT 包（按 id UPSERT，不误删握手建档设备）。
+/// - terminals（11 列锚点+归属+审计+llm_option）← `chain.deltas` IT 包（按 id UPSERT，不误删握手建档设备）。
 /// 种子账号 1/11 不在链库包里、投影不会带走。
 pub fn project_sources(conn: &mut Connection) -> Result<()> {
     let proj = replay_resource_chain(&*conn, crate::model::RESOURCE_ID_HR)?;
@@ -1368,7 +1375,7 @@ pub fn open_db_at(db_path: &str) -> Result<Connection> {
     Ok(conn)
 }
 
-/// 探测资源调度中心结构版本：terminals 为 10 列 = slim 版（生产在用）；24 列 = full 版。
+/// 探测资源调度中心结构版本：terminals 为 11 列 = slim 版（生产在用）；24 列 = full 版。
 /// monitors 表已随 IT 资产副本废除，不能再作为版本判据。
 fn is_slim_db(conn: &Connection) -> bool {
     let cols: Vec<String> = conn
@@ -1379,7 +1386,7 @@ fn is_slim_db(conn: &Connection) -> bool {
                 .unwrap_or_default()
         })
         .unwrap_or_default();
-    cols.len() <= 10
+    cols.len() <= 11
 }
 
 /// A11服务入口：按环境变量 `A11_DB`（缺省 `a11_center.db`）打开既有资源调度中心。
@@ -1677,7 +1684,7 @@ mod tests {
         let mut ids = crate::model::SystemTimeId::new(0);
         let conn = create_db_at_slim(db_path.to_str().unwrap(), &mut ids).unwrap();
 
-        // terminals 瘦身 10 列；IT 资产副本（monitors/it_terminals/it_assets）已废除。
+        // terminals 瘦身 11 列（含 llm_option）；IT 资产副本（monitors/it_terminals/it_assets）已废除。
         let t_cols: Vec<String> = conn
             .prepare("PRAGMA main.table_info(terminals)")
             .unwrap()
@@ -1685,7 +1692,8 @@ mod tests {
             .unwrap()
             .collect::<std::result::Result<Vec<_>, _>>()
             .unwrap();
-        assert_eq!(t_cols.len(), 10, "terminals 瘦身应为 10 列：{t_cols:?}");
+        assert_eq!(t_cols.len(), 11, "terminals 瘦身应为 11 列：{t_cols:?}");
+        assert!(t_cols.iter().any(|c| c == "llm_option"));
         assert!(!t_cols.iter().any(|c| c == "terminal_kind"));
         for gone in ["monitors", "it_terminals", "it_assets"] {
             let n: i64 = conn
@@ -1757,7 +1765,7 @@ mod tests {
             assert!(p.exists(), "库文件缺失：{}", p.display());
         }
         assert!(!message_db_path(db_path.to_str().unwrap()).exists(), "会话库已废除，不应建");
-        // IT 源库必须是完整 24 列 terminals（补录函数写全部资产列），不是 slim 10 列。
+        // IT 源库必须是完整 24 列 terminals（补录函数写全部资产列），不是 slim 11 列。
         let it_cols: Vec<String> = conn
             .prepare("PRAGMA res.table_info(terminals)")
             .unwrap()
@@ -2224,7 +2232,7 @@ mod tests {
     }
 
     /// 建库期投影：人事源库（hr）写入 → project_sources_from_hr → 身份副本（main）得到人员/部门；
-    /// 设备由握手 / IT 确认流程直接写 10 列 terminals，不再经 it_terminals 回投影。
+    /// 设备由握手 / IT 确认流程直接写 11 列 terminals，不再经 it_terminals 回投影。
     #[test]
     fn project_sources_from_hr_builds_identity_copy() {
         let dir = std::env::temp_dir().join(format!(
@@ -2252,7 +2260,7 @@ mod tests {
             "INSERT INTO hr.departments (id,name,parent_id) VALUES (?1,'研发部',?2)",
             params![did, DEPARTMENT_ROOT_ID],
         ).unwrap();
-        // IT 确认流程直接写 10 列 terminals（锚点 + 归属）；it_terminals 已废除。
+        // IT 确认流程直接写 11 列 terminals（锚点 + 归属）；it_terminals 已废除。
         let tid = ids.next_id(IdKind::Terminal).as_i64();
         conn.execute(
             "INSERT INTO main.terminals \

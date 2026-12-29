@@ -46,6 +46,7 @@ mod api_dispatch;
 mod api_notice;
 mod api_terminal;
 mod api_chat;
+mod api_llm_device;
 mod api_flow;
 mod api_migration;
 mod flow_engine;

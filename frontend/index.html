@@ -139,7 +139,7 @@
       <svg class="logo-mark" viewBox="0 0 40 40" role="img" aria-label="A11"><use href="#brand-a11"/></svg>
       <div>
         <div class="stage-title">A11 · 合一</div>
-        <div class="stage-tagline">合万物于一，筑流程无阻</div>
+        <div class="stage-tagline">合万物归一，融千态遁形<br>聚众迹留影，行诸事无阻</div>
       </div>
     </div>
     <div class="stage-tools">
@@ -169,6 +169,13 @@
     <div class="field"><label>密码</label><input id="pass" type="password" placeholder="请输入密码" autocomplete="current-password"></div>
     <div class="btn-row">
       <button class="btn btn-primary" id="btn-login">登录</button>
+    </div>
+    <div class="offline-row">
+      <label class="offline-opt" id="offline-opt" title="仅 A11 桌面终端可用：读取本机通讯录副本">
+        <input type="checkbox" id="offline-login" disabled>
+        <span>离线登录</span>
+      </label>
+      <span class="offline-note" id="offline-note">仅终端可用</span>
     </div>
     <div class="forgot-row">
       <button class="btn-link" id="btn-forgot">忘记密码</button>
@@ -302,7 +309,7 @@
           <span class="rail-txt">文档</span>
         </button>
         <!-- 设备大模型聊天插件（资源类型 id=6，图标由盘古预装到 562949953421318/icon.svg） -->
-        <button class="rail-btn" data-tool="llm" title="设备大模型聊天" aria-label="设备大模型聊天">
+        <button class="rail-btn" data-tool="llm" title="本机大模型" aria-label="本机大模型">
           <span class="plugin-ico" data-plugin-icon-id="562949953421318" aria-hidden="true"></span>
           <span class="rail-txt">大模型</span>
         </button>
@@ -413,7 +420,7 @@
       <section class="content-view" id="view-llm" style="display:none">
         <div class="chat-head">
           <div class="avatar" id="llm-avatar">◈</div>
-          <div><div class="chat-title" id="llm-title">设备大模型聊天</div>
+          <div><div class="chat-title" id="llm-title">本机大模型</div>
                <div class="chat-meta" id="llm-meta">本机回环 · 不经A11服务</div></div>
           <div class="llm-nav">
             <button class="btn-nav" id="llm-top" title="跳到最早一条消息">↑ 最早</button>
@@ -617,7 +624,7 @@
 <script src="js/bind.js?v=1"></script>
 <script src="js/device.js?v=5"></script>
 <script src="js/content.js?v=6"></script>
-<script src="js/llm.js?v=6"></script>
+<script src="js/llm.js?v=7"></script>
 <script src="js/app.js?v=37"></script>
 </body>
 </html>
