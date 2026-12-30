@@ -119,9 +119,27 @@ function dispatchResponses(data) {
   if (!data.ok) throw data.error || '请求失败';
   const list = Array.isArray(data.responses) ? data.responses : [];
   for (const e of list) {
+    if (e && e.evt === 'ready') sessionLostPrompted = false;
     if (typeof handleEvent === 'function') handleEvent(e);
   }
   return list.length ? list[list.length - 1] : null;
+}
+
+/* 运行时会话失效兜底：A11服务按工号单会话互斥，同一工号在别处再登录会让
+   本端 Cookie 失效；本地副本仍缓存 S.me，主界面看似在线，但聊天等命令一律报
+   「尚未登录」。此时必须显式退回登录页并说明原因，不能让用户困在主界面里。 */
+let sessionLostPrompted = false;
+function handleSessionLost() {
+  if (sessionLostPrompted) return;
+  sessionLostPrompted = true;
+  if (typeof S !== 'undefined') S.me = null;
+  const auth = typeof $ === 'function' ? $('auth') : null;
+  if (auth) {
+    const stageEl = typeof $ === 'function' ? $('stage') : null;
+    if (stageEl) stageEl.classList.remove('workbench');
+    auth.style.display = 'flex';
+  }
+  if (typeof toast === 'function') toast('登录态已失效（同工号可能在别处登录），请重新登录', 'err');
 }
 
 async function invoke(cmd, args = {}) {
@@ -129,18 +147,26 @@ async function invoke(cmd, args = {}) {
   for (const [k, v] of Object.entries(args)) {
     body[k.replace(/[A-Z]/g, c => '_' + c.toLowerCase())] = v;
   }
-  // 内部页面：Tauri command → Rust 桥转发，返回与 /api/cmd 相同的 JSON 串。
-  if (INTERNAL) {
-    const raw = await window.__TAURI__.core.invoke('bridge_cmd', { body: JSON.stringify(body) });
-    return dispatchResponses(typeof raw === 'string' ? JSON.parse(raw) : raw);
+  try {
+    // 内部页面：Tauri command → Rust 桥转发，返回与 /api/cmd 相同的 JSON 串。
+    if (INTERNAL) {
+      const raw = await window.__TAURI__.core.invoke('bridge_cmd', { body: JSON.stringify(body) });
+      return dispatchResponses(typeof raw === 'string' ? JSON.parse(raw) : raw);
+    }
+    const r = await apiFetch('/api/cmd', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(body)
+    });
+    return dispatchResponses(await r.json());
+  } catch (e) {
+    const msg = String((e && e.message) || e || '');
+    if (cmd !== 'login' && cmd !== 'resume' && typeof S !== 'undefined' && S.me && /尚未登录/.test(msg)) {
+      handleSessionLost();
+    }
+    throw e;
   }
-  const r = await apiFetch('/api/cmd', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify(body)
-  });
-  return dispatchResponses(await r.json());
 }
 
 /** 语义别名：invoke() 现已统一分发响应事件，登录沿用这个入口即可。 */
