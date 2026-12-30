@@ -24,11 +24,22 @@ pub fn to_wire(raw: i64) -> String {
     id_string(crate::DefaultId::from_raw(raw))
 }
 
-/// 当前北京时间戳字符串 `YYYY-MM-DD HH:MM:SS`（用项目自有 DateTime，不引 chrono）。
+/// 当前北京时间戳字符串 `YYYY-MM-DD HH:MM:SS`（全库统一 const-time）。
 pub fn now() -> String {
     let dt = const_time::DefaultDateTime::now();
     let (y, mo, d, h, mi, s, _) = dt.ymd_hms();
     format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
+}
+
+/// 指定北京时间的紧凑时间戳 `YYYYMMDD-HHMMSS`（导出文件名用，全库统一 const-time）。
+pub fn compact_stamp(dt: const_time::DefaultDateTime) -> String {
+    let (y, mo, d, h, mi, s, _) = dt.ymd_hms();
+    format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}")
+}
+
+/// 当前北京时间的紧凑时间戳 `YYYYMMDD-HHMMSS`。
+pub fn file_stamp() -> String {
+    compact_stamp(const_time::DefaultDateTime::now())
 }
 
 /// 当前北京时间的项目内部 i64（自 2000-03-01 起的毫秒数）。
@@ -300,6 +311,13 @@ mod tests {
         // const-time 现成函数：带毫秒与时区后缀；0 仍显示空。
         assert_eq!(datetime_iso(raw), "2026-11-30T00:43:10.000+08:00");
         assert_eq!(datetime_iso(0), "");
+    }
+
+    #[test]
+    fn compact_stamp_formats_beijing_filename_time() {
+        let dt = const_time::DefaultDateTime::from_ymd(2026, 11, 29)
+            .h(18).min(56).s(19);
+        assert_eq!(compact_stamp(dt), "20261129-185619");
     }
 
     #[test]

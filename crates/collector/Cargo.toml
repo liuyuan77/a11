@@ -15,7 +15,7 @@ a11-core.workspace = true
 a11-terminal.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
-chrono.workspace = true
+const-time.workspace = true
 # 直传A11服务（A11桌面补充通道）：hello → login → push_it_block
 reqwest.workspace = true
 # egui 窗口：导出采集数据 JSON，或以 1 号匿名用户发终端确认流程

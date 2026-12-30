@@ -66,7 +66,7 @@ pub fn list(s: &str) -> String {
 pub fn default_ledger_xlsx_name() -> String {
     format!(
         "设备信息登记表-{}.xlsx",
-        chrono::Local::now().format("%Y%m%d-%H%M%S")
+        a11::util::file_stamp()
     )
 }
 
@@ -74,7 +74,7 @@ pub fn default_ledger_xlsx_name() -> String {
 pub fn default_all_devices_xlsx_name() -> String {
     format!(
         "设备信息登记表-全部设备-{}.xlsx",
-        chrono::Local::now().format("%Y%m%d-%H%M%S")
+        a11::util::file_stamp()
     )
 }
 

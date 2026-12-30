@@ -32,7 +32,7 @@ mod upload;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use a11::util::datetime_iso;
+use a11::util::{compact_stamp, datetime_iso};
 use a11_terminal::CollectedData;
 use anyhow::{Context, Result};
 use eframe::egui;
@@ -59,8 +59,8 @@ fn usage() {
 }
 
 /// 采集数据 JSON 默认文件名：采集数据-本地时间戳.json（与终端确认流程 payload 同内容）。
-fn default_data_json_name(now: chrono::DateTime<chrono::Local>) -> String {
-    format!("采集数据-{}.json", now.format("%Y%m%d-%H%M%S"))
+fn default_data_json_name(now: const_time::DefaultDateTime) -> String {
+    format!("采集数据-{}.json", compact_stamp(now))
 }
 
 /// 导出采集数据 JSON：与 `submit_flow` 的采集增量 payload 同真源（a11-terminal），
@@ -264,7 +264,8 @@ impl CollectorApp {
             let ok = r.is_ok();
             let err = r.err().map(|e| format!("{e:#}"));
             probe.lock().unwrap().apply(ok, err);
-            *last_probe_at.lock().unwrap() = chrono::Local::now().format("%H:%M:%S").to_string();
+            let (_, _, _, h, mi, s, _) = const_time::DefaultDateTime::now().ymd_hms();
+            *last_probe_at.lock().unwrap() = format!("{h:02}:{mi:02}:{s:02}");
             repaint.request_repaint();
             std::thread::sleep(PROBE_INTERVAL);
         });
@@ -297,7 +298,7 @@ impl CollectorApp {
             .add_filter("JSON", &["json"])
             .set_title("保存采集数据 JSON")
             .set_directory(exe_dir())
-            .set_file_name(default_data_json_name(chrono::Local::now()))
+            .set_file_name(default_data_json_name(const_time::DefaultDateTime::now()))
             .save_file()
         else {
             self.log("[导出] 已取消保存采集数据 JSON");
@@ -736,7 +737,6 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     #[test]
     fn countdown_settles_only_once_and_never_rearms_upload() {
@@ -806,7 +806,10 @@ mod tests {
 
     #[test]
     fn data_json_name_is_not_fingerprint() {
-        let dt = chrono::Local.with_ymd_and_hms(2026, 11, 29, 18, 56, 19).unwrap();
+        let dt = const_time::DefaultDateTime::from_ymd(2026, 11, 29)
+            .h(18)
+            .min(56)
+            .s(19);
         let name = default_data_json_name(dt);
         assert_eq!(name, "采集数据-20261129-185619.json");
         assert!(!name.contains("指纹"));

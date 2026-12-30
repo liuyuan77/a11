@@ -66,7 +66,7 @@ pub fn it_owner_exe_path() -> PathBuf {
 fn default_all_devices_xlsx_name() -> String {
     format!(
         "设备信息登记表-全部设备-{}.xlsx",
-        chrono::Local::now().format("%Y%m%d-%H%M%S")
+        a11::util::file_stamp()
     )
 }
 

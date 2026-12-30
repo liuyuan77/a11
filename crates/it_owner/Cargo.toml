@@ -33,7 +33,7 @@ a11-plugin.workspace = true
 a11-semantic = { workspace = true, optional = true }
 anyhow.workspace = true
 calamine = { workspace = true, optional = true }
-chrono.workspace = true
+const-time.workspace = true
 rust_xlsxwriter.workspace = true
 serde.workspace = true
 serde_json.workspace = true
