@@ -42,7 +42,7 @@ const TEMPERATURE: f32 = 0.4;
 
 static LLM_CHILD: Mutex<Option<Child>> = Mutex::new(None);
 static LAST_FAIL: Mutex<Option<Instant>> = Mutex::new(None);
-const YIELD_HINT: &str = "本机 A11 服务在运行（管理口 42025 可达），客户端大模型载入通道已关闭（安装保留、停用不卸载）；请到通讯录置顶的「A11服务大模型」会话对话，关闭 A11 服务后自动恢复。";
+const YIELD_HINT: &str = "本机 A11 服务在运行（管理口 42025 可达），客户端大模型载入通道已关闭（安装保留、停用不卸载）；请到「大模型」界面与 A11服务大模型 对话（人↔终端，不进通讯录），关闭 A11 服务后自动恢复。";
 
 /// 同机唯一性判据：直接 TCP 探测 127.0.0.1:42025（A11 服务管理口）。
 /// 可达即关闭客户端大模型载入通道；远端设备探测自己的 42025 不通，天然不触发。

@@ -914,25 +914,18 @@ fn bridge_cmd(body: String, app: AppHandle) -> Result<String, String> {
     let runtime = app.state::<AppRuntime>();
     let approved = runtime.verdict().map(|v| v.approved).unwrap_or(false);
     let body = login_body_for_device(&body, approved, &local_terminal().machine_guid);
-    // 服务号会话的推理耗时可能超过通用桥 6s 超时，单独走长超时通道。
-    let svc_wire = a11::util::to_wire(a11::model::resource::RESOURCE_ID_SERVER_LLM.as_i64());
-    let is_service_llm = serde_json::from_str::<serde_json::Value>(&body)
+    // 「大模型」界面的服务端模型推理耗时可能超过通用桥 6s 超时，单独走长超时通道。
+    let is_server_llm_chat = serde_json::from_str::<serde_json::Value>(&body)
         .ok()
-        .map(|v| {
-            v.get("cmd").and_then(|c| c.as_str()) == Some("send_message")
-                && v.get("conv_id").and_then(|c| c.as_str()) == Some(svc_wire.as_str())
-        })
+        .map(|v| v.get("cmd").and_then(|c| c.as_str()) == Some("server_llm_chat"))
         .unwrap_or(false);
     let raw = runtime.with_bridge(|b| {
-        if is_service_llm {
+        if is_server_llm_chat {
             b.cmd_long(&body, 240)
         } else {
             b.cmd(&body)
         }
     })?;
-    if is_service_llm {
-        cache_service_llm_memory(&raw, &svc_wire);
-    }
     let s = Settings::load();
     if let Err(e) = cache_ready_if_any(&raw, &s.server_url) {
         eprintln!("[a11] 通讯录本地缓存失败（不影响在线）：{e}");
@@ -952,46 +945,6 @@ fn bridge_cmd(body: String, app: AppHandle) -> Result<String, String> {
         }
     }
     Ok(raw)
-}
-
-/// 服务号会话走标准聊天通道；把返回的提问/答复镜像到客户端本机记忆库，
-/// 保持「记忆归客户端」的定调（服务端只有流程单，不建模型记忆库）。
-fn cache_service_llm_memory(raw: &str, svc_wire: &str) {
-    let json: serde_json::Value = match serde_json::from_str::<serde_json::Value>(raw) {
-        Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => v,
-        _ => return,
-    };
-    let res_id = a11::model::resource::RESOURCE_ID_SERVER_LLM.as_i64();
-    let model = a11::semantic_model::SERVER_LLM_MODEL_CODE;
-    let mut me_wire: Option<String> = None;
-    let mut me_uid: i64 = 0;
-    for r in json["responses"].as_array().into_iter().flatten() {
-        if r.get("evt").and_then(|v| v.as_str()) != Some("message") {
-            continue;
-        }
-        let m = &r["message"];
-        if m.get("conv_id").and_then(|v| v.as_str()) != Some(svc_wire) {
-            continue;
-        }
-        let sender = m.get("sender_id").and_then(|v| v.as_str()).unwrap_or("");
-        let content = m.get("content").and_then(|v| v.as_str()).unwrap_or("");
-        if content.trim().is_empty() {
-            continue;
-        }
-        let role = if me_wire.as_deref() == Some(sender) {
-            "assistant"
-        } else {
-            me_wire = Some(sender.to_string());
-            me_uid = a11::util::to_raw(sender).unwrap_or(0);
-            "user"
-        };
-        if me_uid == 0 {
-            continue;
-        }
-        if let Err(e) = llm::append_message(me_uid, res_id, model, role, content) {
-            eprintln!("[a11] 服务号会话本地记忆落库失败（不影响聊天）：{e}");
-        }
-    }
 }
 
 /// 从响应串嗅探 ready 并落本地副本；无 ready 是 no-op。

@@ -34,7 +34,7 @@ static LAST_USED: Mutex<Option<Instant>> = Mutex::new(None);
 static IDLE_WATCHER_STARTED: Mutex<bool> = Mutex::new(false);
 
 /// 服务端大模型插件开关（配置显式启用；无配置按默认 `true` 兼容）。
-/// 服务号会话注入以此为准。
+/// 「大模型」界面的服务端模型对话入口以此为准。
 pub(crate) fn enabled() -> bool {
     plugin().enabled
 }

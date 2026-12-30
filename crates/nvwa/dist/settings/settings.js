@@ -76,7 +76,7 @@ function showYieldPolicy(p) {
   const radios = document.querySelectorAll('input[name="semantic-model"]');
   if (!banner) return;
   if (p && p.yielded) {
-    banner.textContent = '本机 A11 服务在运行（管理口 42025 可达）：客户端大模型载入通道已关闭（安装保留、停用不卸载）；关闭 A11 服务后自动恢复。请到通讯录置顶「A11服务大模型」会话对话。';
+    banner.textContent = '本机 A11 服务在运行（管理口 42025 可达）：客户端大模型载入通道已关闭（安装保留、停用不卸载）；关闭 A11 服务后自动恢复。请到「大模型」界面与 A11服务大模型 对话（人↔终端，不进通讯录）。';
     radios.forEach(r => { r.disabled = true; });
   } else {
     banner.textContent = '';

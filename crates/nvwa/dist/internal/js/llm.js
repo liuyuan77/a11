@@ -1,20 +1,27 @@
 /* ============================================================
-   本机大模型聊天插件（工具列「大模型」）
+   大模型界面（工具列「大模型」）= 人 ↔ 终端对话
    ------------------------------------------------------------
-   本机回环 127.0.0.1:42123（llm_chat），不经A11服务；
-   记忆按发问人 + service_res_id 落客户端 a11_llm.db。
-   「设备」组仅内部逻辑：数据源为中心库 terminals.llm_option（服务器
-   list_llm_devices），显示所有安装了大模型的设备，不进主通讯录。
-   服务器定制大模型（锚点 5，服务端 42023 按需拉起）已并入标准聊天
-   通道：通讯录会话置顶「A11服务大模型」服务号，走 SendMessage /
-   list_messages / 回程签收，不在此面板承载。
-   同机唯一性（2026-12-29 最简版）：客户端探测 127.0.0.1:42025（A11 服务
-   管理口）可达即关闭本机大模型载入通道（state=yielded，安装保留、停用不卸载），
-   改用服务号会话；服务端关闭后自动恢复。
+   大模型对话不是人对人聊天：通讯录只保留人对人会话与聊天记录，
+   大模型记录仅在本界面呈现、按发问人与终端分区。
+
+   - 服务端大模型（服务端所在设备 / 锚点 5 / 42023）：走服务器专用命令
+     server_llm_chat / server_llm_history，与聊天同等权限，网页版与客户端同权；
+     问答在服务端按「本人提问 + 紧随答复」成对留存，回程交默认终端签收。
+   - 本机大模型（客户端回环 127.0.0.1:42123）：走 llm_chat / llm_history /
+     llm_status，记忆按发问人 + service_res_id 落客户端 a11_llm.db，仅客户端可用。
+   - 「设备」组仅内部逻辑：数据源为中心库 terminals.llm_option
+     （list_llm_devices），显示所有安装了大模型的设备，只读、不进主通讯录。
+   - 同机唯一性：客户端探测 127.0.0.1:42025（A11 服务管理口）可达即关闭
+     本机大模型载入通道（state=yielded，安装保留、停用不卸载），引导改用
+     本界面内的「A11服务大模型」；服务端关闭后自动恢复。
    ============================================================ */
+
+const LLM_SERVER_HINT = '大模型＝人对终端对话：记录仅保存在本界面，不进通讯录（人对人）聊天记录';
+const LLM_WEB_HINT = '大模型选项与聊天同等权限：可查看已安装大模型的设备，并在此与 A11服务大模型 对话；本机大模型仅 A11 客户端可用';
 
 const LlmChat = {
   status: null,
+  target: 'server',      // server = A11服务大模型（人↔服务端设备）；local = 本机大模型
   msgs: [],
   busy: false,
   mdSeq: 0,
@@ -55,9 +62,17 @@ const LlmChat = {
     }
   },
 
+  webMode() {
+    return typeof INTERNAL === 'undefined' || !INTERNAL || !window.__TAURI__;
+  },
+
   async invoke(name, args = {}) {
-    if (typeof INTERNAL === 'undefined' || !INTERNAL || !window.__TAURI__) {
-      throw '设备大模型聊天仅在 A11 客户端内部页面可用';
+    // 服务器命令：与聊天同权，网页版走 /api/cmd、客户端走 Rust 桥
+    if (name === 'list_llm_devices' || name === 'server_llm_chat' || name === 'server_llm_history') {
+      return invoke(name, args);
+    }
+    if (this.webMode()) {
+      throw '本机大模型对话仅在 A11 客户端内部页面可用';
     }
     return window.__TAURI__.core.invoke(name, args);
   },
@@ -69,7 +84,7 @@ const LlmChat = {
   nowText() {
     const d = new Date();
     const p = n => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${d.getHours()}:${d.getMinutes()}:${d.getSeconds()}`;
   },
 
   init() {
@@ -86,10 +101,12 @@ const LlmChat = {
     }
     if (send) send.onclick = () => this.send();
     const refresh = $('llm-refresh');
-    if (refresh) refresh.onclick = () => { this.refresh(); this.loadDevices(); };
-    // 设备通讯录事件委托：部门折叠 / 选中设备
+    if (refresh) refresh.onclick = () => this.refresh();
+    // 设备列表事件委托：对话对象切换 / 部门折叠 / 选中设备
     const devList = $('llm-device-list');
     if (devList) devList.addEventListener('click', e => {
+      const target = e.target.closest('[data-llm-target]');
+      if (target) { this.selectTarget(target.dataset.llmTarget); return; }
       const label = e.target.closest('[data-toggle]');
       if (label) { this.toggleDir(label.dataset.toggle); return; }
       const item = e.target.closest('.list-item[data-dev]');
@@ -151,6 +168,12 @@ const LlmChat = {
   },
 
   async refresh() {
+    if (this.webMode()) {
+      this.status = { state: 'web', model_name: '—', endpoint: '网页版', hint: LLM_WEB_HINT };
+      this.renderStatus();
+      await this.loadDevices();
+      return;
+    }
     try {
       this.status = await this.invoke('llm_status');
       if (this.status && (this.status.state === 'ready' || this.status.state === 'yielded')) this.clearRetry();
@@ -169,26 +192,32 @@ const LlmChat = {
     const stateText = yielded ? '已避让' : (s.state === 'ready' ? '就绪' : (s.state === 'stopped' ? '未启动' : '不可用'));
     this.renderDeviceTree();
     const meta = $('llm-meta');
-    const dev = this.selectedDevice;
-    if (meta) {
-      if (yielded) {
-        meta.textContent = s.hint || '本机 A11 服务在运行（42025 可达）：大模型载入通道已关闭（安装保留），请到通讯录置顶的「A11服务大模型」会话对话';
-      } else if (dev) {
-        meta.textContent = `${s.model_name || '设备大模型'} · 本机回环 · 设备 ${dev.id}（拥有人：${dev.owner_name || this.ownerName(dev.owner)}，只读展示）`;
-      } else {
-        meta.textContent = `${s.model_name || '设备大模型'} · ${s.endpoint || ''} · ${stateText} · 本机回环，不经A11服务`;
-      }
-    }
     const title = $('llm-title');
+    const dev = this.selectedDevice;
+    const devText = dev ? ` · 设备 ${dev.id}（拥有人：${dev.owner_name || this.ownerName(dev.owner)}，只读展示）` : '';
+    if (this.target === 'server') {
+      if (title) title.textContent = 'A11服务大模型';
+      if (meta) meta.textContent = LLM_SERVER_HINT + devText;
+      return;
+    }
     if (title) title.textContent = yielded
       ? '本机大模型 · 已避让（安装保留）'
       : `本机大模型 · ${s.model_name || '设备大模型'}`;
+    if (meta) {
+      if (yielded) {
+        meta.textContent = (s.hint || '本机 A11 服务在运行（42025 可达）：大模型载入通道已关闭（安装保留），请改用本界面的「A11服务大模型」对话') + devText;
+      } else {
+        meta.textContent = `${s.model_name || '设备大模型'} · ${s.endpoint || ''} · ${stateText} · 本机回环，不经A11服务${devText}`;
+      }
+    }
   },
 
   /** 读取中心库已配置大模型的设备（非 IT 源库）+ 同机避让策略，构建「设备」组 */
   async loadDevices() {
     try {
-      const res = await this.invoke('llm_devices');
+      const res = this.webMode()
+        ? await this.invoke('list_llm_devices')
+        : await this.invoke('llm_devices');
       this.devices = Array.isArray(res) ? res : ((res && res.devices) || []);
       if (res && typeof res.yielded === 'boolean') {
         const wasYielded = !!(this.status && this.status.state === 'yielded');
@@ -196,9 +225,10 @@ const LlmChat = {
           this.status = Object.assign({}, this.status || {}, {
             state: res.yielded ? 'yielded' : 'stopped',
             hint: res.yielded
-              ? '本机 A11 服务在运行（42025 可达）：大模型载入通道已关闭（安装保留），请到通讯录置顶的「A11服务大模型」会话对话'
+              ? '本机 A11 服务在运行（42025 可达）：大模型载入通道已关闭（安装保留），请改用本界面的「A11服务大模型」对话'
               : '',
           });
+          if (res.yielded && this.target === 'local') this.target = 'server';
           if (res.yielded) this.clearRetry();
         }
       }
@@ -231,6 +261,23 @@ const LlmChat = {
     this.renderStatus();
   },
 
+  /** 切换本界面的对话对象（人↔服务端设备 / 人↔本机设备） */
+  async selectTarget(t) {
+    if (t !== 'server' && t !== 'local') return;
+    if (t === 'local' && this.webMode()) {
+      toast('本机大模型对话仅在 A11 客户端可用', 'err');
+      return;
+    }
+    if (t === this.target) return;
+    this.target = t;
+    this.scrollTop = null;
+    this.clearRetry();
+    if (t === 'local') this.retryLeft = 5;
+    this.renderStatus();
+    await this.loadHistory();
+    if (t === 'local') await this.refresh();
+  },
+
   /** 与主通讯录公用同一份目录树构造（.tree-node 样式与折叠状态） */
   dirHtml(name, count, body, path) {
     return (typeof Workbench !== 'undefined' && Workbench.dirHtml)
@@ -261,15 +308,24 @@ const LlmChat = {
     const devices = this.devices || [];
     const countEl = $('llm-device-count');
     if (countEl) countEl.textContent = devices.length ? `${devices.length} 台` : '';
-    const localActive = !this.selectedDevice;
-    // 顶部固定：本机大模型入口；服务端大模型已移入标准聊天会话列表
-    let html = `<div class="list-item${localActive ? ' active' : ''}" data-target="local">
+    // 顶部两个对话对象：服务端大模型（网页版/客户端同权）+ 本机大模型（仅客户端）
+    const serverOn = this.target === 'server';
+    const localOn = this.target === 'local';
+    let html = `<div class="list-item${serverOn ? ' active' : ''}" data-llm-target="server">
       <div class="avatar">◈</div>
       <div class="li-main">
-        <div class="li-title">${yielded ? '本机大模型 · 已避让（安装保留）' : '本机大模型 · ' + esc(s.model_name || '—')}</div>
-        <div class="li-sub">${esc((s.endpoint || '—') + ' · ' + stateText + (yielded ? ' · 改用服务号会话' : ''))}</div>
+        <div class="li-title">A11服务大模型 · 服务端设备</div>
+        <div class="li-sub">人↔终端 · 与聊天同等权限</div>
       </div>
-      <span class="dot ${s.state === 'ready' ? 'on' : ''}"></span>
+      <span class="dot on"></span>
+    </div>
+    <div class="list-item${localOn ? ' active' : ''}" data-llm-target="local">
+      <div class="avatar">◈</div>
+      <div class="li-main">
+        <div class="li-title">${this.webMode() ? '本机大模型 · 仅客户端' : (yielded ? '本机大模型 · 已避让（安装保留）' : '本机大模型 · ' + esc(s.model_name || '—'))}</div>
+        <div class="li-sub">${this.webMode() ? '网页版不可用，请用上方服务端大模型' : esc((s.endpoint || '—') + ' · ' + stateText)}</div>
+      </div>
+      <span class="dot ${(!this.webMode() && s.state === 'ready') ? 'on' : ''}"></span>
     </div>`;
     if (devices.length) {
       // 与聊天界面同一棵部门树：按责任人主部门把设备挂到对应部门节点下
@@ -312,16 +368,19 @@ const LlmChat = {
 
   async onShow() {
     this.clearRetry();
-    this.retryLeft = 5;
+    if (this.webMode()) this.target = 'server';
+    else if (this.status && this.status.state === 'yielded' && this.target === 'local') this.target = 'server';
+    else this.retryLeft = 5;
     await this.refresh();
     await this.loadHistory();
-    await this.loadDevices();
   },
 
   async loadHistory(toBottom = false) {
     try {
-      const args = { userId: this.userId() };
-      this.msgs = await this.invoke('llm_history', args) || [];
+      const res = this.target === 'server'
+        ? await this.invoke('server_llm_history')
+        : await this.invoke('llm_history', { userId: this.userId() });
+      this.msgs = (Array.isArray(res) ? res : ((res && res.messages) || []));
       this.render(toBottom);
     } catch (e) {
       this.msgs = [];
@@ -334,7 +393,9 @@ const LlmChat = {
     const box = $('llm-messages');
     if (!box) return;
     if (!this.msgs.length) {
-      const hint = (this.status && this.status.hint) || '直接输入问题，与设备上的大模型对话（记忆保存在本机）';
+      const hint = this.target === 'server'
+        ? LLM_SERVER_HINT
+        : ((this.status && this.status.hint) || '直接输入问题，与设备上的大模型对话（记忆保存在本机）');
       box.innerHTML = `<div class="empty"><div><div class="big">◈</div>${esc(hint)}</div></div>`;
       this.scrollTop = 0;
       return;
@@ -342,7 +403,9 @@ const LlmChat = {
     box.innerHTML = this.msgs.map(m => {
       const mine = m.role === 'user';
       const who = mine ? '我' : '◈';
-      const aiName = (this.status && this.status.model_name) || '设备大模型';
+      const aiName = this.target === 'server'
+        ? 'A11服务大模型'
+        : ((this.status && this.status.model_name) || '设备大模型');
       const whoName = mine ? '我' : aiName;
       const time = (m.time_text || '').slice(11) || '';
       const pending = m.seq < 0;
@@ -382,8 +445,12 @@ const LlmChat = {
   },
 
   async send() {
-    if (this.status && this.status.state === 'yielded') {
-      toast(this.status.hint || '本机模型已避让下线，请改用「A11服务大模型」会话', 'err');
+    if (this.target === 'local' && this.webMode()) {
+      toast('本机大模型对话仅在 A11 客户端可用，请用「A11服务大模型」', 'err');
+      return;
+    }
+    if (this.target === 'local' && this.status && this.status.state === 'yielded') {
+      toast(this.status.hint || '本机模型已避让下线，请改用本界面的「A11服务大模型」对话', 'err');
       return;
     }
     const input = $('llm-input');
@@ -399,8 +466,13 @@ const LlmChat = {
     this.msgs.push({ seq: -2, role: 'assistant', content: '正在思考…', time_text: '' });
     this.render(true);
     try {
-      await this.invoke('llm_chat', { userId: this.userId(), content: text });
-      await this.loadHistory(true);   // 以客户端本机记忆库为准，回显提问与完整回复
+      if (this.target === 'server') {
+        await this.invoke('server_llm_chat', { content: text });
+        await this.loadHistory(true);   // 以服务端成对历史为准，避免占位残留
+      } else {
+        await this.invoke('llm_chat', { userId: this.userId(), content: text });
+        await this.loadHistory(true);   // 以客户端本机记忆库为准
+      }
       await this.refresh();
     } catch (e) {
       toast(String(e), 'err');

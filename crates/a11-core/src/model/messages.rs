@@ -398,6 +398,10 @@ pub enum ClientMsg {
     ReportLlmOption { option: String },
     /// 查询中心库中已配置大模型的设备清单（大模型按钮下「设备」组的数据源）。
     ListLlmDevices,
+    /// 「大模型」界面与服务端大模型对话（人↔终端，不进通讯录人对人记录）。
+    ServerLlmChat { content: String },
+    /// 读取「大模型」界面中当前人与服务端大模型的对话历史。
+    ServerLlmHistory,
 }
 
 /// A11服务 -> 客户端
@@ -590,6 +594,20 @@ pub enum ServerMsg {
     LlmDevices {
         devices: Vec<LlmDeviceView>,
     },
+    /// 「大模型」界面（人↔终端）的历史或本轮问答消息；不进通讯录人对人记录。
+    ServerLlmMessages {
+        messages: Vec<LlmChatMessageView>,
+    },
+}
+
+/// 「大模型」界面的一条消息视图（与客户端 `nvwa::llm::LlmMessage` 同形）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LlmChatMessageView {
+    pub seq: i64,
+    pub role: String,
+    pub content: String,
+    #[serde(default)]
+    pub time_text: String,
 }
 
 /// 已安装大模型的设备视图（数据源 = 中心库 `main.terminals.llm_option`，非 IT 源库）。

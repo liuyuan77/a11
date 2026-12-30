@@ -52,7 +52,8 @@ pub use sync::{normalize_changes, Delta, Flow, RawChange};
 
 pub use messages::{
     ClientMsg, DepartmentView, DeviceInfo, DeviceUserView, DispatchView, FlowReturnView, FlowView,
-    IdCardRecord, ImportSkipped, ImportUser, LlmDeviceView, MdFileView, MigrationView, PluginPackageView,
+    IdCardRecord, ImportSkipped, ImportUser, LlmChatMessageView, LlmDeviceView, MdFileView,
+    MigrationView, PluginPackageView,
     PluginVersion, ResourceTypeView, ResourceView, ServerMsg, UserView,
 };
 // 身份内核：身份证 i64 压缩 + 企业邮箱完整地址规范化

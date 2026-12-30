@@ -22,7 +22,7 @@ use anyhow::{anyhow, Result};
 use rusqlite::{params, OptionalExtension};
 
 use a11::model::{
-    resource::RESOURCE_ID_SERVER_LLM, Delta, Id, IdKind, Message,
+    resource::RESOURCE_ID_SERVER_LLM, Delta, Id, IdKind, LlmChatMessageView, Message,
     ServerConversation as Conversation, ServerMsg, SystemTimeId,
 };
 
@@ -193,18 +193,8 @@ pub(crate) fn create_conversation(
     }])
 }
 
-/// 会话成员中是否含「A11服务大模型」服务号（收件人是服务号 → 触发服务端推理）。
-/// 判据是标准会话的成员集合，而不是裸 conv_id 魔法数字；服务号会话由
-/// `conversations_snapshot` 注入，id 与锚点 5 同值以兼容既有记忆分区。
-fn has_server_llm_service(state: &AppState, me: &str, conv_raw: i64) -> Result<bool> {
-    let svc = to_wire(RESOURCE_ID_SERVER_LLM.as_i64());
-    Ok(conversations_snapshot(state, me)?
-        .iter()
-        .any(|c| to_raw(&c.id).unwrap_or(0) == conv_raw && c.members.contains(&svc)))
-}
-
-/// 标准会话成员判定：组织表优先，虚拟服务号会话走快照成员集合。
-fn is_conv_member(state: &AppState, conv_raw: i64, me_raw: i64, me: &str) -> Result<bool> {
+/// 标准会话成员判定：通讯录会话即组织表部门，成员即 `department_members`。
+fn is_conv_member(state: &AppState, conv_raw: i64, me_raw: i64) -> Result<bool> {
     let in_db: Option<i64> = {
         let db = state.db.lock().unwrap();
         db.query_row(
@@ -214,13 +204,7 @@ fn is_conv_member(state: &AppState, conv_raw: i64, me_raw: i64, me: &str) -> Res
         )
         .optional()?
     };
-    if in_db.is_some() {
-        return Ok(true);
-    }
-    let me_wire = to_wire(me_raw);
-    Ok(conversations_snapshot(state, me)?
-        .iter()
-        .any(|c| to_raw(&c.id).unwrap_or(0) == conv_raw && c.members.contains(&me_wire)))
+    Ok(in_db.is_some())
 }
 
 /// 把一条服务器大模型问答存成 `chat` 流程单：复用真人聊天的同一张表与
@@ -242,31 +226,57 @@ fn store_server_llm_chat_flow(state: &AppState, msg: &Message) -> Result<i64> {
     )
 }
 
-/// 还原「该发问人 + 锚点 5」的有界历史（最多 6 条 / 1600 字符），不含本条提问。
-/// 多人共用同一个服务端模型实例时，按发问人过滤，互不串上下文。
-/// 有知识库命中时收紧历史（4 条 / 600 字），给 4096 窗口留出资料与输出空间。
-fn server_llm_history(state: &AppState, me_raw: i64, server_raw: i64, compact: bool) -> Result<Vec<serde_json::Value>> {
-    let max_msgs = if compact { 4 } else { 6 };
-    let max_chars = if compact { 600 } else { 1600 };
+/// 还原「该发问人 + 锚点 5」的成对问答（人↔终端）：只收「本人提问 + 紧随的服务端答复」，
+/// 中间夹入他人消息即断配，多人共用同一服务端模型时不串历史、不串上下文。
+fn server_llm_thread(
+    state: &AppState,
+    me_raw: i64,
+    server_raw: i64,
+) -> Result<Vec<(String, String, String)>> {
     let (all, _) = flow_engine::list_chat_messages(state, RESOURCE_ID_SERVER_LLM.as_i64(), None, 200)?;
-    let mut picked: Vec<(String, String)> = Vec::new();
-    let mut chars = 0usize;
-    for m in all.into_iter().rev() {
+    let mut out = Vec::new();
+    let mut awaiting_reply = false;
+    for m in all {
         let sender = to_raw(&m.sender_id)?;
-        if sender != me_raw && sender != server_raw {
-            continue;
-        }
         let text = m.content.trim();
         if text.is_empty() {
             continue;
         }
-        let role = if sender == me_raw { "user" } else { "assistant" };
-        let len = text.chars().count();
+        if sender == me_raw {
+            awaiting_reply = true;
+            out.push(("user".to_string(), text.to_string(), m.created_at));
+        } else if sender == server_raw {
+            if awaiting_reply {
+                awaiting_reply = false;
+                out.push(("assistant".to_string(), text.to_string(), m.created_at));
+            }
+        } else {
+            awaiting_reply = false;
+        }
+    }
+    Ok(out)
+}
+
+/// 推理上下文：有界历史（最多 6 条 / 1600 字符），不含本条提问；
+/// 有知识库命中时收紧（4 条 / 600 字），给 4096 窗口留出资料与输出空间。
+fn server_llm_history(
+    state: &AppState,
+    me_raw: i64,
+    server_raw: i64,
+    compact: bool,
+) -> Result<Vec<serde_json::Value>> {
+    let max_msgs = if compact { 4 } else { 6 };
+    let max_chars = if compact { 600 } else { 1600 };
+    let thread = server_llm_thread(state, me_raw, server_raw)?;
+    let mut picked: Vec<(String, String)> = Vec::new();
+    let mut chars = 0usize;
+    for (role, content, _) in thread.into_iter().rev() {
+        let len = content.chars().count();
         if !picked.is_empty() && (picked.len() >= max_msgs || chars + len > max_chars) {
             break;
         }
         chars += len;
-        picked.push((role.to_string(), text.to_string()));
+        picked.push((role, content));
     }
     picked.reverse();
     Ok(picked
@@ -275,8 +285,29 @@ fn server_llm_history(state: &AppState, me_raw: i64, server_raw: i64, compact: b
         .collect())
 }
 
+/// 「大模型」界面（人↔终端）历史：当前人与服务端大模型的成对问答视图。
+pub(crate) fn server_llm_history_cmd(
+    state: &AppState,
+    session: &Arc<Session>,
+) -> Result<Vec<ServerMsg>> {
+    let me_raw = to_raw(&session.current_uid()?)?;
+    let server = flow_engine::server_id(state)?;
+    let messages = server_llm_thread(state, me_raw, server)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, (role, content, created_at))| LlmChatMessageView {
+            seq: (i + 1) as i64,
+            role,
+            content,
+            time_text: created_at,
+        })
+        .collect();
+    Ok(vec![ServerMsg::ServerLlmMessages { messages }])
+}
+
 /// 服务器定制大模型问答：复用 chat_message 流程单承载提问与答复，
-/// 两条单均「上行即闭环、回程交发件人默认终端签收」；服务器不留存独立记忆库。
+/// 两条单均「上行即闭环、回程交发件人默认终端签收」；仅通过
+/// ServerLlmChat 专用命令在「大模型」界面呈现，不进通讯录人对人消息事件。
 pub(crate) fn server_llm_message(
     state: &AppState,
     session: &Arc<Session>,
@@ -284,6 +315,9 @@ pub(crate) fn server_llm_message(
 ) -> Result<Vec<ServerMsg>> {
     let me = session.current_uid()?;
     let me_raw = to_raw(&me)?;
+    if !crate::llm::enabled() {
+        return Err(anyhow!("服务端大模型未启用（a11_server_llm.json enabled=false）"));
+    }
     ensure_chat_tables(state)?;
     let terminal = {
         let db = state.db.lock().unwrap();
@@ -392,18 +426,22 @@ pub(crate) fn server_llm_message(
             to_wire(ans_flow)
         ),
     );
-    Ok(vec![
-        ServerMsg::Message { message: ask.clone() },
-        ServerMsg::MessageAck {
-            message_id: ask_id,
-            flow_id: to_wire(ask_flow),
-        },
-        ServerMsg::Message { message: ans },
-        ServerMsg::MessageAck {
-            message_id: ans_id,
-            flow_id: to_wire(ans_flow),
-        },
-    ])
+    Ok(vec![ServerMsg::ServerLlmMessages {
+        messages: vec![
+            LlmChatMessageView {
+                seq: ask_flow,
+                role: "user".to_string(),
+                content: ask.content,
+                time_text: ask.created_at,
+            },
+            LlmChatMessageView {
+                seq: ans_flow,
+                role: "assistant".to_string(),
+                content: ans.content,
+                time_text: ans.created_at,
+            },
+        ],
+    }])
 }
 
 /// 服务器一收到即闭环，这一刻就是"安全发出"，与对方读没读无关。
@@ -421,9 +459,6 @@ pub(crate) fn send_message(
     let content = content.trim().to_string();
     if content.is_empty() {
         return Err(anyhow!("消息不能为空"));
-    }
-    if has_server_llm_service(state, &me, conv_raw)? {
-        return server_llm_message(state, session, &content);
     }
     ensure_chat_tables(state)?;
     let (members_raw, sender_name) = {
@@ -637,8 +672,8 @@ pub(crate) fn list_messages(
     let me = session.current_uid()?;
     let me_raw = to_raw(&me)?;
     let conv_raw = to_raw(conv_id)?;
-    // 必须是会话成员才能拉历史（含虚拟服务号会话）
-    if !is_conv_member(state, conv_raw, me_raw, &me)? {
+    // 必须是通讯录会话成员才能拉历史（大模型对话走 ServerLlmHistory）
+    if !is_conv_member(state, conv_raw, me_raw)? {
         return Err(anyhow!("你不是该会话成员"));
     }
     let before_raw: Option<i64> = if before.is_empty() {
@@ -820,24 +855,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 守护（2026-12-29 会话一体）：服务号会话进入标准会话列表与历史通道，
-    /// 触发推理按「会话成员含服务号」判定，而不是裸 conv_id 魔法数字。
+    /// 守护（2026-12-30 定调）：通讯录会话只承载人对人，服务号不再注入会话列表；
+    /// 大模型对话（人↔终端）只走 ServerLlmChat / ServerLlmHistory 专用命令。
     #[test]
-    fn service_llm_conv_uses_standard_channel() {
-        let (st, dir) = test_state("service_llm_conv");
+    fn service_llm_conv_not_in_contacts() {
+        let (st, dir) = test_state("service_llm_no_contacts");
         add_user(&st, 100, "甲");
         setup_conv(&st, 200, &[100]);
         let me = to_wire(100);
         let svc = to_wire(RESOURCE_ID_SERVER_LLM.as_i64());
         let s = session(&st, "100");
         let convs = conversations_snapshot(&st, &me).unwrap();
-        assert_eq!(convs[0].id, svc, "服务号会话置顶");
-        assert!(convs[0].members.contains(&svc), "服务号作为会话成员出现");
-        assert!(has_server_llm_service(&st, &me, RESOURCE_ID_SERVER_LLM.as_i64()).unwrap());
-        assert!(!has_server_llm_service(&st, &me, 200).unwrap());
-        // 标准 list_messages 应接受服务号会话成员身份
-        assert!(list_messages(&st, &s, &svc, "", 30).is_ok());
+        assert_eq!(convs.len(), 1);
+        assert_eq!(convs[0].id, to_wire(200));
+        assert!(!convs.iter().any(|c| c.id == svc), "通讯录不得含服务号会话");
+        assert!(
+            list_messages(&st, &s, &svc, "", 30).is_err(),
+            "服务号不得走通讯录历史通道"
+        );
         assert!(list_messages(&st, &s, &to_wire(200), "", 30).is_ok());
+        assert!(matches!(
+            server_llm_history_cmd(&st, &s).unwrap()[0],
+            ServerMsg::ServerLlmMessages { .. }
+        ));
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -964,9 +1004,8 @@ mod tests {
         assert_eq!(kind, 1, "会话部门 kind=1");
         assert_eq!(primary, org, "建会话不得覆写用户主部门");
         let convs = conversations_snapshot(&st, &to_wire(uid)).unwrap();
-        // 会话快照 = 1 个 kind=1 会话 + 置顶的「A11服务大模型」虚拟服务号会话
-        assert_eq!(convs.len(), 2, "会话快照含 kind=1 会话与服务号会话，不含组织部门");
-        assert_eq!(convs[0].id, to_wire(RESOURCE_ID_SERVER_LLM.as_i64()));
-        assert_eq!(convs[1].id, c.id);
+        // 会话快照 = 1 个 kind=1 会话，不含组织部门，也不含大模型服务号
+        assert_eq!(convs.len(), 1, "会话快照只含 kind=1 会话");
+        assert_eq!(convs[0].id, c.id);
     }
 }

@@ -236,6 +236,11 @@ pub(crate) fn handle_msg(
             crate::api_llm_device::report_llm_option(state, session, &option)
         }
         ClientMsg::ListLlmDevices => crate::api_llm_device::list_llm_devices(state, session),
+        // 「大模型」界面（人↔终端）专用：不进通讯录人对人会话与消息事件
+        ClientMsg::ServerLlmChat { content } => {
+            crate::api_chat::server_llm_message(state, session, &content)
+        }
+        ClientMsg::ServerLlmHistory => crate::api_chat::server_llm_history_cmd(state, session),
     }
 }
 
@@ -247,6 +252,7 @@ fn needs_write(msg: &ClientMsg) -> bool {
     matches!(
         msg,
         ClientMsg::SendMessage { .. }
+            | ClientMsg::ServerLlmChat { .. }
             | ClientMsg::CreateConversation { .. }
             | ClientMsg::RecallMessage { .. }
             | ClientMsg::MdWrite { .. }
