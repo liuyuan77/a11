@@ -53,6 +53,7 @@ mod flow_engine;
 mod llm;
 mod kb;
 mod api_resource;
+mod api_session;
 mod api_sync;
 mod api_md;
 mod audit;

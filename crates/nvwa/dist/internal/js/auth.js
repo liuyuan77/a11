@@ -63,10 +63,13 @@ $('btn-login').onclick = async () => {
     // 登录通道 3 改 2（用户 2026-12-29 定调）：前端不传设备身份。
     // 桌面端由 Rust 桥按认证结果注入（已认证真实 GUID / 未认证空 guid → Terminal:0），
     // 网页版无 guid → 服务器同样回落 Terminal:0 保底设备（只读，仅可提交确认）。
-    await invokeEvents('login', {
+    const creds = {
       id: $('user').value.replace(/[\s\-]/g, '').trim(),
       password: $('pass').value
-    });
+    };
+    // 仅内存暂存，供「对方未退出登录」弹层的「重新登录」按钮复用，不落盘。
+    if (typeof SessionGuard !== 'undefined') SessionGuard.rememberLogin(creds.id, creds.password);
+    await invokeEvents('login', creds);
     // 成功后由 app.js 的 ready 事件切换界面
   } catch (e) {
     toast(e, 'err');

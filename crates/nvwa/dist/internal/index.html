@@ -24,6 +24,7 @@
 <link rel="stylesheet" href="css/auth.css">
 <link rel="stylesheet" href="css/app.css">
 <link rel="stylesheet" href="css/enroll.css">
+<link rel="stylesheet" href="css/session.css">
 </head>
 <body>
 
@@ -607,10 +608,49 @@
   </div>
 </div>
 
+<!-- 单会话协商：在线设备收到「其它设备正在登录」（20 秒倒计时 + 退出/不退出） -->
+<div class="mask" id="takeover-mask">
+  <div class="modal session-card">
+    <h3>其它设备正在登录</h3>
+    <p class="desc">你的工号正在另一台设备上登录。请选择是否退出本设备。</p>
+    <div class="target" id="takeover-from"></div>
+    <div class="timer-line">本设备将在 <span class="timer-num" id="takeover-countdown">20</span> 秒后自动退出登录</div>
+    <div class="timer-note" id="takeover-timer-note"></div>
+    <div class="prio-note" id="takeover-prio"></div>
+    <div class="modal-actions" style="margin-top:14px">
+      <button class="btn btn-ghost" id="takeover-refuse" type="button">不退出</button>
+      <button class="btn btn-primary" id="takeover-yield" type="button">退出登录</button>
+    </div>
+  </div>
+</div>
+
+<!-- 单会话协商：第二台等待在线设备下线；对方拒绝后给「重新登录」入口 -->
+<div class="mask" id="wait-mask">
+  <div class="modal session-card" id="wait-panel">
+    <h3>等待其它设备下线</h3>
+    <p class="desc">同一工号仅能同时登录 1 次。已向当前在线设备发送下线提示，请等待对方确认。</p>
+    <div class="target" id="wait-target"></div>
+    <div class="timer-line">等待 <span class="timer-num" id="wait-countdown">20</span> 秒</div>
+    <div class="timer-note" id="wait-timer-note"></div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" id="wait-back" type="button">返回登录页</button>
+    </div>
+  </div>
+  <div class="modal session-card" id="wait-refused" style="display:none">
+    <h3>对方未退出登录</h3>
+    <p class="desc" id="wait-refuse-reason"></p>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" id="wait-back-r" type="button">返回登录页</button>
+      <button class="btn btn-primary" id="wait-retry" type="button">重新登录</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast"></div>
 
 <!-- 脚本：核心层 → 业务模块 → 工作台 → 入口（顺序不可颠倒） -->
 <script src="js/core.js"></script>
+<script src="js/session.js"></script>
 <script src="js/displayTime.js"></script>
 <script src="js/displayI64.js"></script>
 <script src="js/displayI128.js"></script>

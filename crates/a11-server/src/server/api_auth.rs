@@ -12,7 +12,7 @@ use a11::model::{Message, ServerMsg, UserInfo};
 
 use crate::db::find_login;
 use crate::query::{conversations_snapshot, departments_snapshot, users_snapshot};
-use crate::state::{broadcast_users, AppState, DeviceRole, Session};
+use crate::state::{broadcast_users, AppState, DeviceCtx, DeviceRole, Session};
 use crate::util::{hash_password, to_raw, to_wire, verify_password};
 
 /// 登录：校验密码 → 绑定会话 → 下发 Ready（含用户/会话快照）+ 离线消息。
@@ -68,7 +68,6 @@ pub(crate) fn login(
         }
     }
 
-    let mut out = Vec::new();
     // 用户不存在也计一次失败并给出与密码错误相同的提示，避免号码枚举；
     // 越界号码在 find_login 内直接拒绝，不进入 argon2。
     let found = {
@@ -109,11 +108,74 @@ pub(crate) fn login(
             return Err(e);
         }
     };
+    let id = to_wire(id_raw);
+
+    // 单会话协商（用户 2026-12-30 定调）：该工号已在别处在线时，不直接抢占，
+    // 先向在线设备发 20 秒提示，同时让本端进入「等待对方下线」。
+    // 只有无在线会话（或就是本会话重登）才直接完成登录。
+    let incumbent = {
+        let online = state.online.lock().unwrap();
+        online.get(&id).cloned()
+    };
+    if let Some(old_token) = incumbent {
+        if old_token != token {
+            let inc_session = {
+                let sessions = state.sessions.lock().unwrap();
+                sessions.get(&old_token).cloned()
+            };
+            if let Some(inc_session) = inc_session.filter(|s| s.is_logged_in()) {
+                let request_id = state.new_id(a11::model::IdKind::Resource);
+                return crate::api_session::start_pending(
+                    state,
+                    request_id,
+                    id_raw,
+                    id,
+                    my_name,
+                    my_phone,
+                    my_email,
+                    token.to_string(),
+                    session.clone(),
+                    device,
+                    old_token,
+                    inc_session,
+                    peer_ip.to_string(),
+                );
+            }
+        }
+    }
+
+    finish_login(
+        state,
+        token,
+        session,
+        id_raw,
+        my_name,
+        my_phone,
+        my_email,
+        device,
+        peer_ip,
+    )
+}
+
+/// 完成一次登录绑定并组装 Ready（直接登录与协商通过共用同一路径）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn finish_login(
+    state: &AppState,
+    token: &str,
+    session: &Arc<Session>,
+    id_raw: i64,
+    my_name: String,
+    my_phone: String,
+    my_email: String,
+    device: Option<DeviceCtx>,
+    peer_ip: &str,
+) -> Result<Vec<ServerMsg>> {
+    let mut out = Vec::new();
     let fallback = device.as_ref().map(|d| d.role == DeviceRole::Pending).unwrap_or(false);
     state.audit(
         if fallback { "login_fallback" } else { "login_ok" },
         peer_ip,
-        &format!("登录成功：工号 {input}（{}）", if fallback { "Terminal:0 保底" } else { "已确认设备" }),
+        &format!("登录成功：工号 {id_raw}（{}）", if fallback { "Terminal:0 保底" } else { "已确认设备" }),
     );
     let id = to_wire(id_raw);
 

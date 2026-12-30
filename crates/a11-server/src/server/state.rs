@@ -148,6 +148,8 @@ pub(crate) struct AppState {
     pub(crate) sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
     /// 线上 id 字符串 → token（在线用户索引）
     pub(crate) online: Arc<Mutex<HashMap<String, String>>>,
+    /// 同工号第二台登录的待协商队列：uid → 协商单（20 秒倒计时，服务端裁定）。
+    pub(crate) pending_logins: Arc<Mutex<HashMap<String, crate::api_session::PendingLogin>>>,
     /// 全局时间 id 生成器（单调，读时钟）
     pub(crate) ids: Arc<Mutex<SystemTimeId>>,
     /// 安全配置（环境变量）
@@ -183,6 +185,7 @@ impl AppState {
             db: Arc::new(Mutex::new(conn)),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             online: Arc::new(Mutex::new(HashMap::new())),
+            pending_logins: Arc::new(Mutex::new(HashMap::new())),
             ids: Arc::new(Mutex::new(ids)),
             config,
             login_fails: Arc::new(Mutex::new(HashMap::new())),
@@ -218,6 +221,9 @@ impl AppState {
     /// 命中会话时刷新活跃时间，并顺手清理空闲过期的会话。
     /// 返回 (token, 会话, 是否为新建会话)。
     pub(crate) fn session_for(&self, token: Option<&str>) -> (String, Arc<Session>, bool) {
+        // 借每次轮询（150ms）推进待协商登录的 20 秒倒计时；
+        // 无协商单时只做一次空 map 判断，不加锁遍历、不影响正常链路。
+        crate::api_session::tick(self);
         if let Some(t) = token {
             let sessions = self.sessions.lock().unwrap();
             if let Some(s) = sessions.get(t) {

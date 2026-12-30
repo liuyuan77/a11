@@ -39,6 +39,7 @@ function canWrite() {
 function handleEvent(e) {
   switch (e.evt) {
     case 'ready':
+      if (typeof SessionGuard !== 'undefined') SessionGuard.hideAll();
       S.offline = false;
       S.me = e.me;
       S.users = e.users;
@@ -81,6 +82,21 @@ function handleEvent(e) {
       break;
     case 'ok': toast(e.message, 'ok'); break;
     case 'error': toast(e.message, 'err'); break;
+    case 'other_device_login':
+      if (typeof SessionGuard !== 'undefined') SessionGuard.onOtherDeviceLogin(e);
+      break;
+    case 'login_waiting':
+      if (typeof SessionGuard !== 'undefined') SessionGuard.onLoginWaiting(e);
+      break;
+    case 'login_refused':
+      if (typeof SessionGuard !== 'undefined') SessionGuard.onLoginRefused(e);
+      break;
+    case 'session_ended':
+      if (typeof SessionGuard !== 'undefined') SessionGuard.onSessionEnded(e);
+      break;
+    case 'takeover_cancelled':
+      if (typeof SessionGuard !== 'undefined') SessionGuard.onTakeoverCancelled(e);
+      break;
     case 'users':
       S.users = e.users;
       renderUsers();

@@ -402,6 +402,12 @@ pub enum ClientMsg {
     ServerLlmChat { content: String },
     /// 读取「大模型」界面中当前人与服务端大模型的对话历史。
     ServerLlmHistory,
+    /// 在线设备应答「同工号其它设备登录」：同意退出登录（让位）。
+    AcceptTakeover { request_id: String },
+    /// 在线设备应答「同工号其它设备登录」：选择「不退出」（坚持使用）。
+    RejectTakeover { request_id: String },
+    /// 第二台取消等待：恢复在线设备当前登录，不再倒计时踢人。
+    CancelLoginWait { request_id: String },
 }
 
 /// A11服务 -> 客户端
@@ -598,6 +604,37 @@ pub enum ServerMsg {
     ServerLlmMessages {
         messages: Vec<LlmChatMessageView>,
     },
+    /// 在线设备收到「同工号其它设备正在登录」提示：20 秒倒计时，退出或不退出。
+    /// 倒计时由服务器裁定（服务端到点自动下线），前端倒计时只作展示。
+    OtherDeviceLogin {
+        request_id: String,
+        /// 登录发起方的设备描述（主设备 / 自有设备 / 借用设备 / 网页或未认证设备）
+        from_label: String,
+        /// 双方优先级（1..4，越大越高），便于界面说明裁决结果
+        from_priority: u8,
+        my_priority: u8,
+        countdown_secs: u32,
+    },
+    /// 第二台登录发起方：等待在线设备下线的提示。
+    LoginWaiting {
+        request_id: String,
+        /// 当前在线设备的描述
+        target_label: String,
+        countdown_secs: u32,
+    },
+    /// 第二台登录发起方：对方拒绝退出且优先级不低于本设备，本次登录未成功。
+    /// 前端展示提示与「重新登录」按钮。
+    LoginRefused {
+        request_id: String,
+        reason: String,
+    },
+    /// 在线设备会话结束（主动让位 / 倒计时到点 / 对方优先级更高强制接管）。
+    /// 收到后前端退回登录页并显示原因。
+    SessionEnded {
+        reason: String,
+    },
+    /// 第二台已取消登录等待：在线设备关闭提示，维持当前登录。
+    TakeoverCancelled {},
 }
 
 /// 「大模型」界面的一条消息视图（与客户端 `nvwa::llm::LlmMessage` 同形）。

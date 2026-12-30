@@ -162,7 +162,9 @@ async function invoke(cmd, args = {}) {
     return dispatchResponses(await r.json());
   } catch (e) {
     const msg = String((e && e.message) || e || '');
-    if (cmd !== 'login' && cmd !== 'resume' && typeof S !== 'undefined' && S.me && /尚未登录/.test(msg)) {
+    // 协商等待期间的「尚未登录」属正常态（候选会话尚未绑定），交给协商弹层处理
+    const negotiating = typeof SessionGuard !== 'undefined' && SessionGuard.isBusy();
+    if (!negotiating && cmd !== 'login' && cmd !== 'resume' && typeof S !== 'undefined' && S.me && /尚未登录/.test(msg)) {
       handleSessionLost();
     }
     throw e;

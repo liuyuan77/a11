@@ -12,6 +12,7 @@ use a11::model::{ClientMsg, ServerMsg};
 
 use crate::api_admin;
 use crate::api_device;
+use crate::api_session;
 use crate::api_dispatch;
 use crate::api_notice;
 use crate::api_terminal;
@@ -62,6 +63,13 @@ pub(crate) fn handle_msg(
             machine_guid,
         } => api_auth::login(state, token, session, &id, &password, &machine_guid, peer_ip),
         ClientMsg::Logout => api_auth::logout(state, token, session),
+        ClientMsg::AcceptTakeover { request_id } => {
+            api_session::decide(state, token, session, &request_id, true)
+        }
+        ClientMsg::RejectTakeover { request_id } => {
+            api_session::decide(state, token, session, &request_id, false)
+        }
+        ClientMsg::CancelLoginWait { request_id } => api_session::cancel(state, session, &request_id),
         ClientMsg::Resume => resume(state, session),
         ClientMsg::ChangePassword { old_password, new_password } => {
             api_auth::change_password(state, session, &old_password, &new_password)

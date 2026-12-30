@@ -1,0 +1,41 @@
+/* 单会话协商弹层（被退出设备 20 秒倒计时 / 第二台等待下线） */
+.session-card { width: 440px; }
+.session-card h3 { display: flex; align-items: center; gap: 8px; }
+.session-card .desc { line-height: 1.75; }
+.session-card .target {
+  background: var(--brand-soft, #eef3ff);
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  margin: 10px 0 12px;
+  word-break: break-all;
+}
+.session-card .timer-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 12px 0 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.session-card .timer-num {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--admin, #d97706);
+  font-variant-numeric: tabular-nums;
+}
+.session-card .timer-note {
+  min-height: 18px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 14px;
+}
+.session-card .prio-note {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+  border-top: 1px solid var(--line, #e8ebf2);
+  padding-top: 10px;
+  margin-top: 6px;
+}
