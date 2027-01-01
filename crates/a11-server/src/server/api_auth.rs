@@ -212,6 +212,7 @@ pub(crate) fn finish_login(
         departments,
         conversations,
         device: device_info,
+        server_now_ms: state.now_ms(),
         read_resources,
     });
 

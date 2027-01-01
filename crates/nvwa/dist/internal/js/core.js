@@ -116,6 +116,7 @@ async function probeServer(base) {
  *  /api/events 轮询队列里，必须在这里交给 handleEvent，否则登录态、历史消息、
  *  增量都到不了界面。广播类事件由A11服务 send_to 单独投递，不在 responses 里。 */
 function dispatchResponses(data) {
+  if (typeof A11Clock !== 'undefined') A11Clock.sync(data.server_now_ms);
   if (!data.ok) throw data.error || '请求失败';
   const list = Array.isArray(data.responses) ? data.responses : [];
   for (const e of list) {
@@ -181,10 +182,12 @@ async function takeEvents() {
   if (INTERNAL) {
     const raw = await window.__TAURI__.core.invoke('bridge_events');
     const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (typeof A11Clock !== 'undefined') A11Clock.sync(data.server_now_ms);
     return data.ok ? data.events : [];
   }
   const r = await apiFetch('/api/events', { credentials: 'include' });
   const data = await r.json();
+  if (typeof A11Clock !== 'undefined') A11Clock.sync(data.server_now_ms);
   return data.ok ? data.events : [];
 }
 

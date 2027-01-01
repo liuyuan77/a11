@@ -5,6 +5,7 @@
 //! 不设独立组表；2 人部门为私聊（同对用户复用），≥3 人为群聊。
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -13,7 +14,8 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use rusqlite::Connection;
 
-use a11::model::{SystemTimeId, IdKind, ServerMsg};
+use a11::clock::{ClockBaseline, ClockHealth};
+use a11::model::{Id, SystemTimeId, IdKind, ServerMsg};
 
 use crate::audit::AuditLog;
 use crate::config::SecurityConfig;
@@ -171,6 +173,12 @@ pub(crate) struct AppState {
     pub(crate) scope_ready: Arc<Mutex<bool>>,
     /// 审计日志（打开失败时为 None，不影响主流程）
     audit: Option<AuditLog>,
+    /// 开天固化的校时基准（`server_info::clock_baseline`），全服务取时真源。
+    clock: Arc<Mutex<ClockBaseline>>,
+    /// 最近一次健康时的校准 Unix 毫秒，用于检测回拨 / 前跳。
+    last_clock_ok: Arc<Mutex<i64>>,
+    /// 时钟异常标记：异常期间只做单调 +1 发号、拒绝触发定时任务。
+    clock_healthy: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -181,6 +189,11 @@ impl AppState {
         config: SecurityConfig,
         audit: Option<AuditLog>,
     ) -> Self {
+        let clock = ClockBaseline::load(&conn)
+            .ok()
+            .flatten()
+            .unwrap_or_else(ClockBaseline::local_only);
+        let last_ok = clock.unix_now_ms();
         AppState {
             db: Arc::new(Mutex::new(conn)),
             sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -193,6 +206,56 @@ impl AppState {
             chat_ready: Arc::new(Mutex::new(false)),
             scope_ready: Arc::new(Mutex::new(false)),
             audit,
+            last_clock_ok: Arc::new(Mutex::new(last_ok)),
+            clock_healthy: Arc::new(AtomicBool::new(true)),
+            clock: Arc::new(Mutex::new(clock)),
+        }
+    }
+
+    /// 服务器权威内部时间（北京毫秒，开天校准基准 + 本机时钟）。
+    pub(crate) fn now_ms(&self) -> i64 {
+        self.clock.lock().unwrap().now_internal_ms()
+    }
+
+    pub(crate) fn clock_baseline(&self) -> ClockBaseline {
+        self.clock.lock().unwrap().clone()
+    }
+
+    pub(crate) fn clock_healthy(&self) -> bool {
+        self.clock_healthy.load(Ordering::Relaxed)
+    }
+
+    /// 借每次请求检测时钟回拨 / 前跳；异常只记一次审计，恢复正常同样记一次。
+    pub(crate) fn check_clock(&self) {
+        let baseline = self.clock.lock().unwrap().clone();
+        let mut last = self.last_clock_ok.lock().unwrap();
+        let now = baseline.unix_now_ms();
+        match baseline.health(*last, a11::clock::CLOCK_DRIFT_ALERT_MS) {
+            ClockHealth::Ok => {
+                *last = now;
+                if !self.clock_healthy.load(Ordering::Relaxed) {
+                    self.clock_healthy.store(true, Ordering::Relaxed);
+                    self.audit("clock_recovered", "server", "服务器时钟已恢复正常");
+                }
+            }
+            ClockHealth::Backward(ms) => {
+                if self.clock_healthy.swap(false, Ordering::Relaxed) {
+                    self.audit(
+                        "clock_backward",
+                        "server",
+                        &format!("服务器时钟回拨 {ms}ms，已暂停时间签发与定时任务，请校时"),
+                    );
+                }
+            }
+            ClockHealth::ForwardJump(ms) => {
+                if self.clock_healthy.swap(false, Ordering::Relaxed) {
+                    self.audit(
+                        "clock_forward_jump",
+                        "server",
+                        &format!("服务器时钟前跳 {ms}ms，请重新校时或重开天"),
+                    );
+                }
+            }
         }
     }
 
@@ -206,7 +269,17 @@ impl AppState {
     /// 生成下一个领域 id，返回线上字符串形式。
     pub(crate) fn new_id(&self, kind: IdKind) -> String {
         let mut generator = self.ids.lock().unwrap();
-        let id = generator.next_id(kind);
+        let id = if self.clock_healthy() {
+            // 用开天校准时钟推进发号器；不读未校准的本机时钟。
+            let calibrated = self.now_ms();
+            if calibrated > generator.as_i64() {
+                *generator = SystemTimeId::from_id(Id::from_raw(calibrated));
+            }
+            generator.add1_id(kind)
+        } else {
+            // 时钟异常：只做单调 +1 发号，不签发依赖时钟的时间戳。
+            generator.add1_id(kind)
+        };
         to_wire(id.as_i64())
     }
 
@@ -221,8 +294,9 @@ impl AppState {
     /// 命中会话时刷新活跃时间，并顺手清理空闲过期的会话。
     /// 返回 (token, 会话, 是否为新建会话)。
     pub(crate) fn session_for(&self, token: Option<&str>) -> (String, Arc<Session>, bool) {
-        // 借每次轮询（150ms）推进待协商登录的 20 秒倒计时；
-        // 无协商单时只做一次空 map 判断，不加锁遍历、不影响正常链路。
+        // 借每次请求守护校时基准（检测回拨 / 前跳）；
+        // 同时推进待协商登录的 20 秒倒计时（无协商单时仅一次空 map 判断）。
+        self.check_clock();
         crate::api_session::tick(self);
         if let Some(t) = token {
             let sessions = self.sessions.lock().unwrap();

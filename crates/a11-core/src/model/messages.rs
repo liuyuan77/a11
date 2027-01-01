@@ -423,6 +423,9 @@ pub enum ServerMsg {
         /// 本次登录绑定的设备上下文（1 号匿名通道为 None）
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device: Option<DeviceInfo>,
+        /// 服务器权威内部时间（北京毫秒，开天校时基准）；客户端据此对齐本机时钟。
+        #[serde(default)]
+        server_now_ms: i64,
         /// **登录人自己的可读 scope 清单**。权限分工（2026-12-07）：只管**展示 / 编辑入口**
         /// 这一段；「装载」那一段按 `device.resource_ids`（副本只 1 份、以设备为蓝本）。
         #[serde(default)]

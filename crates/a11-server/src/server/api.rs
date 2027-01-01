@@ -322,6 +322,7 @@ fn resume(state: &AppState, session: &Arc<Session>) -> Result<Vec<ServerMsg>> {
             .current_device()
             .as_ref()
             .map(|d| api_device::device_info(state, d)),
+        server_now_ms: state.now_ms(),
         read_resources,
     }])
 }

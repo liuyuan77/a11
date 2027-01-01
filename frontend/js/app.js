@@ -39,6 +39,7 @@ function canWrite() {
 function handleEvent(e) {
   switch (e.evt) {
     case 'ready':
+      if (typeof A11Clock !== 'undefined') A11Clock.sync(e.server_now_ms);
       if (typeof SessionGuard !== 'undefined') SessionGuard.hideAll();
       S.offline = false;
       S.me = e.me;

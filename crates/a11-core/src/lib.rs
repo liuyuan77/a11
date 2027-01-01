@@ -21,6 +21,8 @@ pub mod resource_types;
 pub mod semantic_model;
 pub mod enroll;
 pub mod util;
+// 服务器校时基准与全端对时（盘古开天固化，A11 服务守护）
+pub mod clock;
 // 无领域语义的 64/128 位整数锚点（CPU ProcessorId / MAC / MachineGuid / System UUID），
 // 线上编码与 Id 同口径、类型严格隔离；数据库 BLOB(16) 走 I128 小端字节互换
 pub mod i64_wire;

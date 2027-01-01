@@ -200,6 +200,16 @@ async fn run() -> Result<()> {
         }
     };
     let state = AppState::new(conn, ids, cfg, audit);
+    {
+        let b = state.clock_baseline();
+        bootlog::log_line(&format!(
+            "[校时] 基准：来源={} 偏差={}ms 校准时刻={} 外部核对={}",
+            b.ref_source, b.offset_ms, b.calibrated_at_ms, b.verified
+        ));
+        if !b.verified {
+            bootlog::log_line("[校时] 提示：本机时钟未经外部参考源核对，建议开天前设置 A11_TIME_REF_URL");
+        }
+    }
 
     // 聊天侧表结构（messages.state 列 + 流程/资源登记表）启动即校验：
     // 结构由盘古建好，A11服务只确认，缺表直接在启动日志里可见。

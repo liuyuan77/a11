@@ -61,26 +61,30 @@ async fn api_cmd(
     // 登录限流按客户端 IP 计数；局域网直连时 TCP 对端即真实 IP
     let peer_ip = addr.ip().to_string();
     let (token, session, fresh) = state.session_for(cookie_token_of(&headers).as_deref());
-    let payload = match serde_json::from_slice::<ClientMsg>(&body) {
+    let mut data = match serde_json::from_slice::<ClientMsg>(&body) {
         Ok(msg) => match api::handle_msg(&state, &token, &session, msg, &peer_ip) {
-            Ok(responses) => {
-                serde_json::json!({ "ok": true, "responses": responses }).to_string()
-            }
-            Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }).to_string(),
+            Ok(responses) => serde_json::json!({ "ok": true, "responses": responses }),
+            Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
         },
-        Err(e) => serde_json::json!({ "ok": false, "error": format!("协议格式错误: {e}") })
-            .to_string(),
+        Err(e) => serde_json::json!({ "ok": false, "error": format!("协议格式错误: {e}") }),
     };
+    let payload = with_server_time(&state, &mut data);
     finish_with_session(payload.into_response(), &state, &token, fresh)
 }
 
-/// GET /api/events：返回该会话积压的 [ServerMsg...]。
+/// GET /api/events：返回该会话积压的 [ServerMsg...] 与服务器权威时间。
 async fn api_events(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let (token, session, fresh) = state.session_for(cookie_token_of(&headers).as_deref());
     let events = session.drain();
-    let payload =
-        serde_json::json!({ "ok": true, "events": events }).to_string();
+    let mut data = serde_json::json!({ "ok": true, "events": events });
+    let payload = with_server_time(&state, &mut data);
     finish_with_session(payload.into_response(), &state, &token, fresh)
+}
+
+/// 所有 API 响应都附带服务器权威内部时间（北京毫秒），供四端对齐时钟。
+fn with_server_time(state: &AppState, data: &mut serde_json::Value) -> String {
+    data["server_now_ms"] = serde_json::json!(state.now_ms());
+    data.to_string()
 }
 
 /// fresh 会话时把 cookie 写回响应（登录态复用同一 token）。

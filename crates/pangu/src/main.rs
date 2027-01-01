@@ -784,6 +784,74 @@ fn schedule_pangu_self_delete(log: &impl Fn(String)) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// 开天期服务器校时（第一位）：以 `A11_TIME_REF_URL` 的 HTTP `Date` 头核对本机时钟，
+/// 偏差超过 `A11_TIME_MAX_SKEW_MS`（默认 5000ms）直接阻断开天，要求先校正 OS 时间；
+/// 未配置参考源则按本机时钟为基准继续，并明确标记未外部核对。
+fn calibrate_for_create(log: &impl Fn(String)) -> anyhow::Result<a11::clock::ClockBaseline> {
+    let local = a11::clock::local_unix_ms();
+    let max_skew = std::env::var(a11::clock::ENV_TIME_MAX_SKEW_MS)
+        .ok()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(a11::clock::DEFAULT_MAX_SKEW_MS);
+    let url = std::env::var(a11::clock::ENV_TIME_REF_URL)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let (ref_ms, src) = match url {
+        Some(u) => {
+            let client = reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(3))
+                .build()?;
+            let resp = client
+                .get(&u)
+                .send()
+                .with_context(|| format!("校时参考源 {u} 不可达，无法开天"))?;
+            let date = resp
+                .headers()
+                .get(reqwest::header::DATE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(a11::clock::parse_http_date)
+                .ok_or_else(|| anyhow::anyhow!("校时参考源 {u} 未返回有效 Date 头"))?;
+            (date, u)
+        }
+        None => (local, "local_os".to_string()),
+    };
+    let baseline = a11::clock::ClockBaseline::calibrate(local, ref_ms, src, max_skew)?;
+    log(format!(
+        "[校时] 基准已定：来源 {}，偏差 {} ms，校准后内部时间 {}，{}",
+        baseline.ref_source,
+        baseline.offset_ms,
+        baseline.calibrated_at_ms,
+        if baseline.verified {
+            "已外部核对".to_string()
+        } else {
+            "未外部核对（开天前可设 A11_TIME_REF_URL）".to_string()
+        }
+    ));
+    Ok(baseline)
+}
+
+/// 校时基准固化到中心库 `main.server_info`，并记一条 `app_log` 审计。
+fn persist_clock_baseline(
+    conn: &a11::rusqlite::Connection,
+    baseline: &a11::clock::ClockBaseline,
+) -> anyhow::Result<()> {
+    baseline.save(conn)?;
+    let mut ids = SystemTimeId::new(0);
+    let id = ids.next_id(a11::model::IdKind::LogAudit).as_i64();
+    let detail = format!(
+        "开天校时基准：来源={} 偏差={}ms 校准时刻={} 外部核对={}",
+        baseline.ref_source, baseline.offset_ms, baseline.calibrated_at_ms, baseline.verified
+    );
+    conn.execute(
+        "INSERT INTO main.app_log(id,level,source,event,subject,detail) \
+         VALUES (?1,'AUDIT','pangu','clock_baseline','pangu',?2)",
+        a11::rusqlite::params![id, detail],
+    )?;
+    Ok(())
+}
+
 fn main() -> eframe::Result {
     // 无界面建库：pangu.exe --init <中心库路径> [--roster <花名册.xlsx>]
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -864,9 +932,12 @@ fn cli_init(args: &[String]) -> anyhow::Result<()> {
         Ok(notes) => for n in notes { println!("[pangu] {n}"); },
         Err(e) => anyhow::bail!("建库前保护失败（未动任何库）：{e:#}"),
     }
+    // 开天第一位：服务器校时；偏差超容差时在建任何库之前阻断。
+    let clock = calibrate_for_create(&|s| println!("[pangu] {s}"))?;
     let mut ids = SystemTimeId::new(0);
     // 2026-12-21 定调：调度中心 terminals 收敛 slim 11 列（含 llm_option）；CLI 与 GUI 口径统一。
     let mut conn = a11::db::create_db_at_slim(db_path, &mut ids).context("建库失败")?;
+    persist_clock_baseline(&conn, &clock)?;
     println!("[pangu] 三源 + 资源调度中心(slim 11列) + 增量链 + 独立流程库就绪：{db_path}");
     println!(
         "[pangu] 三源：人事 {} / IT {} / 信息中心 {}",
@@ -973,9 +1044,11 @@ fn cli_init_slim(args: &[String]) -> anyhow::Result<()> {
     if args.len() > 1 {
         anyhow::bail!("未知参数：{}（--init-slim 只建空库结构，不带花名册）", args[1]);
     }
+    let clock = calibrate_for_create(&|s| println!("[pangu] {s}"))?;
     let mut ids = SystemTimeId::new(0);
     let conn = a11::db::create_db_at_slim(db_path, &mut ids)
         .with_context(|| format!("瘦身建库失败：{db_path}"))?;
+    persist_clock_baseline(&conn, &clock)?;
     // 瘦库中心库 terminals 仅 11 列、装不下补录字段，只写 IT 源库（完整字段）。
     // 终端信息非必需：采不到（无 MachineGuid/WMI）不影响建库与移交。
     seed_local_terminals(db_path, None, &mut ids, "pangu", |s| println!("[pangu] {s}"), None);
@@ -1460,9 +1533,12 @@ impl PanguApp {
                 let terminal_path = std::path::PathBuf::from(&terminal_dir);
                 let notes = prepare_for_create(&db_path, Some(&terminal_path), &|s| send(Progress::Log(s)))?;
                 for n in notes { send(Progress::Log(n)); }
+                // 开天第一位：服务器校时并固化基准；偏差超容差在建库前阻断。
+                let clock = calibrate_for_create(&|s| send(Progress::Log(s)))?;
                 let mut ids = SystemTimeId::new(0);
                 let mut conn = a11::db::create_db_at_slim_with_res_roots(&db_path, &terminal_path, &mut ids)
                     .context("建库失败")?;
+                persist_clock_baseline(&conn, &clock)?;
                 send(Progress::Log(format!(
                     "[建库] 完成：中心库/链库/流程库/info 在服务目录 {}；HR/IT 源库在终端目录 {} / {}",
                     service_dir,
