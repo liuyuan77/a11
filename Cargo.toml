@@ -45,8 +45,9 @@ regex = "1"
 # A11 的默认时区真源直接取 const_time::DEFAULT_OFFSET_MS，不再自己写死 Timezone::BEIJING。
 # 1.2.2 起 win32 优化时钟（GetSystemTimePreciseAsFileTime）与 std 可同开且优先，
 # A11 保持 std 开启即可实际生效，无需切 no_std。tz-beijing 需显式开启。
-# 1.3.0 新增 const weekday() / iso_ywd() 等附加 API，无破坏性变更。
-const-time = { version = "1.3.0", features = ["win32", "tz-beijing"] }
+# 1.3.0 已废弃；1.3.1 统一子单位命名为 i64（weekday()/iso_ywd() 等 const API），
+# 取消 1.3.0 的 *_of_* 与 Weekday<OFFSET_MS>，须固定 "1.3.1" 勿写 "1.3"。
+const-time = { version = "1.3.1", features = ["win32", "tz-beijing"] }
 # ID 类型真源（i64 位编码 / base64 wire / 时间发号器）已独立发布到 crates.io；
 # A11 侧只重导出，业务引用路径 a11::model::Id / a11::DefaultId / a11::system::SystemId 不变。
 a11-id = "0.1.0"
